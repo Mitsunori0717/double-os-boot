@@ -201,3 +201,75 @@ $kioskAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $hostDir
     }
     Write-Output 'PASS resolution changes wait for the same VM to stop and confirm CPU preparation before restart'
 }
+
+# Sign-in start: when the CPU boot task owns the start, wait for it instead of running CPU
+# preparation at the same time, and keep the display going when this fallback cannot start.
+& {
+    foreach ($name in @('Start-PreparedKioskVM','Test-CpuTaskManagesVmStart','Wait-CpuTaskVmStart','Start-KioskVMAtLogon')) {
+        $definition=$kioskAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$false)
+        if (-not $definition) { throw "kiosk function missing: $name" }
+        . ([scriptblock]::Create($definition.Extent.Text.Replace('$PSScriptRoot',"'/fixture/windows-host'")))
+    }
+    $VMName='Custom VM'
+    $selected=[pscustomobject]@{Name=$VMName;Id='selected';State='Off'}
+    $calls=[Collections.Generic.List[string]]::new()
+    $logs=[Collections.Generic.List[string]]::new()
+    function Log([string]$m) { $logs.Add($m) }
+    function Test-Path { $true }
+    function Get-Content { $script:PlanJson }
+    function Get-ScheduledTask($TaskName) {
+        if ($TaskName -ne 'CpuPartition-Boot') { throw 'wrong task query' }
+        if ($script:TaskState) { [pscustomobject]@{TaskName=$TaskName;State=$script:TaskState} }
+    }
+    function Get-VM($Id) {
+        if ($Id -ne $selected.Id) { throw 'wrong query target' }
+        $script:VmQueries++
+        $state = if ($script:RunningAfter -gt 0 -and $script:VmQueries -ge $script:RunningAfter) { 'Running' } else { 'Off' }
+        [pscustomobject]@{Name=$VMName;Id=$Id;State=$state}
+    }
+    function Start-Sleep { $script:Sleeps++ }
+    function Invoke-EdgeBoxCpuPreparation { $calls.Add('cpu'); if ($script:CpuFails) { throw 'CPU preparation failed (exit 1).' }; return $true }
+    function Start-VM($VM) { if ($VM.Id -ne $selected.Id) { throw 'wrong start target' }; $calls.Add('start') }
+    function Reset([string]$Plan,[string]$Task,[int]$RunningAfter,[bool]$CpuFails) {
+        $script:PlanJson=$Plan;$script:TaskState=$Task;$script:RunningAfter=$RunningAfter;$script:CpuFails=$CpuFails
+        $script:VmQueries=0;$script:Sleeps=0;$calls.Clear();$logs.Clear()
+    }
+    $managed='{"Mode":"full","VMName":"Custom VM","ManageVmStart":true}'
+
+    Reset $managed 'Running' 0 $false
+    if (-not (Test-CpuTaskManagesVmStart)) { throw 'full plan with boot task must hand the start to the task' }
+    foreach ($plan in @('{"Mode":"full","VMName":"Custom VM","ManageVmStart":false}','{"Mode":"full","VMName":"Other","ManageVmStart":true}','{"Mode":"runtime","VMName":"Custom VM","ManageVmStart":true}','not json')) {
+        Reset $plan 'Running' 0 $false
+        if (Test-CpuTaskManagesVmStart) { throw "plan must not hand the start to the task: $plan" }
+    }
+    Reset $managed '' 0 $false
+    if (Test-CpuTaskManagesVmStart) { throw 'missing boot task must not be waited for' }
+
+    Reset $managed 'Running' 3 $false
+    $vm=Wait-CpuTaskVmStart $selected 240 30
+    if ($vm.State -ne 'Running' -or $script:Sleeps -ne 2) { throw 'wait must end as soon as the task starts the VM' }
+    Reset $managed 'Ready' 0 $false
+    $vm=Wait-CpuTaskVmStart $selected 240 0
+    if ($vm.State -ne 'Off' -or $script:Sleeps -ne 0) { throw 'wait must not continue when the boot task is idle' }
+    Reset $managed 'Running' 0 $false
+    $vm=Wait-CpuTaskVmStart $selected 0 0
+    if ($vm.State -ne 'Off') { throw 'wait must stop at its limit' }
+
+    # The boot task starts the VM while the display waits: no concurrent CPU preparation or start.
+    Reset $managed 'Running' 2 $false
+    Start-KioskVMAtLogon $selected
+    if ($calls.Count -ne 0) { throw "display must leave the start to the boot task: $calls" }
+    # The boot task finished without starting the VM: fall back to the prepared start.
+    Reset $managed 'Ready' 0 $false
+    function Wait-CpuTaskVmStart { [pscustomobject]@{Name=$VMName;Id='selected';State='Off'} }
+    Start-KioskVMAtLogon $selected
+    if (($calls -join ',') -ne 'cpu,start') { throw "fallback must prepare CPU before start: $calls" }
+    # A failed preparation must not start the VM and must not stop the display.
+    foreach ($plan in @($managed,'{"Mode":"runtime","VMName":"Custom VM"}')) {
+        Reset $plan 'Ready' 0 $true
+        Start-KioskVMAtLogon $selected
+        if (($calls -join ',') -ne 'cpu') { throw "failed preparation must block Start-VM: $calls" }
+        if (-not @($logs | Where-Object { $_ -like '*CPU preparation failed*' }).Count) { throw 'failed preparation must be logged' }
+    }
+    Write-Output 'PASS sign-in display waits for the CPU boot task and survives a failed fallback start without starting unpinned'
+}

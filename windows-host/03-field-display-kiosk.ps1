@@ -1324,6 +1324,44 @@ function Start-PreparedKioskVM($SelectedVM) {
     if ($current.State -ne 'Off') { throw "Edge Box の状態は $($current.State) です。起動を保留します。" }
     Start-VM -VM $current -ErrorAction Stop
 }
+# CPU の完全分離で、起動タスク (CpuPartition-Boot) が CPU を固定してから Edge Box を起動する構成か。
+function Test-CpuTaskManagesVmStart {
+    try {
+        $config = Join-Path (Split-Path $PSScriptRoot -Parent) 'windows-cpu-partition\cpu-partition.json'
+        if (-not (Test-Path -LiteralPath $config)) { return $false }
+        $plan = Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($plan.Mode -ne 'full' -or $plan.VMName -ne $VMName -or -not $plan.ManageVmStart) { return $false }
+        return [bool](Get-ScheduledTask -TaskName 'CpuPartition-Boot' -ErrorAction SilentlyContinue)
+    } catch { return $false }
+}
+# 起動タスクが Edge Box を起動するまで待つ。起動タスクが動いていなければ早めに切り上げる。戻り値: その時点の VM
+function Wait-CpuTaskVmStart($SelectedVM, [int]$MaxSec = 240, [int]$GraceSec = 30) {
+    $wsw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        $current = Get-VM -Id $SelectedVM.Id -ErrorAction SilentlyContinue
+        if (-not $current -or [string]$current.State -ne 'Off') { return $current }
+        if ($wsw.Elapsed.TotalSeconds -ge $MaxSec) { return $current }
+        if ($wsw.Elapsed.TotalSeconds -ge $GraceSec) {
+            $task = Get-ScheduledTask -TaskName 'CpuPartition-Boot' -ErrorAction SilentlyContinue
+            if (-not $task -or [string]$task.State -ne 'Running') { return $current }
+        }
+        Start-Sleep -Seconds 3
+    }
+}
+# サインイン時の起動 (自動起動が働かなかった場合の保険)。CPU 設定の起動タスクが起動を担う構成では、
+# 同じ時刻に CPU の固定処理を重ねず、その起動を待つ。ここで起動できなくても表示は続ける。
+function Start-KioskVMAtLogon($SelectedVM) {
+    if (Test-CpuTaskManagesVmStart) {
+        Log 'CPU 設定の起動タスクが、Edge Box を CPU に固定してから起動します。その起動を待ちます。'
+        $current = Wait-CpuTaskVmStart $SelectedVM
+        if (-not $current -or [string]$current.State -ne 'Off') { return }
+        Log 'CPU 設定の起動タスクが Edge Box を起動していないため、CPU の固定を確かめてから起動します。'
+    }
+    try { Start-PreparedKioskVM $SelectedVM }
+    catch {
+        Log ('Edge Box をここでは起動できませんでした: ' + $_.Exception.Message + ' (CPU 設定の起動タスクによる起動を待ち、表示は続けます)')
+    }
+}
 function Restart-KioskVMForResolution($SelectedVM,[int]$Width,[int]$Height) {
     Wait-EdgeBoxShutdown -VMName $VMName -ExpectedVmId $SelectedVM.Id -NextAction '停止を確認したら解像度を変更し、Edge Box を起動し直します。'
     $current = Get-VM -Id $SelectedVM.Id -ErrorAction Stop
@@ -1826,6 +1864,7 @@ $script:RightUrlPending = $false
 try {
 
 # --- Edge Box の起動を待つ (止まっていれば起動する: 自動起動が働かなかった場合の保険) ---
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
 $vm = Get-VM -Name $VMName -ErrorAction SilentlyContinue
 if ($vm -and $vm.State -eq "Off") {
     # 『設定』の解像度 (既定: 左のモニターに合わせる) を、停止中のいまのうちに反映する
@@ -1835,9 +1874,8 @@ if ($vm -and $vm.State -eq "Off") {
     $s11 = Join-Path $PSScriptRoot "11-io-passthrough.ps1"
     if (Test-Path $s11) { try { $r11 = & $s11 -VMName $VMName -ApplyPending -Quiet; if ($r11) { Log ([string]$r11) } } catch { } }
     # CPU コア分割ツール (full モード) があれば、Edge Box を CPU グループに固定してから起動する
-    Start-PreparedKioskVM $vm
+    Start-KioskVMAtLogon $vm
 }
-$sw = [System.Diagnostics.Stopwatch]::StartNew()
 while ($sw.Elapsed.TotalSeconds -lt $TimeoutSec) {
     $vm = Get-VM -Name $VMName -ErrorAction SilentlyContinue
     if ($vm -and $vm.State -eq "Running") { break }

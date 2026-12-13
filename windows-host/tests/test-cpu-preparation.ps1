@@ -13,6 +13,30 @@ try {
     Import-Module (Join-Path $hostDir 'cpu-boot.psm1') -Force
     Copy-Item (Join-Path $root 'windows-cpu-partition/cpu-tool.psm1') $cpu
     $cpuModule = Import-Module (Join-Path $cpu 'cpu-tool.psm1') -PassThru -Force
+    # The plan lock is shared by the SYSTEM boot task and elevated sign-in processes. A lock made
+    # with the default SYSTEM permissions cannot be opened by administrators, so both get full control.
+    $testLock = & $cpuModule { New-EdgeBoxCpuPlanMutex ('Local\EdgeBoxCpuPlanLockTest_' + [guid]::NewGuid().ToString('N')) }
+    try {
+        Check $testLock.WaitOne(0) 'plan lock must be acquirable when free'
+        $testLock.ReleaseMutex()
+        if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            $full = [Security.AccessControl.MutexRights]::FullControl
+            $rules = @($testLock.GetAccessControl().GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) |
+                Where-Object { $_.AccessControlType -eq 'Allow' -and ($_.MutexRights -band $full) -eq $full })
+            foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
+                Check (@($rules | Where-Object { $_.IdentityReference.Value -eq $sid }).Count -ge 1) "plan lock must grant $sid full control"
+            }
+        }
+    } finally { $testLock.Dispose() }
+    $denial = & $cpuModule {
+        $direct = try { throw [UnauthorizedAccessException]::new('denied') } catch { Test-EdgeBoxAccessDenied $_ }
+        $wrapped = try { throw [Management.Automation.MethodInvocationException]::new('wrapped', [UnauthorizedAccessException]::new('denied')) } catch { Test-EdgeBoxAccessDenied $_ }
+        $other = try { throw 'other failure' } catch { Test-EdgeBoxAccessDenied $_ }
+        @($direct, $wrapped, $other)
+    }
+    Check ($denial[0] -and $denial[1] -and -not $denial[2]) 'a lock held by an older SYSTEM process must be reported as busy, not as another failure'
+    $planLock = & $cpuModule { Enter-EdgeBoxCpuPlanLock }
+    try { Check ($planLock -is [Threading.Mutex]) 'plan lock must be entered' } finally { $planLock.ReleaseMutex(); $planLock.Dispose() }
     $name = "Edge Box O'Brien"
     Check (-not (Invoke-EdgeBoxCpuPreparation $name)) 'absent CPU plan should skip'
     $scriptPath = Join-Path $cpu 'cpu-partition.ps1'
