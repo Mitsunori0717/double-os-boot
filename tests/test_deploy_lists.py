@@ -8,7 +8,7 @@ LISTS = ('customer-files.txt', 'initial-setup-files.txt', 'dev-files.txt')
 
 
 def load(name):
-    text = (ROOT / 'deploy' / name).read_text(encoding='utf-8-sig')
+    text = (ROOT / 'setup' / 'engine' / name).read_text(encoding='utf-8-sig')
     return [s.strip() for s in text.splitlines() if s.strip() and not s.strip().startswith('#')]
 
 
@@ -30,12 +30,13 @@ class DeployListTests(unittest.TestCase):
             for entry in load(name):
                 self.assertTrue((ROOT / entry.rstrip('/')).exists(), f'{name}: {entry}')
 
+    @unittest.skipUnless((ROOT / '.git').exists(), 'Git index required')
     def test_customer_files_do_not_reference_removed_scripts(self):
-        # お客様 PC に残すスクリプトが、初期設定後に消すファイルを読み込んでいないこと。
+        # console (お客様 PC に残す) のスクリプトが、初期設定後に消す setup のスクリプトを読み込んでいないこと。
         # (『Edge Box 起動』『設定』の 00 / 08 は、残っているときだけアイコンを作り直す任意の対象なので除く)
         optional = {'00-field-launcher.ps1', '08-settings-console.ps1'}
-        removed = [e for e in load('initial-setup-files.txt') if not e.endswith('/') and e.endswith(('.ps1', '.psm1', '.cs'))]
-        names = [Path(e).name for e in removed if Path(e).name not in optional] + ['setup\\', 'setup-all', 'setup-engine']
+        tracked = subprocess.check_output(['git', 'ls-files', 'setup'], cwd=ROOT).decode().split()
+        names = sorted({Path(f).name for f in tracked if f.endswith(('.ps1', '.psm1', '.cs'))} - optional)
         for entry in load('customer-files.txt'):
             path = ROOT / entry
             if path.suffix not in ('.ps1', '.psm1') or not path.is_file():
@@ -44,6 +45,8 @@ class DeployListTests(unittest.TestCase):
                 code = line.split('#', 1)[0]
                 if 'Join-Path' not in code and 'Import-Module' not in code:
                     continue
+                if ('setup\\' in code or 'setup/' in code) and not any(o in code for o in optional):
+                    self.fail(f'{entry}:{lineno} が初期設定フォルダーを参照しています')
                 for n in names:
                     self.assertNotIn(n, code, f'{entry}:{lineno} が初期設定用の {n} を使っています')
 

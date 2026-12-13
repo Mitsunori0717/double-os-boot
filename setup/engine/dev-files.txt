@@ -1,0 +1,21 @@
+# 開発・保守用 (お客様 PC にも初期設定にも不要。GitHub にだけ置く)
+# 1 行に 1 つ。末尾が / の行はフォルダーごと。お客様 PC に紛れていたら remove-setup-files.ps1 が消します。
+.gitignore
+AGENTS.md
+CHANGELOG.md
+README.md
+VALIDATION.md
+release.json
+package-files.txt
+docs/
+installer/
+tests/
+tools/
+storage-recovery/
+ui-preview/
+windows-app-manager/
+console/windows-cpu-partition/.gitignore
+console/windows-cpu-partition/README.md
+console/windows-host/.gitignore
+console/windows-host/README.md
+console/windows-host/tests/

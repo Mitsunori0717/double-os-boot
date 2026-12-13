@@ -5,5 +5,5 @@
 - 最新版は確認を待たずに自動でマージする。検証が済んだら、作業ブランチを `update.ps1` の取得先 (リモートの既定ブランチ) へプルリクエスト経由のマージコミットで取り込む。その前に既定ブランチの最新を取得して競合が無いことを確かめる。競合があれば作業ブランチ側で解消し、再検証してからマージする。
 - `C:\double-os-boot` は ZIP 配置で Git 管理されていない場合がある。その場合は Git クローン側へソースの変更だけを移す。
 - 端末固有の設定、ログ、資格情報、取得したツール、生成 EXE はコミットしない。
-- セットアップの検証: `powershell -NoProfile -ExecutionPolicy Bypass -File setup\tests\run-tests.ps1`。実機を再起動したり VM を終了したりするテストは通常の検証で実行しない。
+- セットアップの検証: `powershell -NoProfile -ExecutionPolicy Bypass -File setup\engine\tests\run-tests.ps1`。実機を再起動したり VM を終了したりするテストは通常の検証で実行しない。
 - VM の正常終了を保つ。停止確認できない場合にホストを終了したり、強制電源断へ切り替えたりしない。

@@ -51,7 +51,7 @@ try {
     $liveText = [IO.File]::ReadAllText($displayPath, [Text.Encoding]::UTF8).Replace('    $form = New-Object System.Windows.Forms.Form', '    $form = New-Object System.Windows.Forms.Form # independently edited')
     Assert-Preview ($liveText.Contains('# independently edited')) 'fixture must change the actual UI region'
     [IO.File]::WriteAllText($displayPath, $liveText, $utf8)
-    $themePath = Join-Path $fixtureSource 'windows-cpu-partition/cpu-ui-theme.ps1'
+    $themePath = Join-Path $fixtureSource 'console/windows-cpu-partition/cpu-ui-theme.ps1'
     $themeBefore = [IO.File]::ReadAllText($themePath, [Text.Encoding]::UTF8)
     $themeDesign = Join-Path $fixturePreview 'cpu/cpu-ui-theme.ps1'
     [IO.File]::AppendAllText($themeDesign, "`n# another design-only edit`n", $utf8)

@@ -46,4 +46,4 @@ foreach ($item in $changes) {
         [IO.File]::WriteAllText($item.Path, $item.Content, (New-Object Text.UTF8Encoding($true)))
     }
 }
-Write-Host '取り込み後は git diff と setup\tests\run-tests.ps1 を確認してから、通常の commit / push / PR マージを行ってください。'
+Write-Host '取り込み後は git diff と setup\engine\tests\run-tests.ps1 を確認してから、通常の commit / push / PR マージを行ってください。'

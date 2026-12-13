@@ -29,21 +29,21 @@ try {
     $source=Join-Path $temp 'source'
     foreach($relative in Get-EdgeBoxRequiredFiles) {Write-Text (Join-Path $source $relative) ('fixture '+$relative)}
     Write-Text (Join-Path $source 'package-files.txt') ((Get-EdgeBoxRequiredFiles) -join "`n")
-    foreach($relative in @('setup/settings.json','setup/resume-state.json','setup/logs/private.ps1','windows-host/display-config.json','windows-host/field-disk.identity.json','windows-host/field-disk.conf','windows-cpu-partition/fonts/private.json','update.cmd','update.ps1')) {
+    foreach($relative in @('setup/settings.json','setup/resume-state.json','setup/logs/private.ps1','console/windows-host/display-config.json','console/windows-host/field-disk.identity.json','console/windows-host/field-disk.conf','console/windows-cpu-partition/fonts/private.json','update.cmd','update.ps1')) {
         Write-Text (Join-Path $source $relative) 'PRIVATE_FIXTURE'
     }
     $files=@(Get-EdgeBoxPackageFileList $source)
     Check ($files.Count -eq @(Get-EdgeBoxRequiredFiles).Count) 'only source allowlist and exact assets are selected'
     Check ('storage-recovery/restore_image.py' -cin @($files.RelativePath)) 'physical recovery implementation is included'
-    Check ('windows-cpu-partition/fonts/OFL.txt' -cin @($files.RelativePath)) 'font license is included'
+    Check ('console/windows-cpu-partition/fonts/OFL.txt' -cin @($files.RelativePath)) 'font license is included'
     Check ('update.ps1' -cnotin @($files.RelativePath)) 'updater is neither required nor bundled'
     $fileList=Join-Path $source 'package-files.txt';$validList=[IO.File]::ReadAllText($fileList)
     Write-Text $fileList ($validList+"`nsetup/settings.json")
     Refuses {Get-EdgeBoxPackageFileList $source} 'PACKAGE_FILE_NOT_ALLOWED'
     Write-Text $fileList $validList
-    $helper=Join-Path $source 'windows-host/vm-create-safety.psm1'
+    $helper=Join-Path $source 'console/windows-host/vm-create-safety.psm1'
     $helperBytes=[IO.File]::ReadAllBytes($helper);[IO.File]::Delete($helper)
-    Refuses {Get-EdgeBoxPackageFileList $source} 'PACKAGE_DEPENDENCY_MISSING: windows-host/vm-create-safety.psm1'
+    Refuses {Get-EdgeBoxPackageFileList $source} 'PACKAGE_DEPENDENCY_MISSING: console/windows-host/vm-create-safety.psm1'
     [IO.File]::WriteAllBytes($helper,$helperBytes)
     # Read only the setup engine's declared dependency list; do not invoke setup.
     $setupModule=Import-Module (Join-Path $PSScriptRoot '..\..\setup\setup-engine.psm1') -Force -PassThru
@@ -60,17 +60,17 @@ try {
     [IO.Compression.ZipFile]::CreateFromDirectory($payload,$zip)
     $target=Join-Path $temp 'installed'
     Write-Text (Join-Path $target 'setup/settings.json') 'existing settings'
-    Write-Text (Join-Path $target 'windows-host/display-config.json') 'existing display'
+    Write-Text (Join-Path $target 'console/windows-host/display-config.json') 'existing display'
     Write-Text (Join-Path $target 'setup/logs/existing.log') 'existing log'
-    Write-Text (Join-Path $target 'windows-host/field-disk.identity.json') 'existing identity'
-    Write-Text (Join-Path $target 'windows-host/field-disk.conf') 'existing legacy choice'
+    Write-Text (Join-Path $target 'console/windows-host/field-disk.identity.json') 'existing identity'
+    Write-Text (Join-Path $target 'console/windows-host/field-disk.conf') 'existing legacy choice'
     Install-EdgeBoxPayload $zip $target
     foreach($file in $files) {Check ([IO.File]::ReadAllText((Join-Path $target $file.RelativePath)) -ceq [IO.File]::ReadAllText($file.FullName)) ('correct extracted bytes: '+$file.RelativePath)}
     Check ([IO.File]::ReadAllText((Join-Path $target 'setup/settings.json')) -ceq 'existing settings') 'setup device settings preserved'
-    Check ([IO.File]::ReadAllText((Join-Path $target 'windows-host/display-config.json')) -ceq 'existing display') 'display settings preserved'
+    Check ([IO.File]::ReadAllText((Join-Path $target 'console/windows-host/display-config.json')) -ceq 'existing display') 'display settings preserved'
     Check ([IO.File]::ReadAllText((Join-Path $target 'setup/logs/existing.log')) -ceq 'existing log') 'existing logs preserved'
-    Check ([IO.File]::ReadAllText((Join-Path $target 'windows-host/field-disk.identity.json')) -ceq 'existing identity') 'device identity state preserved'
-    Check ([IO.File]::ReadAllText((Join-Path $target 'windows-host/field-disk.conf')) -ceq 'existing legacy choice') 'legacy device selection preserved'
+    Check ([IO.File]::ReadAllText((Join-Path $target 'console/windows-host/field-disk.identity.json')) -ceq 'existing identity') 'device identity state preserved'
+    Check ([IO.File]::ReadAllText((Join-Path $target 'console/windows-host/field-disk.conf')) -ceq 'existing legacy choice') 'legacy device selection preserved'
     Install-EdgeBoxPayload $zip $target
     Check ([IO.File]::ReadAllText((Join-Path $target 'setup/settings.json')) -ceq 'existing settings') 'repeat source update preserves state'
 
@@ -83,7 +83,7 @@ try {
         @{Name='setup/bad.ps1.';Code='UNSAFE_ARCHIVE_PATH'},
         @{Name='setup//bad.ps1';Code='UNSAFE_ARCHIVE_PATH'},
         @{Name='setup/settings.json';Code='PAYLOAD_FILE_NOT_ALLOWED'},
-        @{Name='setup/setup-all.ps1';Code='PAYLOAD_DUPLICATE_PATH'},
+        @{Name='setup/engine/setup-all.ps1';Code='PAYLOAD_DUPLICATE_PATH'},
         @{Name='setup/SETUP-ALL.ps1';Code='PAYLOAD_DUPLICATE_PATH'}
     )
     $number=0
@@ -97,22 +97,22 @@ try {
     }
     $bad=Join-Path $temp 'corrupt.zip';[IO.File]::Copy($zip,$bad,$false)
     $archive=[IO.Compression.ZipFile]::Open($bad,[IO.Compression.ZipArchiveMode]::Update)
-    try {$stream=(Get-ZipEntry $archive 'setup/setup-all.ps1').Open();try {$stream.WriteByte(88)}finally{$stream.Dispose()}}finally{$archive.Dispose()}
+    try {$stream=(Get-ZipEntry $archive 'setup/engine/setup-all.ps1').Open();try {$stream.WriteByte(88)}finally{$stream.Dispose()}}finally{$archive.Dispose()}
     $absent=Join-Path $temp 'corrupt-never-created'
     Refuses {Install-EdgeBoxPayload $bad $absent} 'PAYLOAD_HASH_MISMATCH'
     Check (-not (Test-Path -LiteralPath $absent)) 'all hashes checked before first target write'
 
     $bad=Join-Path $temp 'link.zip';[IO.File]::Copy($zip,$bad,$false)
     $archive=[IO.Compression.ZipFile]::Open($bad,[IO.Compression.ZipArchiveMode]::Update)
-    try {(Get-ZipEntry $archive 'setup/setup-all.ps1').ExternalAttributes=-1577123840}finally{$archive.Dispose()}
+    try {(Get-ZipEntry $archive 'setup/engine/setup-all.ps1').ExternalAttributes=-1577123840}finally{$archive.Dispose()}
     Refuses {Install-EdgeBoxPayload $bad (Join-Path $temp 'link-never-created')} 'PAYLOAD_LINK_OR_DIRECTORY_FORBIDDEN'
 
     $bad=Join-Path $temp 'missing.zip';[IO.File]::Copy($zip,$bad,$false)
     $archive=[IO.Compression.ZipFile]::Open($bad,[IO.Compression.ZipArchiveMode]::Update)
     try {
-        (Get-ZipEntry $archive 'setup/setup-all.ps1').Delete()
+        (Get-ZipEntry $archive 'setup/engine/setup-all.ps1').Delete()
         $manifest=Get-Content -LiteralPath (Join-Path $payload 'payload-manifest.json') -Raw|ConvertFrom-Json
-        $manifest.Files=@($manifest.Files|Where-Object Path -cne 'setup/setup-all.ps1')
+        $manifest.Files=@($manifest.Files|Where-Object Path -cne 'setup/engine/setup-all.ps1')
         $archive.GetEntry('payload-manifest.json').Delete()
         Add-ZipText $archive 'payload-manifest.json' ($manifest|ConvertTo-Json -Depth 5)|Out-Null
     }finally{$archive.Dispose()}

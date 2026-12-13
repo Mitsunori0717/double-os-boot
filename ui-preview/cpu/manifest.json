@@ -2,56 +2,56 @@
   "entries": [
     {
       "designFile": "cpu/cpu-ui-theme.ps1",
-      "targetFile": "windows-cpu-partition/cpu-ui-theme.ps1",
+      "targetFile": "console/windows-cpu-partition/cpu-ui-theme.ps1",
       "startMarker": null,
       "endMarker": null,
       "baselineHash": "6a7a2118021f6715c01c779cc58078bc1a0c270909df980f8d11eee6a57d656e"
     },
     {
       "designFile": "cpu/console-layout.ps1",
-      "targetFile": "windows-cpu-partition/cpu-console.ps1",
+      "targetFile": "console/windows-cpu-partition/cpu-console.ps1",
       "startMarker": "# ============================================================\n#  画面の組み立て\n#  左メニュー (アプリ名・HOME・SETTING・MONITOR) / 各画面 / 下の操作バー。\n#  見た目は cpu-ui-theme.ps1 の部品が描く。ここでは配置と、既存の処理とのつなぎだけを行う\n# ============================================================",
       "endMarker": "# ============================================================\n#  表示の同期 (既存の検査・状態の結果を、各画面の表示に写すだけ)\n# ============================================================",
       "baselineHash": "49585f6fb823ee5a1ec35080c5dc738884208709fd2570cce517a88b7a7c2692"
     },
     {
       "designFile": "cpu/monitor-drawing.ps1",
-      "targetFile": "windows-cpu-partition/cpu-monitor.ps1",
+      "targetFile": "console/windows-cpu-partition/cpu-monitor.ps1",
       "startMarker": "# ============================================================ 描画",
       "endMarker": "# ============================================================ ウィンドウ",
       "baselineHash": "cb673bbdef9c0ebbd129669d6d418e045c0e4102befbd304e1dd7575680eb456"
     },
     {
       "designFile": "cpu/monitor-layout.ps1",
-      "targetFile": "windows-cpu-partition/cpu-monitor.ps1",
+      "targetFile": "console/windows-cpu-partition/cpu-monitor.ps1",
       "startMarker": "# ============================================================ ウィンドウ",
       "endMarker": "$timer.Add_Tick({",
       "baselineHash": "9c90302eccb613b9ed88f81e2846cd33741d606a7cceefdb947ab2a4af1be996"
     },
     {
       "designFile": "cpu/core-chooser-layout.ps1",
-      "targetFile": "windows-cpu-partition/cpu-console.ps1",
+      "targetFile": "console/windows-cpu-partition/cpu-console.ps1",
       "startMarker": "function Show-CoreChooser([int[]]$Preselect, [string]$Title, [int[]]$GuestLps) {",
       "endMarker": "    if ($d.ShowDialog() -ne \"OK\") { return $null }",
       "baselineHash": "0503c4cae4e425be7980708ae0d596f03f5df6ad1ff37e901753e951cc18f52a"
     },
     {
       "designFile": "cpu/process-picker-layout.ps1",
-      "targetFile": "windows-cpu-partition/cpu-console.ps1",
+      "targetFile": "console/windows-cpu-partition/cpu-console.ps1",
       "startMarker": "function Show-ProcessPicker {",
       "endMarker": "    if ($d.ShowDialog() -ne \"OK\" -or $lb.SelectedIndex -lt 0) { return $null }",
       "baselineHash": "199a9b53800719b9c2dac27da0e58049ff85c4d94f846a8200804ec9126c422f"
     },
     {
       "designFile": "cpu/installed-app-picker-layout.ps1",
-      "targetFile": "windows-cpu-partition/cpu-console.ps1",
+      "targetFile": "console/windows-cpu-partition/cpu-console.ps1",
       "startMarker": "function Show-InstalledAppPicker {",
       "endMarker": "    if ($d.ShowDialog() -ne \"OK\" -or $lv.SelectedIndices.Count -eq 0) { return $null }",
       "baselineHash": "ad16ebf0861896a09316829ece8b7166eef2e3e0ee397cd7e3af01e62e3e4897"
     },
     {
       "designFile": "cpu/apps-layout.ps1",
-      "targetFile": "windows-cpu-partition/cpu-console.ps1",
+      "targetFile": "console/windows-cpu-partition/cpu-console.ps1",
       "startMarker": "function Show-AppsDialog {",
       "endMarker": "    if ($d.ShowDialog() -ne \"OK\") { return }\n\n    # --- 一覧から外したアプリは、いま動いている分の固定を解除しておく ---",
       "baselineHash": "9282f984f95435523b407ee36e949bbc033f8fc30a5c14df6f8d1089443c6679"

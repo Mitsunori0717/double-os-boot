@@ -25,7 +25,7 @@ internal static class EdgeBoxInstaller {
             using(var process=Process.Start(info)) {process.WaitForExit(); return process.ExitCode;}
         } catch(Exception ex) {
             Console.Error.WriteLine("Edge Box setup failed: "+ex.Message);
-            Console.Error.WriteLine("Portable ZIP: extract it, then run setup-all.cmd. Press Enter to close.");
+            Console.Error.WriteLine("Portable ZIP: extract it, then open setup\\00-check-all.cmd. Press Enter to close.");
             Console.ReadLine();
             return 1;
         } finally {
