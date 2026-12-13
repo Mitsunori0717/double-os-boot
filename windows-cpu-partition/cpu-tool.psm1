@@ -70,8 +70,52 @@ function Write-EdgeBoxCpuJson([string]$Path, $Value) {
     }
 }
 
+function Get-EdgeBoxCpuPlanMutexSecurity {
+    # 権限付きで作る手段が無い環境 (Windows PowerShell 以外) では $null を返し、従来どおりに作る。
+    try {
+        $signature = [type[]]@([bool], [string], [bool].MakeByRefType(), [Security.AccessControl.MutexSecurity])
+        if (-not [Threading.Mutex].GetConstructor($signature)) { return $null }
+        $security = [Security.AccessControl.MutexSecurity]::new()
+        foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
+            $security.AddAccessRule([Security.AccessControl.MutexAccessRule]::new(
+                [Security.Principal.SecurityIdentifier]::new($sid),
+                [Security.AccessControl.MutexRights]::FullControl,
+                [Security.AccessControl.AccessControlType]::Allow))
+        }
+        return $security
+    } catch { return $null }
+}
+
+function Test-EdgeBoxAccessDenied($ErrorRecord) {
+    $inner = $ErrorRecord.Exception
+    while ($inner -and -not ($inner -is [UnauthorizedAccessException])) { $inner = $inner.InnerException }
+    return [bool]$inner
+}
+
+function New-EdgeBoxCpuPlanMutex([string]$Name = 'Global\EdgeBoxCpuPartitionFull') {
+    # 起動タスク (SYSTEM) と管理者のサインイン処理・設定画面が同じ鍵を開けるよう、両方に権限を付けて作る。
+    # 既定の権限では SYSTEM が作った鍵を管理者が開けず、待たずに「アクセス拒否」で失敗する。
+    $security = Get-EdgeBoxCpuPlanMutexSecurity
+    try {
+        if ($security) {
+            try {
+                $created = $false
+                return [Threading.Mutex]::new($false, $Name, [ref]$created, $security)
+            } catch {
+                if (Test-EdgeBoxAccessDenied $_) { throw }
+                # 権限付きで作れない場合は、従来と同じ作り方に戻す
+            }
+        }
+        return [Threading.Mutex]::new($false, $Name)
+    } catch {
+        # 旧版の処理が作った鍵 (管理者に権限が無い) が残っている間は、適用中として扱う
+        if (Test-EdgeBoxAccessDenied $_) { throw 'CPU 計画を別の処理が適用中です。少し待ってから再実行してください。' }
+        throw
+    }
+}
+
 function Enter-EdgeBoxCpuPlanLock {
-    $mutex = [Threading.Mutex]::new($false, 'Global\EdgeBoxCpuPartitionFull')
+    $mutex = New-EdgeBoxCpuPlanMutex
     try {
         try { $acquired = $mutex.WaitOne([TimeSpan]::FromSeconds(45)) }
         catch [Threading.AbandonedMutexException] { $acquired = $true }
