@@ -25,7 +25,7 @@ foreach ($screen in @('CoreChooser', 'Processes', 'InstalledApps')) {
 }
 if (-not $SourceRoot) {
     $parent = Split-Path $PSScriptRoot -Parent
-    if (Test-Path -LiteralPath (Join-Path $parent 'windows-cpu-partition\cpu-console.ps1')) { $SourceRoot = $parent }
+    if (Test-Path -LiteralPath (Join-Path $parent 'console\windows-cpu-partition\cpu-console.ps1')) { $SourceRoot = $parent }
 }
 if ($SourceRoot) {
     & (Join-Path $PSScriptRoot 'tests\integration-tests.ps1') -SourceRoot $SourceRoot

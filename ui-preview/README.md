@@ -31,13 +31,13 @@
 
 | 画面 | 編集するファイル | 本体の取り込み先 |
 |---|---|---|
-| CPU の共通配色・フォント・ボタン・カード・ダイアログ | `cpu/cpu-ui-theme.ps1` | `windows-cpu-partition/cpu-ui-theme.ps1` |
-| CPU 割り当ての HOME / SETTING (左メニューのアプリ名・MONITOR を含む) | `cpu/console-layout.ps1` | `windows-cpu-partition/cpu-console.ps1` の画面組み立て部分 |
-| 監視のグラフ・負荷 | `cpu/monitor-drawing.ps1`、`cpu/monitor-layout.ps1` | `windows-cpu-partition/cpu-monitor.ps1` の描画・配置部分 |
-| アプリ割り当て・コア選択・起動中アプリ・インストール済みアプリ選択 | `cpu/apps-layout.ps1`、`cpu/core-chooser-layout.ps1`、`cpu/process-picker-layout.ps1`、`cpu/installed-app-picker-layout.ps1` | `windows-cpu-partition/cpu-console.ps1` の各ダイアログ |
-| 左右モニター・全画面・解像度 | `host/views/display.view.ps1` | `windows-host/03-field-display-kiosk.ps1` の設定画面 |
-| 自動サインイン | `host/views/auto-logon-main.view.ps1`、`host/views/auto-logon-actions.view.ps1` | `windows-host/06-auto-logon.ps1` の設定画面 |
-| 設定アイコンから開くサインイン画面 | `host/views/settings.view.ps1` | `windows-host/08-settings-console.ps1` の設定画面 |
+| CPU の共通配色・フォント・ボタン・カード・ダイアログ | `cpu/cpu-ui-theme.ps1` | `console/windows-cpu-partition/cpu-ui-theme.ps1` |
+| CPU 割り当ての HOME / SETTING (左メニューのアプリ名・MONITOR を含む) | `cpu/console-layout.ps1` | `console/windows-cpu-partition/cpu-console.ps1` の画面組み立て部分 |
+| 監視のグラフ・負荷 | `cpu/monitor-drawing.ps1`、`cpu/monitor-layout.ps1` | `console/windows-cpu-partition/cpu-monitor.ps1` の描画・配置部分 |
+| アプリ割り当て・コア選択・起動中アプリ・インストール済みアプリ選択 | `cpu/apps-layout.ps1`、`cpu/core-chooser-layout.ps1`、`cpu/process-picker-layout.ps1`、`cpu/installed-app-picker-layout.ps1` | `console/windows-cpu-partition/cpu-console.ps1` の各ダイアログ |
+| 左右モニター・全画面・解像度 | `host/views/display.view.ps1` | `console/windows-host/03-field-display-kiosk.ps1` の設定画面 |
+| 自動サインイン | `host/views/auto-logon-main.view.ps1`、`host/views/auto-logon-actions.view.ps1` | `setup/windows-host/06-auto-logon.ps1` の設定画面 |
+| 設定アイコンから開くサインイン画面 | `host/views/settings.view.ps1` | `setup/windows-host/08-settings-console.ps1` の設定画面 |
 
 起動・CPU 分割・監視の実測・設定保存・レジストリ操作はプレビューへ取り込んでいません。VM、CPU、メモリ、アプリ、アカウント、ログは固定サンプルです。保存・適用を押しても実機には反映されません。アプリの実ファイルを選ぶボタンはプレビューでは無効です。
 
@@ -86,7 +86,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\integrate.ps1 -TargetRoot 
 取り込み後は `git diff` でデザインだけの差分であることを確認し、クローン側で次を実行します。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File setup\tests\run-tests.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File setup\engine\tests\run-tests.ps1
 ```
 
 その後は通常の commit / push、PR 作成を行い、既定ブランチの最新を再取得して競合が無いことを確認してから **merge commit** で自動マージします。競合を直した場合は再検証します。force push はしません。編集したプレビューフォルダのソースも同じ PR に含め、次の調整へ引き継いでください。

@@ -1,4 +1,6 @@
-# Edge Box の初期設定 (00 → 01 → … → 08 の順にクリック)
+# 初期設定 (00 → 01 → … → 08 の順にクリック)
+
+このフォルダーはシステムの設定を変える部分です。初期設定が終わったら `99-remove-setup.cmd` でフォルダーごと消し、お客様 PC には [console](../console/README.md) だけを残します。中の `engine\` はセットアップ本体、`windows-host\` は各手順が呼ぶシステム変更スクリプトです。
 
 何もインストールされていない Windows 11 Pro / Enterprise / Education から、このフォルダーのバッチを番号順にクリックすると今の環境になります。
 途中まで設定済みの PC でも同じです。どの手順も実際の状態を確かめてから足りない分だけを行うので、何度クリックしても安全です。
@@ -29,12 +31,17 @@ FsBP (Edge Box のシステム) がまだインストールされていなくて
 | `07-shortcuts.cmd` | デスクトップのアイコン (Edge Box 画面・非表示・再起動・全部シャットダウン・CPU割り当て など) | |
 | `08-quiet-windows.cmd` | 通知・スリープを止めて常時稼働にする | |
 | `setup-all.cmd` | 01〜08 をまとめて実行 (再起動のあとは自動で続きを確認) | |
+| `99-remove-setup.cmd` | **初期設定が全部終わったあとに**、この setup フォルダーごと・更新ツール・開発用ファイル・前の版のフォルダーを消す (一覧を見せて y で確定) | |
 
 - 「再起動」が必要な手順のあとは、作業を保存して Windows を再起動し、サインインしてから次へ進みます。PC を勝手に再起動することはありません。
 - 前の手順が終わっていないときは、「先に 0X-….cmd が必要」と表示して何も変更しません。
 - 複数のディスク・LAN の候補がある場合だけ番号を選びます。パスワードや PIN を設定ファイル・ログへ保存することはありません (Windows の LSA 秘密領域へ保存)。
 - 設定を変える前に必要な配布ファイルを確認し、足りなければファイル名を表示して止まります。
 - 既存の VM を使う場合は、名前が `EdgeBox` でも自動採用しません。`setup\settings.json` に `{"VMName":"EdgeBox"}` のように明示します。採用後は VM・ディスク・スイッチの ID を保存し、入れ替わりを検出すると停止します。
+
+## 前の版から更新した PC
+
+前の版は最上位に `windows-host` と `windows-cpu-partition` がありました。この版に上書きした PC では、01〜08 のどれかをクリックすると、PC ごとの設定 (CPU の計画、表示設定、CpuGroups.exe など) を新しい場所へ自動で写します (旧フォルダーは消しません)。登録済みのタスクやアイコンは旧フォルダーを指したまま動き続けるので、`00-check-all.cmd` が示す手順 (05・06・07 など) をクリックして付け替えます。付け替えが済むと、診断が「旧フォルダーはもう使われていません」と表示し、`99-remove-setup.cmd` で消せるようになります。CPU の手順 (06) を付け替えると、再起動を求められることがあります。
 
 ## FsBP がまだ入っていないとき
 
@@ -62,17 +69,17 @@ FsBP (Edge Box のシステム) がまだインストールされていなくて
 選択済みの機器が見つからない場合、別の機器に勝手に切り替えません。別 VM のディスク接続も自動で外しません。
 `settings.json` は端末固有です。別 PC へはコピーせず、配布 ZIP / EXE を使ってください。
 
-VM 新規作成では、選択したディスクの一意 ID・容量・取得できたシリアル番号を子スクリプトへ渡し、設定変更前と接続直前に再照合します。作成失敗時は、この実行で作成した VM の ID に限って後処理します。VM の削除やディスクの未使用を確認できない場合、ディスクをオンラインに戻さず停止します。`windows-host\01-create-field-vm.ps1` を直接 `-NoConfirm` で呼ぶ場合も、`-ExpectedUniqueId` と `-ExpectedSize` が必要です。
+VM 新規作成では、選択したディスクの一意 ID・容量・取得できたシリアル番号を子スクリプトへ渡し、設定変更前と接続直前に再照合します。作成失敗時は、この実行で作成した VM の ID に限って後処理します。VM の削除やディスクの未使用を確認できない場合、ディスクをオンラインに戻さず停止します。`setup\windows-host\01-create-field-vm.ps1` を直接 `-NoConfirm` で呼ぶ場合も、`-ExpectedUniqueId` と `-ExpectedSize` が必要です。
 
 CPU の既存計画は引き継ぎます。新規では CPU 自身が返す物理コア構成を使います (割り当ての既定は『CPU割り当て』と同じ)。
 既定計画で Edge Box 8 論理 CPU・Windows 4 論理 CPU を確保できない機種や、確実に構成を検出できない機種は、自動適用を保留します。
 「CPU割り当て」で機種に合った計画を適用してから `06-cpu-partition.cmd` を実行してください。
 Windows クライアント版で CPU グループが使えない場合も「完全分離できた」とは表示せず、ログで案内します。
 
-手順 01 (自動再起動の禁止) は Windows Update の更新期限・再起動待ちも確認します。手動更新は `windows-host\12-windows-update.ps1 -UpdateNow` でカタログを開き、取得した .msu を `-UpdateNow -PackagePath <ファイル>` で適用してください。要再起動は終了コード 3010 で通知します。`-Restore` はバージョン固定・先送りのみ解除します。通知・電源を戻すには `windows-host\13-quiet-windows.ps1 -Disable` を使います。
+手順 01 (自動再起動の禁止) は Windows Update の更新期限・再起動待ちも確認します。手動更新は `setup\windows-host\12-windows-update.ps1 -UpdateNow` でカタログを開き、取得した .msu を `-UpdateNow -PackagePath <ファイル>` で適用してください。要再起動は終了コード 3010 で通知します。`-Restore` はバージョン固定・先送りのみ解除します。通知・電源を戻すには `setup\windows-host\13-quiet-windows.ps1 -Disable` を使います。
 
 ## 開発時の検証
 
-Windows PowerShell 5.1 から `powershell -NoProfile -ExecutionPolicy Bypass -File setup\tests\run-tests.ps1` を実行します。
+Windows PowerShell 5.1 から `powershell -NoProfile -ExecutionPolicy Bypass -File setup\engine\tests\run-tests.ps1` を実行します。
 模擬環境と無害な子プロセスを使い、実際の VM・BCD・電源は変更しません。
 実際の状態判定関数を使った VM・ディスク・LAN の ID 不一致、配布ファイル不足、使用中ディスク、VM 作成失敗時の後処理、番号別と一括再開の干渉も検証します。実機セットアップ・再起動・ディスク接続・復旧成功を証明するテストではありません。

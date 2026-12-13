@@ -1,6 +1,7 @@
 # 更新用トークン (端末固有・絶対にコミットしない)
 update-token.txt
 # 入出力設定の予約 (端末固有)
+console/windows-host/io-pending.json
 windows-host/io-pending.json
 setup/settings.json
 setup/resume-state.json
@@ -29,7 +30,3 @@ __pycache__/
 *.zip
 *.exe
 validation-results/
-setup/logs/
-setup/settings.json
-setup/resume-state.json
-update-token.txt

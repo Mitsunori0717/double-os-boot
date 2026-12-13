@@ -65,13 +65,13 @@ try {
     if ($RequireQemu -and (-not $env:QEMU_IMG_TEST_EXE -or -not (Test-Path -LiteralPath $env:QEMU_IMG_TEST_EXE -PathType Leaf))) {
         throw 'RequireQemu needs QEMU_IMG_TEST_EXE pointing to a trusted qemu-img executable.'
     }
-    foreach ($directory in @('storage-recovery\tests','setup\tests','windows-host\tests','installer\tests')) {
+    foreach ($directory in @('storage-recovery\tests','setup\engine\tests','console\windows-host\tests','installer\tests')) {
         $testDirectory=Join-Path $root $directory
         if (-not (Test-Path -LiteralPath $testDirectory)) { throw ('Test directory missing: '+$directory) }
         $tests=@(Get-ChildItem -LiteralPath $testDirectory -Filter '*.ps1' -File |
             Where-Object { $_.Name -eq 'run-tests.ps1' -or $_.Name -like 'test-*.ps1' } | Sort-Object Name)
         # setup/run-tests.ps1 already executes these two suites. Do not count them twice.
-        if ($directory -eq 'setup\tests') { $tests=@($tests | Where-Object { $_.Name -notin @('test-safety.ps1','test-vm-create-safety.ps1') }) }
+        if ($directory -eq 'setup\engine\tests') { $tests=@($tests | Where-Object { $_.Name -notin @('test-safety.ps1','test-vm-create-safety.ps1') }) }
         if (-not $tests.Count) { throw ('No tests found: '+$directory) }
         foreach ($test in $tests) {
             Invoke-FileCheck ($directory.Replace('\','-')+'-'+$test.BaseName) $powershell @('-NoProfile','-ExecutionPolicy','Bypass','-File',$test.FullName)

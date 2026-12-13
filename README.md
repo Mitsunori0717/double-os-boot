@@ -1,15 +1,25 @@
-# Edge Box セットアップ・ストレージ復旧
+# Edge Box / CORE SPLIT
 
-Windows 上の Edge Box 環境を構築するセットアップと、全領域バックアップから物理ディスクまたは隔離 Hyper-V VM に復旧するツールです。バージョンは `2026.11.19.2`。元ソースのコミットと実機検証の状態は [release.json](release.json) に記録しています。
+Windows と Edge Box (FsBP) で CPU のコアを分けて動かす仕組み「CORE SPLIT」と、その初期設定・復旧ツールです。バージョンは `2026.11.19.2`。元ソースのコミットと実機検証の状態は [release.json](release.json) に記録しています。
+
+## フォルダーの構成
+
+| フォルダー | 中身 | お客様 PC |
+|---|---|---|
+| [setup](setup/README.md) (初期設定) | `00-check-all.cmd` (全体診断) と `01`〜`08` のバッチ。番号順にクリックすると環境ができあがる。最後に `99-remove-setup.cmd` でこのフォルダーごと消す | 初期設定で使い、**終わったら消す** |
+| [console](console/README.md) (コンソール) | `01-core-split.cmd` (CORE SPLIT コンソール) 〜 `08-fix-black-screen.cmd` と、Edge Box を動かす部品 | **残す** |
+| docs、tools、tests、installer、storage-recovery、ui-preview、windows-app-manager | 説明書、配布ツール、テスト、復旧ツール、UI プレビュー、アプリ整理 | 置かない (GitHub にだけ置く) |
+
+`update.cmd` / `update.ps1` はこのフォルダー一式を GitHub の最新版に上書きします (お客様 PC では消します)。前の版 (最上位に `windows-host` / `windows-cpu-partition` があった版) から更新した PC では、`setup\00-check-all.cmd` が引き継ぎと付け替えの手順を示します。
 
 ## 最初に開くもの
 
 | 目的 | 入口 |
 |---|---|
 | 新しい Windows PC に Edge Box を構築 | `setup` フォルダーの `00-check-all.cmd` (全体診断) が示すファイルを 01→08 の順にクリック。[手順](setup/README.md) |
-| データ収集中の自動再起動を禁止 | `setup\01-windows-update-lock.cmd`。適用結果は `windows-host\12-windows-update.ps1 -Status` で確認 |
-| Edge Box を終了し、Windows を手動で終了・再起動 | デスクトップの「全部シャットダウン」 |
-| Windows の終了に時間がかかった理由を確認 | Windows PowerShell で「windows-host/shutdown-diagnostics.ps1」を実行。管理者で実行するとサービス別の記録も参照可能 |
+| データ収集中の自動再起動を禁止 | `setup\01-windows-update-lock.cmd`。適用結果は `setup\windows-host\12-windows-update.ps1 -Status` で確認 |
+| Edge Box を終了し、Windows を手動で終了・再起動 | デスクトップの「全部シャットダウン」か `console\05-shutdown-all.cmd` |
+| Windows の終了に時間がかかった理由を確認 | Windows PowerShell で「console/windows-host/shutdown-diagnostics.ps1」を実行。管理者で実行するとサービス別の記録も参照可能 |
 | 現在のセットアップ状態だけを確認 | `setup/00-check-all.cmd` |
 | OS・アプリ・データを全領域バックアップ | [復旧機能の対応表](storage-recovery/README.md) |
 | RAW から交換 SSD へ復元 | [物理復元](storage-recovery/PHYSICAL-RESTORE.md) |
@@ -20,7 +30,7 @@ Windows 上の Edge Box 環境を構築するセットアップと、全領域�
 
 ## お客様 PC に残すもの・初期設定後に消すもの
 
-お客様 PC に残すのは **『CPU割り当て』コンソール (CNCSCREEN CORE SPLIT)** と Edge Box を動かす部品だけです。システムを変更する部分は初期設定で実行したあと、`deploy\remove-setup-files.ps1` で消します。どのファイルがどちらに入るか、手順、消したあとに使えなくなる機能は [deploy/README.md](deploy/README.md) を参照してください。
+お客様 PC に残すのは `console` フォルダーだけです。初期設定が終わったら `setup\99-remove-setup.cmd` で `setup` フォルダー・更新ツール・開発用ファイルを消します。詳しくは [setup/engine/DEPLOY.md](setup/engine/DEPLOY.md) を参照してください。
 
 ## 必要な環境
 

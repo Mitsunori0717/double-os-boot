@@ -50,21 +50,21 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(set(archive.namelist()), set(self.names) | {package.MANIFEST})
 
     def test_missing_dependency_prevents_output_creation(self):
-        (self.root / 'windows-host/vm-shutdown.psm1').unlink()
+        (self.root / 'console/windows-host/vm-shutdown.psm1').unlink()
         with self.assertRaises(package.PackageError):
             package.build(self.root, self.output)
         self.assertFalse(self.output.exists())
         self.assertFalse(Path(str(self.output)+'.partial').exists())
 
     def test_required_dependency_cannot_be_omitted_from_list(self):
-        self.names.remove('windows-host/vm-shutdown.psm1')
+        self.names.remove('console/windows-host/vm-shutdown.psm1')
         self.spec()
         with self.assertRaisesRegex(package.PackageError, 'REQUIRED_COMPONENT_NOT_LISTED'):
             package.build(self.root, self.output)
 
     def test_transitive_setup_and_validation_dependencies_are_required(self):
-        for name in ('setup/run-child.ps1', 'windows-host/build-startup-cover.ps1',
-                     'windows-cpu-partition/cpu-apps.ps1', 'tests/test_qemu_integration.py',
+        for name in ('setup/engine/run-child.ps1', 'setup/windows-host/build-startup-cover.ps1',
+                     'console/windows-cpu-partition/cpu-apps.ps1', 'tests/test_qemu_integration.py',
                      'installer/package-safety.psm1'):
             with self.subTest(path=name):
                 self.names = sorted(package.REQUIRED - {name})
@@ -163,7 +163,7 @@ class PackageTests(unittest.TestCase):
     def test_manifest_cannot_hide_omitted_component(self):
         package.build(self.root, self.output)
         def remove(files):
-            name = 'windows-host/vm-shutdown.psm1'
+            name = 'console/windows-host/vm-shutdown.psm1'
             files.pop(name)
             manifest = json.loads(files[package.MANIFEST])
             manifest['Files'] = [f for f in manifest['Files'] if f['Path'] != name]

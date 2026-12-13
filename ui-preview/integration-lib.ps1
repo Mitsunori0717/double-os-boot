@@ -30,12 +30,12 @@ function Get-PreviewRegion([string]$Text, $Entry) {
 
 function Get-PreviewIntegrationPlan([string]$PreviewRoot, [string]$TargetRoot) {
     $allowed = @(
-        'windows-cpu-partition/cpu-ui-theme.ps1',
-        'windows-cpu-partition/cpu-console.ps1',
-        'windows-cpu-partition/cpu-monitor.ps1',
-        'windows-host/03-field-display-kiosk.ps1',
-        'windows-host/06-auto-logon.ps1',
-        'windows-host/08-settings-console.ps1'
+        'console/windows-cpu-partition/cpu-ui-theme.ps1',
+        'console/windows-cpu-partition/cpu-console.ps1',
+        'console/windows-cpu-partition/cpu-monitor.ps1',
+        'console/windows-host/03-field-display-kiosk.ps1',
+        'setup/windows-host/06-auto-logon.ps1',
+        'setup/windows-host/08-settings-console.ps1'
     )
     $entries = @()
     foreach ($group in @('cpu', 'host')) {

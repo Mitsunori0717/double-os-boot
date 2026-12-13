@@ -7,7 +7,7 @@
       EdgeBox-Setup.exe … 中身を取り出して導入まで行う 1 つの実行ファイル
 
     しくみ:
-      1. windows-host、windows-cpu-partition、setup、storage-recovery とルートの入口を集める
+      1. setup (初期設定)、console (コンソール)、storage-recovery を集める
          (この PC だけの設定や記録は除く)
       2. payload.zip にまとめる
       3. payload.zip と install.ps1 を、管理者権限を要求する 1 つの EXE に埋め込む

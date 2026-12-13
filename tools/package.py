@@ -11,29 +11,38 @@ import zipfile
 
 MANIFEST = 'package-manifest.json'
 REQUIRED = {
-    'README.md', 'release.json', 'package-files.txt', 'setup-all.cmd',
-    'setup/setup-all.ps1', 'setup/setup-engine.psm1',
-    'windows-host/01-create-field-vm.ps1', 'windows-host/vm-shutdown.psm1',
-    'windows-host/vm-create-safety.psm1', 'windows-cpu-partition/cpu-partition.ps1',
+    'README.md', 'release.json', 'package-files.txt',
     'storage-recovery/offline_image.py', 'storage-recovery/restore_image.py',
     'storage-recovery/convert_image.py', 'storage-recovery/HyperVRecovery.psm1',
     'tests/run-all.ps1', 'tools/package.py',
 }
 REQUIRED_GROUPS = {
-    'setup': ('run-child.ps1', 'cpu-topology.cs', 'setup-all.cmd', '00-check-all.cmd',
-              '02-hyperv.cmd', '03-edgebox-vm.cmd', '04-auto-logon.cmd',
-              '05-autostart.cmd', '06-cpu-partition.cmd', '07-shortcuts.cmd',
-              '01-windows-update-lock.cmd', '08-quiet-windows.cmd', 'tests/run-tests.ps1',
-              'tests/test-safety.ps1', 'tests/test-vm-create-safety.ps1'),
-    'windows-host': ('00-field-launcher.ps1', '02-start-field-vm.ps1',
-                     '03-field-display-kiosk.ps1', '05-shutdown-all.ps1', '06-auto-logon.ps1',
-                     '08-settings-console.ps1', '10-restart-edgebox.ps1', '11-io-passthrough.ps1',
-                     '12-windows-update.ps1', '13-quiet-windows.ps1', 'build-startup-cover.ps1',
-                     'host-restart-policy.psm1', 'service-restart-policy.psm1', 'service-restart-policy.cs',
-                     'tests/test-service-restart-policy.ps1', 'shutdown-diagnostics.ps1',
-                     'startup-cover.cs', 'tests/test-launcher-safety.ps1'),
-    'windows-cpu-partition': ('cpu-console.ps1', 'cpu-monitor.ps1', 'cpu-apps.ps1',
-                             'cpu-ui-theme.ps1', 'setup.cmd', 'console.cmd'),
+    # 初期設定 (00〜08 をクリック。終わったらフォルダーごと消す)
+    'setup': ('setup-all.cmd', '00-check-all.cmd', '01-windows-update-lock.cmd', '02-hyperv.cmd',
+              '03-edgebox-vm.cmd', '04-auto-logon.cmd', '05-autostart.cmd', '06-cpu-partition.cmd',
+              '07-shortcuts.cmd', '08-quiet-windows.cmd', '99-remove-setup.cmd'),
+    'setup/engine': ('setup-all.ps1', 'setup-engine.psm1', 'run-child.ps1', 'cpu-topology.cs',
+                     'remove-setup-files.ps1', 'customer-files.txt', 'initial-setup-files.txt',
+                     'dev-files.txt', 'tests/run-tests.ps1', 'tests/test-safety.ps1',
+                     'tests/test-vm-create-safety.ps1'),
+    'setup/windows-host': ('00-field-launcher.ps1', '01-create-field-vm.ps1', '06-auto-logon.ps1',
+                           '07-boot-appearance.ps1', '08-settings-console.ps1', '09-rename-to-edgebox.ps1',
+                           '12-windows-update.ps1', '13-quiet-windows.ps1', 'build-startup-cover.ps1',
+                           'startup-cover.cs', 'host-restart-policy.psm1', 'service-restart-policy.psm1',
+                           'service-restart-policy.cs', 'field-start.cmd',
+                           'tests/test-service-restart-policy.ps1', 'tests/test-launcher-safety.ps1'),
+    # コンソール (お客様 PC に残す。01〜08 をクリック)
+    'console': ('01-core-split.cmd', '02-edgebox-show.cmd', '03-edgebox-hide.cmd', '04-edgebox-restart.cmd',
+                '05-shutdown-all.cmd', '06-edgebox-monitor.cmd', '07-edgebox-native-boot.cmd',
+                '08-fix-black-screen.cmd'),
+    'console/windows-host': ('02-start-field-vm.ps1', '03-field-display-kiosk.ps1',
+                             '04-reboot-to-field-native.ps1', '05-shutdown-all.ps1', '10-restart-edgebox.ps1',
+                             '11-io-passthrough.ps1', '99-fix-black-screen.ps1', 'fix-black-screen.cmd',
+                             'cpu-boot.psm1', 'vm-shutdown.psm1', 'vm-create-safety.psm1',
+                             'shutdown-diagnostics.ps1', 'tests/test-cpu-preparation.ps1',
+                             'tests/test-start-safety.ps1'),
+    'console/windows-cpu-partition': ('cpu-console.ps1', 'cpu-monitor.ps1', 'cpu-apps.ps1',
+                                      'cpu-partition.ps1', 'cpu-tool.psm1', 'cpu-ui-theme.ps1'),
     'storage-recovery': ('backup_set.py', 'larger_disk_layout.py', 'StorageRecovery.psm1',
                          'WindowsRecoveryInventory.psm1', 'WindowsRecoveryPlan.psm1',
                          'storage-recovery.ps1', 'restore-vm.ps1', 'windows-recovery.ps1',
@@ -50,21 +59,13 @@ REQUIRED_GROUPS = {
     'tests': ('test_package.py', 'test_qemu_integration.py'),
 }
 REQUIRED.update(f'{folder}/{name}' for folder, names in REQUIRED_GROUPS.items() for name in names)
-REQUIRED.update(('start.cmd',
-                 'windows-cpu-partition/cpu-tool.psm1',
-                 'windows-host/cpu-boot.psm1',
-                 'windows-host/tests/test-cpu-preparation.ps1',
-                 'windows-host/tests/test-start-safety.ps1',
-                 'windows-host/field-start.cmd', 'windows-host/fix-black-screen.cmd',
-                 'windows-host/04-reboot-to-field-native.ps1','windows-host/07-boot-appearance.ps1',
-                 'windows-host/09-rename-to-edgebox.ps1','windows-host/99-fix-black-screen.ps1',
-                 'docs/FRESH-INSTALL.md','docs/HARDWARE-ACCEPTANCE.md','VALIDATION.md','CHANGELOG.md'))
-SOURCE_SUFFIXES = {'.md', '.ps1', '.psm1', '.cmd', '.py', '.cs', '.manifest', '.yml'}
+REQUIRED.update(('docs/FRESH-INSTALL.md', 'docs/HARDWARE-ACCEPTANCE.md', 'VALIDATION.md', 'CHANGELOG.md'))
+SOURCE_SUFFIXES = {'.md', '.ps1', '.psm1', '.cmd', '.py', '.cs', '.manifest', '.yml', '.txt'}
 ASSETS = {
-    'windows-cpu-partition/fonts/Michroma-Regular.ttf',
-    'windows-cpu-partition/fonts/OFL.txt',
-    'windows-cpu-partition/images/app-icon.ico',
-    'windows-cpu-partition/images/app-icon.png',
+    'console/windows-cpu-partition/fonts/Michroma-Regular.ttf',
+    'console/windows-cpu-partition/fonts/OFL.txt',
+    'console/windows-cpu-partition/images/app-icon.ico',
+    'console/windows-cpu-partition/images/app-icon.png',
 }
 ROOT_METADATA = {'package-files.txt', 'release.json', '.gitignore', '.gitattributes'}
 REQUIRED.update(ASSETS)
