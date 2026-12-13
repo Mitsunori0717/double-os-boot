@@ -924,7 +924,23 @@ $script:lblApps = New-UiLabel "" 136 58 846 "body"
 $script:lblApps.Anchor = "Top,Left,Right"
 $grpApps.Controls.Add($script:lblApps)
 
-Add-Stack $script:Pages["settings"] @($script:PageHeads["settings"], $grpMode, $grpMem, $grpApps) 14
+# --- Edge Box の画面 (サインイン時は出さない。見たいときだけ表示し、使い終わったら閉じる) ---
+$grpView = New-Card "Edge Box の画面" "" 142
+$script:btnViewShow = New-UiButton "画面を表示" 150 "Default" "external"
+$script:btnViewShow.Location = New-Object System.Drawing.Point(16, 52)
+$script:btnViewHide = New-UiButton "非表示" 120
+$script:btnViewHide.Location = New-Object System.Drawing.Point(174, 52)
+$script:btnLinks = New-UiButton "ショートカットを作り直す" 230 "Default" "refresh"
+$script:btnLinks.Location = New-Object System.Drawing.Point(752, 52)
+$script:btnLinks.Anchor = "Top,Right"
+$grpView.Controls.AddRange(@($script:btnViewShow, $script:btnViewHide, $script:btnLinks))
+$lblView = New-UiLabel ("サインイン時は画面を出さず、Edge Box を裏で起動します。表示 Ctrl+Alt+E / 非表示 Ctrl+Alt+H / 全画面の解除 ESC。" +
+    "`nショートカットを作り直すと、デスクトップのアイコン (Edge Box 画面・非表示・再起動・CPU割り当て など) をまとめて作り直します。") 18 96 964 "sub" 36
+$lblView.Anchor = "Top,Left,Right"
+$grpView.Controls.Add($lblView)
+$script:Tip.SetToolTip($script:btnLinks, "setup\11-install-shortcuts.cmd と同じ処理です")
+
+Add-Stack $script:Pages["settings"] @($script:PageHeads["settings"], $grpMode, $grpMem, $grpApps, $grpView) 14
 
 # ============================================================
 #  操作ボタン (下の操作バー)
@@ -1297,6 +1313,29 @@ $script:btnNativeBoot.Add_Click({
 })
 
 $script:btnApps.Add_Click({ Show-AppsDialog })
+
+# Edge Box の画面の表示 / 非表示。デスクトップのアイコンと同じタスクを動かす (タスクが無ければ直接実行)
+function Invoke-EdgeBoxView([string]$TaskName, [string]$Switch) {
+    $t = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if ($t) {
+        try { Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop; return } catch { }
+    }
+    $s10 = Join-Path (Split-Path $PSScriptRoot -Parent) "windows-host\10-restart-edgebox.ps1"
+    if (-not (Test-Path -LiteralPath $s10)) { Show-Info "10-restart-edgebox.ps1 が見つかりません。配布 ZIP 全体を新しいフォルダーへ展開し直してください。" "Warning"; return }
+    try {
+        Start-Process powershell.exe -ArgumentList (
+            "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$s10`" -VMName `"$($script:VmNameSel)`" $Switch")
+    } catch { Show-Info "Edge Box の画面を操作できませんでした: $($_.Exception.Message)" "Warning" }
+}
+$script:btnViewShow.Add_Click({ Invoke-EdgeBoxView "EdgeBox-Console" "-ShowOnly" })
+$script:btnViewHide.Add_Click({ Invoke-EdgeBoxView "EdgeBox-Hide" "-HideOnly" })
+# デスクトップのアイコンをまとめて作り直す (セットアップの手順 11 を別の窓で実行。結果はその窓に出る)
+$script:btnLinks.Add_Click({
+    $setupAll = Join-Path (Split-Path $PSScriptRoot -Parent) "setup\setup-all.ps1"
+    if (-not (Test-Path -LiteralPath $setupAll)) { Show-Info "setup\setup-all.ps1 が見つかりません。配布 ZIP 全体を新しいフォルダーへ展開し直してください。" "Warning"; return }
+    try { Start-Process powershell.exe -ArgumentList ("-NoProfile -ExecutionPolicy Bypass -File `"$setupAll`" -Step 11 -NoConfirm") }
+    catch { Show-Info "ショートカットを作り直せませんでした: $($_.Exception.Message)" "Warning" }
+})
 
 # 各コアの負荷をリアルタイム表示する別ウィンドウ (cpu-monitor.ps1)
 $script:btnMon.Add_Click({
