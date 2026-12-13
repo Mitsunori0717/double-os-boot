@@ -8,7 +8,7 @@ Linux 側が **Edge Box** (メーカー製の専用機システム。署名検�
 Windows 11 Pro (ネイティブ動作 = メイン業務はフルスピード)
  ├─ 左モニター : Edge Box のコンソールを全画面で固定表示 (見張り役が常に維持)
  ├─ 右モニター : 通常の Windows デスクトップ (メイン業務・Edge Box 専用アプリ)
- ├─ CPU        : P コア 8 + E コア 4 = Windows / E コア 8 = Edge Box に完全分離 (windows-cpu-partition)
+ ├─ CPU        : P コア 8 = Windows / E コア 12 = Edge Box に完全分離 (既定) (windows-cpu-partition)
  └─ Hyper-V
       └─ Edge Box
            ├─ Edge Box の物理ディスクを無改造のまま起動 (コピー・変換なし)
@@ -155,7 +155,7 @@ CPU の分割は独立フォルダ **[../windows-cpu-partition/](../windows-cpu-
 (ファイルも設定も共有しませんが、Edge Box を起動するときだけ順番を譲ります: 下記)。
 
 - 既定は **full モード**: minroot で Windows を CPU 0-19 (P コア 8 + E コア 4) に封じ込め、
-  CPU グループで Edge Box を CPU 20-27 (E コア 8) に固定。**両方向とも構造的に混ざりません**
+  CPU グループで Edge Box を CPU 16-27 (E コア 12、既定) に固定。**両方向とも構造的に混ざりません**
 - Edge Box は E コア専用で最低 8 個。P コアは Windows 専用。Windows 側のアプリは 12 コアの中で個別指定可
 - CPU グループは再起動で消えるため、起動タスクが起動のたびに作り直し、5 分ごとに確かめます
 - **Edge Box を起動する経路 (電源 ON・『Edge Box 再起動』・『Edge Box 画面』・手動起動) はすべて、

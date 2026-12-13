@@ -545,7 +545,7 @@ function Get-SetupCpuPlan($Config) {
     $eff=@($cores | Select-Object -ExpandProperty Eff -Unique)
     if ($eff.Count -gt 1) {
         $low=($eff | Measure-Object -Minimum).Minimum
-        $guest=@($cores | Where-Object Eff -eq $low | Sort-Object { $_.Lps[0] } -Descending | Select-Object -First 8)
+        $guest=@($cores | Where-Object Eff -eq $low)   # 既定: E コアすべてを Edge Box (FsBP) に、P コアは Windows に
     } else { $guest=@($cores | Sort-Object { $_.Lps[0] } -Descending | Select-Object -First ([int][Math]::Floor($cores.Count/2))) }
     $g=@($guest | ForEach-Object { $_.Lps } | Sort-Object)
     $h=@($all | Where-Object { $_ -notin $g })
