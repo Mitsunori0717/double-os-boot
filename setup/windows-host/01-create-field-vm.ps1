@@ -62,7 +62,7 @@ if (-not $isAdmin) {
     exit 1
 }
 if (-not (Get-Command Get-VM -ErrorAction SilentlyContinue)) {
-    Write-Error "Hyper-V が有効になっていません。setup\02-hyperv.cmd を実行して再起動してください。"
+    Write-Error "Hyper-V が有効になっていません。setup\03-hyperv.cmd を実行して再起動してください。"
     exit 1
 }
 if (@(Get-VM -ErrorAction Stop | Where-Object Name -eq $VMName).Count) {

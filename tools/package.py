@@ -17,17 +17,17 @@ REQUIRED = {
     'tests/run-all.ps1', 'tools/package.py',
 }
 REQUIRED_GROUPS = {
-    # 初期設定 (00〜08 をクリック。終わったらフォルダーごと消す)
-    'setup': ('setup-all.cmd', '00-check-all.cmd', '01-windows-update-lock.cmd', '02-hyperv.cmd',
-              '03-edgebox-vm.cmd', '04-auto-logon.cmd', '05-autostart.cmd', '06-cpu-partition.cmd',
-              '07-shortcuts.cmd', '08-quiet-windows.cmd', '99-remove-setup.cmd'),
+    # 初期設定 (00〜09 をクリック。終わったらフォルダーごと消す)
+    'setup': ('setup-all.cmd', '00-check-all.cmd', '01-bios.cmd', '02-windows-update-lock.cmd', '03-hyperv.cmd',
+              '04-edgebox-vm.cmd', '05-auto-logon.cmd', '06-autostart.cmd', '07-cpu-partition.cmd',
+              '08-shortcuts.cmd', '09-quiet-windows.cmd', '99-remove-setup.cmd'),
     'setup/engine': ('setup-all.ps1', 'setup-engine.psm1', 'run-child.ps1', 'cpu-topology.cs',
                      'remove-setup-files.ps1', 'customer-files.txt', 'initial-setup-files.txt',
                      'dev-files.txt', 'tests/run-tests.ps1', 'tests/test-safety.ps1',
-                     'tests/test-vm-create-safety.ps1'),
+                     'tests/test-vm-create-safety.ps1', 'tests/test-bios.ps1'),
     'setup/windows-host': ('00-field-launcher.ps1', '01-create-field-vm.ps1', '06-auto-logon.ps1',
                            '07-boot-appearance.ps1', '08-settings-console.ps1', '09-rename-to-edgebox.ps1',
-                           '12-windows-update.ps1', '13-quiet-windows.ps1', 'build-startup-cover.ps1',
+                           '12-windows-update.ps1', '13-quiet-windows.ps1', '14-bios-update.ps1', 'build-startup-cover.ps1',
                            'startup-cover.cs', 'host-restart-policy.psm1', 'service-restart-policy.psm1',
                            'service-restart-policy.cs', 'field-start.cmd',
                            'tests/test-service-restart-policy.ps1', 'tests/test-launcher-safety.ps1'),

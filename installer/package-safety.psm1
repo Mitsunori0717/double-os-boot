@@ -47,15 +47,15 @@ function Test-EdgeBoxPackagePath {
 function Get-EdgeBoxRequiredFiles {
     @('setup/engine/setup-all.ps1','setup/engine/setup-engine.psm1','setup/engine/run-child.ps1','setup/engine/cpu-topology.cs',
       'setup/windows-host/01-create-field-vm.ps1','setup/windows-host/06-auto-logon.ps1','console/windows-host/vm-shutdown.psm1',
-      'setup/windows-host/12-windows-update.ps1','setup/windows-host/13-quiet-windows.ps1','setup/windows-host/startup-cover.cs',
+      'setup/windows-host/12-windows-update.ps1','setup/windows-host/13-quiet-windows.ps1','setup/windows-host/14-bios-update.ps1','setup/windows-host/startup-cover.cs',
       'setup/windows-host/host-restart-policy.psm1','setup/windows-host/service-restart-policy.psm1','setup/windows-host/service-restart-policy.cs','setup/windows-host/tests/test-service-restart-policy.ps1','console/windows-host/shutdown-diagnostics.ps1',
       'console/windows-cpu-partition/cpu-partition.ps1','console/windows-cpu-partition/cpu-console.ps1','console/windows-cpu-partition/cpu-ui-theme.ps1',
       'console/windows-cpu-partition/fonts/Michroma-Regular.ttf','console/windows-cpu-partition/fonts/OFL.txt','console/windows-cpu-partition/images/app-icon.png','console/windows-cpu-partition/images/app-icon.ico',
       'storage-recovery/offline_image.py','storage-recovery/convert_image.py','storage-recovery/restore_image.py','storage-recovery/backup_set.py','storage-recovery/larger_disk_layout.py',
       'storage-recovery/StorageRecovery.psm1','storage-recovery/HyperVRecovery.psm1','storage-recovery/WindowsRecoveryInventory.psm1','storage-recovery/WindowsRecoveryPlan.psm1',
       'storage-recovery/storage-recovery.ps1','storage-recovery/restore-vm.ps1','storage-recovery/windows-recovery.ps1')
-    @('setup/setup-all.cmd','setup/00-check-all.cmd','setup/02-hyperv.cmd','setup/03-edgebox-vm.cmd','setup/04-auto-logon.cmd',
-      'setup/05-autostart.cmd','setup/06-cpu-partition.cmd','setup/07-shortcuts.cmd','setup/01-windows-update-lock.cmd','setup/08-quiet-windows.cmd',
+    @('setup/setup-all.cmd','setup/00-check-all.cmd','setup/01-bios.cmd','setup/03-hyperv.cmd','setup/04-edgebox-vm.cmd','setup/05-auto-logon.cmd',
+      'setup/06-autostart.cmd','setup/07-cpu-partition.cmd','setup/08-shortcuts.cmd','setup/02-windows-update-lock.cmd','setup/09-quiet-windows.cmd',
       'console/windows-host/vm-create-safety.psm1','setup/windows-host/00-field-launcher.ps1','console/windows-host/02-start-field-vm.ps1','console/windows-host/03-field-display-kiosk.ps1',
       'console/windows-host/04-reboot-to-field-native.ps1','console/windows-host/05-shutdown-all.ps1','setup/windows-host/07-boot-appearance.ps1','setup/windows-host/08-settings-console.ps1',
       'setup/windows-host/09-rename-to-edgebox.ps1','console/windows-host/10-restart-edgebox.ps1','console/windows-host/11-io-passthrough.ps1','console/windows-host/99-fix-black-screen.ps1',

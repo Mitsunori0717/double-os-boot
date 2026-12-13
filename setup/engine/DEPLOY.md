@@ -28,7 +28,7 @@
 
 ## 消しても動き続けるもの
 
-- **自動再起動の禁止** (毎時の維持タスク `EdgeBox-WindowsUpdate-Lock`): 手順 01 の実行時に必要なファイルを `C:\Program Files\EdgeBox-WindowsUpdate-Lock\` へコピーし、タスクはそちらを実行します。
+- **自動再起動の禁止** (毎時の維持タスク `EdgeBox-WindowsUpdate-Lock`): 手順 02 の実行時に必要なファイルを `C:\Program Files\EdgeBox-WindowsUpdate-Lock\` へコピーし、タスクはそちらを実行します。
 - **起動ごとの CPU 固定**、**サインイン時の Edge Box 裏起動**、デスクトップの『Edge Box 画面』『Edge Box 非表示』『Edge Box 再起動』『全部シャットダウン』『CPU割り当て』『Edge Box 監視』、`console\01`〜`08`: どれも `console` だけで動きます。
 - コンソールの「ショートカットを作り直す」も `console` だけで動きます。
 - Hyper-V、VM、自動サインイン、通知・スリープ抑止などの Windows 側の設定はそのまま残ります (スクリプトを消しても設定は戻りません)。
