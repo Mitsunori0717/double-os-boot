@@ -505,11 +505,9 @@ $script:SavedCfg = $null
 if (Test-Path $ConfigFile) {
     try { $script:SavedCfg = Get-Content $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
 }
-# 混成 CPU の既定の割り当て: 末尾の E コアを $MinGuestCores 個 (足りなければ全部) Edge Box に、残りは Windows に
+# 混成 CPU の既定の割り当て: E コアをすべて Edge Box (FsBP) に、P コアは Windows に
 function Set-DefaultHybridPlan {
-    foreach ($c in $script:Cores) { $c.State = "Host" }
-    $eTail = @($script:Cores | Where-Object { $_.Kind -eq "E" } | Sort-Object Id -Descending | Select-Object -First $MinGuestCores)
-    foreach ($c in $eTail) { $c.State = "Guest" }
+    foreach ($c in $script:Cores) { $c.State = $(if ($c.Kind -eq "E") { "Guest" } else { "Host" }) }
 }
 function Set-StatesFromLps($HostLps, $GuestLps) {
     foreach ($c in $script:Cores) {
@@ -521,7 +519,7 @@ function Set-StatesFromLps($HostLps, $GuestLps) {
 if ($script:SavedCfg) {
     Set-StatesFromLps @([int[]]$script:SavedCfg.HostLps) @([int[]]$script:SavedCfg.GuestLps)
 } else {
-    # 既定の初期表示: 混成 CPU なら「末尾の E コア 8 個 = Edge Box / 残り (P コア全部 + 先頭の E コア) = Windows」、
+    # 既定の初期表示: 混成 CPU なら「E コアすべて = Edge Box / P コアすべて = Windows」、
     # それ以外は前半/後半で半分ずつ
     if ($script:Hybrid) {
         Set-DefaultHybridPlan

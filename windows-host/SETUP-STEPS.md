@@ -65,7 +65,7 @@ LAN ポート5つ / 工作機械との接続は Ethernet。
 CPU コアを Windows と Edge Box に分割し、両者の処理が混ざらないように固定する。構成Bからは独立した
 別口ツール `..\windows-cpu-partition\` として保存してある (Edge Box を起動するときだけ順番を譲る)。
 既定は **full モード** (minroot で Windows を CPU 0-19 に封じ込め、CPU グループで Edge Box を CPU 20-27 に固定。
-再起動 1 回)。標準の割り当ては P コア 8 + E コア 4 = Windows / E コア 8 = Edge Box。詳細はそのフォルダの README。
+再起動 1 回)。標準の割り当ては P コア 8 = Windows / E コア 12 (すべて) = Edge Box。詳細はそのフォルダの README。
 
 ```powershell
 ..\windows-cpu-partition\setup.cmd                    # ダブルクリック → 『CPU割り当て』で [この内容で適用] → 再起動
