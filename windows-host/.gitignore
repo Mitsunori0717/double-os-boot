@@ -9,6 +9,7 @@ field-disk.conf
 field-disk.identity.json
 kiosk-login.xml
 launch-console-view.vbs
+launch-console-hide.vbs
 launch-restart.vbs
 windows-update-lock.log
 quiet-windows-backup.json

@@ -1,0 +1,34 @@
+# 初期設定で使い、終わったらすぐ消すファイル (システムの設定を変える部分)
+# 1 行に 1 つ。末尾が / の行はフォルダーごと。
+# deploy/remove-setup-files.ps1 がこの一覧と dev-files.txt の分を消します。
+#
+# --- 一括セットアップ (Hyper-V・VM 作成・自動サインイン・CPU 分離・アイコン・更新抑止・通知抑止) ---
+setup-all.cmd
+setup/
+# --- 個別のシステム変更スクリプト ---
+windows-host/01-create-field-vm.ps1
+windows-host/06-auto-logon.ps1
+windows-host/07-boot-appearance.ps1
+windows-host/09-rename-to-edgebox.ps1
+windows-host/13-quiet-windows.ps1
+windows-host/build-startup-cover.ps1
+windows-host/startup-cover.cs
+# 自動再起動の禁止。実行すると必要なファイルを
+# C:\Program Files\EdgeBox-WindowsUpdate-Lock\ へ自分でコピーし、毎時の維持タスクはそちらを使う
+windows-host/12-windows-update.ps1
+windows-host/host-restart-policy.psm1
+windows-host/service-restart-policy.psm1
+windows-host/service-restart-policy.cs
+# 『設定』(自動サインイン等を変える) と『Edge Box 起動』(VM が無ければ作る)
+windows-host/08-settings-console.ps1
+windows-host/00-field-launcher.ps1
+windows-host/field-start.cmd
+start.cmd
+# CPU割り当てを単独で登録する入口 (初期設定の 06・07 と同じ)
+windows-cpu-partition/setup.cmd
+# 更新 (お客様 PC で実行すると、消したファイルが全部戻るため残さない)
+update.cmd
+update.ps1
+filelist.txt
+# この仕組み自体
+deploy/

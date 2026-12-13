@@ -147,4 +147,19 @@ function Invoke-EdgeBoxHostRestart {
         @($vms | Where-Object { $_.State -ne 'Off' }).Count) { throw 'Windows の再起動直前に VM の停止を再確認できません。' }
     Restart-Computer -ErrorAction Stop
 }
-Export-ModuleMember -Function Wait-EdgeBoxShutdown,Invoke-EdgeBoxHostRestart
+# Edge Box の物理ディスクに FsBP がインストール済みか。$false = 空のディスク (未インストール)。
+# 確認できないときは $true を返し、自動起動を止めない。
+function Test-EdgeBoxSystemInstalled([Parameter(Mandatory)]$VM) {
+    try {
+        $drives=@(Get-VMHardDiskDrive -VM $VM -ErrorAction Stop | Where-Object { $null -ne $_.DiskNumber })
+        if ($drives.Count -ne 1) { return $true }
+        $disk=Get-Disk -Number $drives[0].DiskNumber -ErrorAction Stop
+        if ([string]$disk.PartitionStyle -eq 'RAW') { return $false }
+        # 初期化しただけの GPT ディスクには Windows が予約パーティション (MSR) だけを作るため、それは数えない
+        $parts=@()
+        try { $parts=@(Get-Partition -DiskNumber $disk.Number -ErrorAction Stop | Where-Object { [string]$_.Type -ne 'Reserved' }) }
+        catch { if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw } }
+        return ($parts.Count -gt 0)
+    } catch { return $true }
+}
+Export-ModuleMember -Function Wait-EdgeBoxShutdown,Invoke-EdgeBoxHostRestart,Test-EdgeBoxSystemInstalled

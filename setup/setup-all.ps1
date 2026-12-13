@@ -3,6 +3,7 @@
 param(
     [ValidateSet('All','02','05','06','09','10','11','12','13')][string]$Step = 'All',
     [switch]$Status,
+    [switch]$Check,
     [switch]$NoConfirm,
     [switch]$RestartIfNeeded,
     [switch]$Resume,
@@ -12,12 +13,13 @@ $ErrorActionPreference = 'Stop'
 if (-not $Status -and -not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     try {
         $arguments='-NoProfile -ExecutionPolicy Bypass -File "'+$PSCommandPath+'" -Step '+$Step
-        foreach ($flag in @('NoConfirm','Resume','NoPause')) { if ($PSBoundParameters[$flag]) { $arguments+=' -'+$flag } }
+        foreach ($flag in @('Check','NoConfirm','Resume','NoPause')) { if ($PSBoundParameters[$flag]) { $arguments+=' -'+$flag } }
         $p=Start-Process powershell.exe -Verb RunAs -ArgumentList $arguments -Wait -PassThru
         exit $p.ExitCode
     } catch {
         Write-Host ('管理者として起動できません: '+$_.Exception.Message) -ForegroundColor Red
-        exit 1
+        # 全体診断は管理者でなくても分かる範囲で続ける (確認できない項目は「確認不能」と表示)
+        if (-not $Check) { exit 1 }
     }
 }
 try {
@@ -28,5 +30,5 @@ try {
     Write-Host 'setup フォルダを含む一式を同じ場所へ展開し、setup-all.cmd を再実行してください。'
     $code = 1
 }
-if (-not $Status -and -not $Resume -and -not $NoPause) { [void](Read-Host 'Enter キーで閉じます') }
+if (($Check -or -not $Status) -and -not $Resume -and -not $NoPause) { [void](Read-Host 'Enter キーで閉じます') }
 exit $code

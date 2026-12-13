@@ -13,17 +13,18 @@ CPU の計画と状態はこのフォルダに保存します。対象の Hyper-
 ## 標準の割り当てと保証 (i7-14700: P コア 8 + E コア 12 の場合)
 
 ```
- 論理CPU:  0 ... 15 | 16 17 18 19 | 20 21 22 23 24 25 26 27
-           P0 .. P7 | E0 E1 E2 E3 | E4 E5 E6 E7 E8 E9 E10 E11
-           └─ Windows (P コア 8 + E コア 4 = 20 スレッド) ─┘ └── Edge Box (E コア 8) ──┘
+ 論理CPU:  0 ... 15 | 16 17 18 19 20 21 22 23 24 25 26 27
+           P0 .. P7 | E0 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11
+           └Windows┘  └────── Edge Box (E コア 12) ───────┘
+           (P コア 8 = 16 スレッド)
 ```
 
 | 決まり | 内容 |
 |---|---|
 | 方式 | 既定は **full (完全分割)**。runtime に切り替えることもできる |
-| Edge Box | **E コア専用**。末尾の E コアを最低 8 個。増やすことはできる (再起動が必要) が、P コアは割り当てられない |
-| Windows | 残り全部 (P コア 8 + E コア 4)。『アプリの割り当て』で、この 12 コアの中からアプリごとに個別指定できる |
-| 保証 | full では **Windows は CPU 20-27 に載れず、Edge Box は CPU 0-19 に載れない** (双方向とも構造的) |
+| Edge Box | **E コア専用**。既定は E コアすべて (12 個)。最低 8 個まで減らせる (再起動が必要) が、P コアは割り当てられない |
+| Windows | 残り全部 (P コア 8)。『アプリの割り当て』で、この 8 コアの中からアプリごとに個別指定できる |
+| 保証 | full では **Windows は CPU 16-27 に載れず、Edge Box は CPU 0-15 に載れない** (双方向とも構造的) |
 | 確認 | 『Edge Box 監視』で、Windows 用の区画に緑 (Edge Box)、Edge Box 用の区画に青 (Windows) が載らない (使用率が赤くならない) |
 
 ## 仕組み (なぜ「不可能」ではないのか)
@@ -42,13 +43,13 @@ Windows クライアント版の Hyper-V には、コア固定の GUI も PowerS
 ### full モード — 完全分割 (既定。再起動 1 回)
 
 ```powershell
-.\cpu-partition.ps1 -Apply -Mode full -HostLps "0-19" -GuestLps "20-27"   # 設定書き込み (設定コンソールなら [この内容で適用])
+.\cpu-partition.ps1 -Apply -Mode full -HostLps "0-15" -GuestLps "16-27"   # 設定書き込み (設定コンソールなら [この内容で適用])
 Restart-Computer                                                          # 再起動 → 以後は自動
 ```
 
 - ハイパーバイザーのスケジューラを **core** に切り替え (この CPU では classic として動作・報告されます。分離の効き目はスケジューラの種類に依りません)
 - **minroot** で Windows を先頭 20 論理 CPU に封じ込め (タスクマネージャーで見える CPU 数自体が 20 になる)
-- **CPU グループ** で Edge Box を CPU 20-27 に固定
+- **CPU グループ** で Edge Box を CPU 16-27 に固定
 - 再起動後は起動タスク `CpuPartition-Boot` が **CPU グループを作成して Edge Box を固定し、そのあと Edge Box を起動**します。
   CPU グループは再起動で消えるため、**起動のたびに作り直し、5 分ごとに確かめ直します**
 - Edge Box 実行中は CPU グループへの割り当てが失敗する (実機: 0x80048007) ため、割り当ては **Edge Box の停止中 (起動前)** に行い、
@@ -72,7 +73,7 @@ Restart-Computer                                                          # 再�
 ### runtime モード — 再起動なし・Windows 標準構成のまま
 
 ```powershell
-.\cpu-partition.ps1 -Apply -Mode runtime -HostLps "0-19" -GuestLps "20-27"
+.\cpu-partition.ps1 -Apply -Mode runtime -HostLps "0-15" -GuestLps "16-27"
 ```
 
 - Edge Box の CPU 実行 (`vmmem`) を **Edge Box 用コアへ物理固定**、`vmmem` の優先度を High に
@@ -129,7 +130,7 @@ Restart-Computer                                                          # 再�
 - コアは Windows 用か Edge Box 用のどちらかです (未割当はありません)。並びの先頭側が Windows 用、末尾側が Edge Box 用で、境目は 1 か所です (完全分離の条件と同じ形)
 - **タイルをクリック**して切り替えられるのは境目の両側の 2 枚だけです (Windows 用の末尾 → Edge Box 用 / Edge Box 用の先頭 → Windows 用)。境目から離れたタイルや P コア (Windows 専用) を押しても何も変わりません。Edge Box 用が 0 コア・Windows 用が 2 コア未満になる切り替えもしません
 - 保存済みの割り当てが境目 1 か所の形でない場合 (旧版の未割当など) は、Edge Box 用の数を保ったまま末尾へ寄せて表示します
-- 既定の割り当て (末尾の E コア 8 個 = Edge Box / 残り = Windows) は開いた時点で入っています
+- 既定の割り当て (E コアすべて = Edge Box / P コアすべて = Windows) は開いた時点で入っています
 - 適用・解除・実測・監視はすべてこの画面から実行できます。完全分離は「[この内容で適用] → 再起動」だけで完了します
 - 画面の方式名は「簡易分離」= runtime、「完全分離」= full です。画面には仕組みの名前 (minroot・CPU グループなど) を出しません
 
@@ -169,12 +170,12 @@ SETTING の「アプリの割り当て」にある **[編集]** から、アプ�
 設定コンソールの [MONITOR] から開きます。最小化してしまっておけます。
 
 ```
- Windows : 平均 6%   (割り当て CPU 0-19 / 20 スレッド)
- Edge Box : 平均 5%   (割り当て CPU 20-27 / 8 スレッド)   状態: Running
+ Windows : 平均 6%   (割り当て CPU 0-15 / 16 スレッド)
+ Edge Box : 平均 5%   (割り当て CPU 16-27 / 12 スレッド)   状態: Running
 
- Windows 用 (CPU 0-19 / 20 スレッド)        ← 番号順。上に CPU 番号と P0/E3 の印、下に使用率
+ Windows 用 (CPU 0-15 / 16 スレッド)        ← 番号順。上に CPU 番号と P0/E3 の印、下に使用率
   CPU 0  CPU 1 ... CPU 15  CPU 16 ... CPU 19
- Edge Box 用 (CPU 20-27 / 8 スレッド)       ← Windows 用と同じ幅・高さの縦長の棒
+ Edge Box 用 (CPU 16-27 / 12 スレッド)       ← Windows 用と同じ幅・高さの縦長の棒
   CPU 20 ... CPU 27
 ```
 
@@ -183,7 +184,7 @@ SETTING の「アプリの割り当て」にある **[編集]** から、アプ�
 | **この画面自身の負荷** | 上部の状態行に出る、監視画面そのものが使っている CPU (Windows が使える CPU 全体に対する %)。監視は読むだけで、閉じても分離には影響しない。Edge Box 用 CPU では一切動かない |
 | **区画** | Windows 用 / Edge Box 用に分けて、それぞれ CPU 番号の順。どの区画も同じ大きさの棒で並べる |
 | **CPU の下の使用率** | 合計使用率。区画に合わない側の実行が 1% を超えていれば赤 (赤い下線も付く) |
-| 棒の色 | 緑 = Edge Box の実行 / 青 = Windows の実行 / 灰 = ハイパーバイザー内部 |
+| 棒の色 | 緑 = Edge Box の実行 / 青 = Windows の実行 (ハイパーバイザー内部の時間も含む) |
 | **P0 / E3 の印** | その CPU が属するコア (明るい灰 = P コア / 暗い灰 = E コア) |
 
 ```powershell
@@ -207,8 +208,8 @@ SETTING の「アプリの割り当て」にある **[編集]** から、アプ�
 
 ```powershell
 .\cpu-partition.ps1                                                   # 現状の確認 (何も変更しない)
-.\cpu-partition.ps1 -Apply -Mode full -HostLps "0-19" -GuestLps "20-27"   # full を適用 → 再起動
-.\cpu-partition.ps1 -Apply -Mode runtime -HostLps "0-19" -GuestLps "20-27" # runtime を適用 (再起動なし)
+.\cpu-partition.ps1 -Apply -Mode full -HostLps "0-15" -GuestLps "16-27"   # full を適用 → 再起動
+.\cpu-partition.ps1 -Apply -Mode runtime -HostLps "0-15" -GuestLps "16-27" # runtime を適用 (再起動なし)
 .\cpu-partition.ps1 -Verify -Seconds 30                               # 実測 (runtime 向け。full では『Edge Box 監視』を使う)
 .\cpu-partition.ps1 -SelfTest                                         # 撤退手順の予行 (収集は止まらない)
 .\cpu-partition.ps1 -Undo                                             # 全解除 (full だった場合はその後 1 回再起動)

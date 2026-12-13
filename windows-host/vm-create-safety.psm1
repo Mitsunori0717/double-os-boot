@@ -22,7 +22,11 @@ function Get-EdgeBoxHostDisk {
     $system=@(Get-Partition -DriveLetter $env:SystemDrive.Substring(0,1) -ErrorAction Stop)
     if (-not $system.Count) { throw 'Windows のシステムディスクを確認できません。' }
     if ($DiskNumber -in @($system | ForEach-Object DiskNumber)) { throw '稼働中の Windows のディスクは使用できません。' }
-    foreach ($partition in @(Get-Partition -DiskNumber $DiskNumber -ErrorAction Stop)) {
+    # 空のディスク (FsBP 未インストール) はパーティションが無く、Get-Partition が「見つからない」エラーを出す
+    $partitions=@()
+    try { $partitions=@(Get-Partition -DiskNumber $DiskNumber -ErrorAction Stop) }
+    catch { if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw } }
+    foreach ($partition in $partitions) {
         if ($partition.DriveLetter) { throw '対象ディスクにドライブ文字があります。使用中ディスクを自動でオフラインにしません。' }
         foreach ($path in @($partition.AccessPaths)) {
             if ($path -and [string]$path -notmatch '^\\\\\?\\Volume\{[^}]+\}\\$') { throw '対象ディスクにフォルダーのマウントがあります。' }

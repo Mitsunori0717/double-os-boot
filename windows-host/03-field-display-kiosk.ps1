@@ -7,8 +7,10 @@
     .\03-field-display-kiosk.ps1              # 設定内容で今すぐ表示
     .\03-field-display-kiosk.ps1 -Settings    # 設定コンソールを開く
     .\03-field-display-kiosk.ps1 -Setup       # デスクトップに『Edge Box表示設定』アイコンを作成
-    .\03-field-display-kiosk.ps1 -Install     # ログオン時の自動表示を登録
-    .\03-field-display-kiosk.ps1 -Uninstall   # 自動表示を解除
+    .\03-field-display-kiosk.ps1 -Install     # ログオン時の裏起動を登録 (画面は出さず、Edge Box だけ起動)
+    .\03-field-display-kiosk.ps1 -Uninstall   # ログオン時の裏起動を解除
+    .\03-field-display-kiosk.ps1 -Background  # 画面を出さずに Edge Box を起動するだけ (ログオンタスク用)
+    .\03-field-display-kiosk.ps1 -HideDisplay # Edge Box の画面を閉じる (Edge Box は動いたまま。『Edge Box 非表示』用)
     .\03-field-display-kiosk.ps1 -ConsoleResolution auto   # コンソールの解像度をモニターに合わせる (Edge Box 停止中)
     .\03-field-display-kiosk.ps1 -ApplyResolution         # 設定済みの解像度を Edge Box に反映 (停止中のみ。起動前に 02/10 が呼ぶ)
 
@@ -24,6 +26,8 @@ param(
     [switch]$Uninstall,
     [switch]$Settings,
     [switch]$Setup,
+    [switch]$Background,      # サインイン時: 画面は出さず、Edge Box (FsBP) を裏で起動するだけ
+    [switch]$HideDisplay,     # Edge Box の画面 (コンソール・見張り役・表示用ブラウザ) を閉じる。Edge Box は止めない
     [switch]$EscWatcher,
     [switch]$Splash,
     [switch]$NoSplash,
@@ -60,7 +64,7 @@ $StatusFile = Join-Path $PSScriptRoot "display-status.txt"
 trap {
     try {
         $errFile = Join-Path $PSScriptRoot "display-error.txt"
-        $mode = if ($Splash) { "Splash" } elseif ($EscWatcher) { "EscWatcher" } elseif ($Backdrop) { "Backdrop" } elseif ($Notice) { "Notice" } elseif ($ConsoleCloser) { "ConsoleCloser" } elseif ($LeftGuard) { "LeftGuard" } else { "Main" }
+        $mode = if ($Background) { "Background" } elseif ($HideDisplay) { "HideDisplay" } elseif ($Splash) { "Splash" } elseif ($EscWatcher) { "EscWatcher" } elseif ($Backdrop) { "Backdrop" } elseif ($Notice) { "Notice" } elseif ($ConsoleCloser) { "ConsoleCloser" } elseif ($LeftGuard) { "LeftGuard" } else { "Main" }
         Add-Content -Path $errFile -Encoding UTF8 -Value (
             "{0}  [{1}] {2}`r`n  場所: {3}`r`n" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $mode,
             $_.Exception.Message, $_.InvocationInfo.PositionMessage)
@@ -159,7 +163,7 @@ function Get-PhysicalScreens {
     } catch { return @() }
 }
 # 表示処理 (窓を動かす側) だけ DPI 対応にする。起動中画面・設定画面・登録系は従来のまま
-if (-not ($Splash -or $Settings -or $Setup -or $Install -or $Uninstall -or $ApplyResolution -or $ConsoleResolution)) {
+if (-not ($Splash -or $Settings -or $Setup -or $Install -or $Uninstall -or $ApplyResolution -or $ConsoleResolution -or $Background -or $HideDisplay)) {
     try { if (Import-DpiApi) { [FieldDpi]::EnableProcess() | Out-Null } } catch { }
 }
 
@@ -679,6 +683,44 @@ function Stop-UrlRetry {
 }
 
 # ============================================================
+#  『Edge Box 非表示』: 画面だけを閉じる (Edge Box 本体は動いたまま)
+#  見張り役が残っていると閉じた窓を開き直すため、先に補助プロセスを止めてから窓を閉じる
+# ============================================================
+if ($HideDisplay) {
+    Stop-LeftGuard
+    Stop-EscWatcher
+    Stop-UrlRetry
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -match '03-field-display-kiosk' -and $_.ProcessId -ne $PID -and
+                       $_.CommandLine -notmatch '-(Settings|Setup|Install|Uninstall|Background|HideDisplay|ApplyResolution|ConsoleResolution)' } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }   # 表示処理の本体・覆い・黒背景・案内
+    Get-CimInstance Win32_Process -Filter "Name LIKE 'EdgeBox-StartupCover-%'" -ErrorAction SilentlyContinue |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    $closed = 0
+    $procs = @(Get-Process vmconnect -ErrorAction SilentlyContinue)
+    if ($procs.Count -gt 0) {
+        foreach ($p in $procs) { try { [void]$p.CloseMainWindow() } catch { } }   # 正しく閉じて表示状態を保存させる
+        $csw = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($csw.Elapsed.TotalSeconds -lt 8 -and (Get-Process vmconnect -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 300 }
+        Get-Process vmconnect -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        $closed += $procs.Count
+    }
+    # 表示用のブラウザ (管理画面などを全画面で出したもの) も閉じる。普段使いの Edge は閉じない
+    $edge = @(Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -match 'FieldKiosk' })
+    foreach ($e in $edge) {
+        try { $ep = Get-Process -Id $e.ProcessId -ErrorAction Stop; if ($ep.MainWindowHandle -ne 0) { [void]$ep.CloseMainWindow() } } catch { }
+    }
+    if ($edge.Count -gt 0) {
+        Start-Sleep -Seconds 2
+        foreach ($e in $edge) { Stop-Process -Id $e.ProcessId -Force -ErrorAction SilentlyContinue }
+        $closed++
+    }
+    Log ("『Edge Box 非表示』: 画面を閉じました (Edge Box は動いたままです。表示は『Edge Box 画面』)。閉じた窓: " + $closed)
+    exit 0
+}
+
+# ============================================================
 #  設定ファイル
 # ============================================================
 $DefaultConfig = [ordered]@{
@@ -827,7 +869,107 @@ public class GuardApi {
     $screens = @([System.Windows.Forms.Screen]::AllScreens | Sort-Object { $_.Bounds.X })
     if ($screens.Count -lt 2) { Log "左画面の見張り役: モニターが 1 枚のため何もしません。"; exit 0 }
     $left = $screens[0].Bounds; $right = $screens[-1].Bounds
-    Log "左画面の見張り役を開始しました (解除/再固定: $hotkey / 収納⇔全画面: $stowHotkey 長押し)。"
+    Log "左画面の見張り役を開始しました (解除/再固定: $hotkey / 収納⇔全画面: $stowHotkey 長押し / 全画面の解除: ESC)。"
+
+    # ESC (短押し) で全画面を解除する。全画面のコンソールが前面にある間は vmconnect がキーを横取りして
+    # Edge Box へ渡すため、ふつうの方法 (GetAsyncKeyState) では ESC が見えない。そこで低レベルのキーボード
+    # フックを使い、2 秒ごとに掛け直して常にフックの先頭に立つ (後から掛けたフックが先に呼ばれる)。
+    # 全画面のコンソールが前面のときの ESC だけを受け取り、Edge Box には渡さない。それ以外の ESC は素通し
+    $EscHookSource = @"
+using System;
+using System.Diagnostics;
+using System.Threading;
+using System.Runtime.InteropServices;
+public static class EscHook {
+    delegate IntPtr LowLevelProc(int nCode, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetWindowsHookEx(int id, LowLevelProc fn, IntPtr hMod, uint threadId);
+    [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int nCode, IntPtr wParam, IntPtr lParam);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
+    [DllImport("user32.dll")] static extern bool PeekMessage(out MSG m, IntPtr h, uint min, uint max, uint remove);
+    [DllImport("user32.dll")] static extern bool TranslateMessage(ref MSG m);
+    [DllImport("user32.dll")] static extern IntPtr DispatchMessage(ref MSG m);
+    [DllImport("user32.dll")] static extern uint MsgWaitForMultipleObjects(uint n, IntPtr[] h, bool all, uint ms, uint mask);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint flags);
+    [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr hMon, ref MONITORINFO mi);
+    [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public int x; public int y; }
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+    [StructLayout(LayoutKind.Sequential)] struct KBDLLHOOKSTRUCT { public uint vkCode; public uint scanCode; public uint flags; public uint time; public IntPtr extra; }
+    static LowLevelProc proc = Hook;
+    static IntPtr hook = IntPtr.Zero;
+    static volatile int[] consolePids = new int[0];
+    static volatile bool swallowUp = false;
+    static int pressed = 0;
+    public static bool Enabled = true;
+    public static string LastError = "";
+    // ESC が押された回数 (受け取ったら 0 に戻す)
+    public static int Take() { return Interlocked.Exchange(ref pressed, 0); }
+    public static void Start() {
+        Thread t = new Thread(Run); t.IsBackground = true; t.Start();
+    }
+    static bool ConsoleFullScreenInFront() {
+        IntPtr fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero) return false;
+        uint pid; GetWindowThreadProcessId(fg, out pid);
+        if (Array.IndexOf(consolePids, (int)pid) < 0) return false;
+        RECT r; if (!GetWindowRect(fg, out r)) return false;
+        MONITORINFO mi = new MONITORINFO(); mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+        if (!GetMonitorInfo(MonitorFromWindow(fg, 2), ref mi)) return false;
+        return r.Left <= mi.rcMonitor.Left + 4 && r.Top <= mi.rcMonitor.Top + 4 &&
+               r.Right >= mi.rcMonitor.Right - 4 && r.Bottom >= mi.rcMonitor.Bottom - 4;
+    }
+    static IntPtr Hook(int nCode, IntPtr wParam, IntPtr lParam) {
+        try {
+            if (nCode >= 0 && Enabled) {
+                KBDLLHOOKSTRUCT k = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
+                if (k.vkCode == 0x1B && (k.flags & 0x10) == 0) {     // ESC (自分たちで送った疑似入力は除く)
+                    int msg = wParam.ToInt32();
+                    bool down = (msg == 0x100 || msg == 0x104);
+                    if (down && ConsoleFullScreenInFront()) {
+                        Interlocked.Increment(ref pressed); swallowUp = true;
+                        return new IntPtr(1);
+                    }
+                    if (!down && swallowUp) { swallowUp = false; return new IntPtr(1); }
+                }
+            }
+        } catch { }
+        return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
+    }
+    static void Run() {
+        IntPtr mod = GetModuleHandle(null);
+        DateTime next = DateTime.MinValue;
+        while (true) {
+            if (DateTime.Now >= next) {
+                try {
+                    Process[] ps = Process.GetProcessesByName("vmconnect");
+                    int[] ids = new int[ps.Length];
+                    for (int i = 0; i < ps.Length; i++) { ids[i] = ps[i].Id; ps[i].Dispose(); }
+                    consolePids = ids;
+                } catch { }
+                // 掛け直して先頭に立つ (新しいフックを掛けてから古いものを外す)
+                IntPtr h = SetWindowsHookEx(13, proc, mod, 0);   // WH_KEYBOARD_LL
+                if (h != IntPtr.Zero) { IntPtr old = hook; hook = h; if (old != IntPtr.Zero) UnhookWindowsHookEx(old); }
+                else { LastError = "SetWindowsHookEx: " + Marshal.GetLastWin32Error(); }
+                next = DateTime.Now.AddSeconds(2);
+            }
+            MsgWaitForMultipleObjects(0, null, false, 200, 0x04FF);   // QS_ALLINPUT: フックの呼び出しを処理する
+            MSG m;
+            while (PeekMessage(out m, IntPtr.Zero, 0, 0, 1)) { TranslateMessage(ref m); DispatchMessage(ref m); }
+        }
+    }
+}
+"@
+    $escHookOn = $false
+    if ($cfg.EscEnabled -ne $false) {
+        try {
+            if (-not ("EscHook" -as [type])) { Add-Type -TypeDefinition $EscHookSource -ErrorAction Stop }
+            [EscHook]::Start(); $escHookOn = $true
+        } catch { Log ("左画面の見張り役: ESC で全画面を解除する仕組みを準備できませんでした: " + $_.Exception.Message) }
+    }
 
     function Get-ConsoleMain {
         $p = Get-Process vmconnect -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
@@ -1123,6 +1265,22 @@ public class GuardApi {
                     }
                 }
             } else { $escSince = $null }
+            # (b2) 全画面のコンソールが前面のときの ESC (短押し) → 全画面を解除して、自動では戻さない
+            if ($escHookOn -and [EscHook]::Take() -gt 0) {
+                $escSince = $null
+                $h = Get-ConsoleMain
+                if ($h -ne [IntPtr]::Zero -and (Test-ConsoleFullScreenOn $left)) {
+                    $released = $true
+                    $how = Exit-GuardFullScreen $h
+                    if ($how -eq "解除") {
+                        Show-Notice "ESC で全画面を解除しました (『Edge Box 画面』か $hotkey でもう一度全画面)"
+                        Log "左画面の見張り役: ESC により全画面を解除しました (自動では戻しません。再表示は『Edge Box 画面』/ $hotkey)。"
+                    } else {
+                        Show-Notice "ESC: 全画面を解除できませんでした (Ctrl+Alt+Break でも解除できます)"
+                        Log "左画面の見張り役: ESC: 全画面を解除できませんでした (固定は解除扱い)。"
+                    }
+                }
+            }
             # (c) 収納キー ($stowHotkey) を 1 秒長押し → コンソールを収納して左画面を Windows に明け渡す
             #     (全画面を解除してから普通の窓を最小化。解除できない環境では窓を閉じる。Edge Box は動き続ける)。
             #     もう一度長押し → 窓を戻し (閉じていれば立ち上げ直し)、左画面の全画面に固定し直す。
@@ -1351,6 +1509,12 @@ function Wait-CpuTaskVmStart($SelectedVM, [int]$MaxSec = 240, [int]$GraceSec = 3
 # サインイン時の起動 (自動起動が働かなかった場合の保険)。CPU 設定の起動タスクが起動を担う構成では、
 # 同じ時刻に CPU の固定処理を重ねず、その起動を待つ。ここで起動できなくても表示は続ける。
 function Start-KioskVMAtLogon($SelectedVM) {
+    # 2 台目のストレージに FsBP がまだ入っていなければ起動しない (空のディスクで VM を動かさない)。
+    # インストール後は、次回のサインインか CPU 設定の起動タスクの定期確認で自動的に起動する。
+    if (-not (Test-EdgeBoxSystemInstalled $SelectedVM)) {
+        Log 'FsBP がまだインストールされていません (Edge Box のストレージが空)。起動を保留します。インストールされると自動で起動します。'
+        return
+    }
     if (Test-CpuTaskManagesVmStart) {
         Log 'CPU 設定の起動タスクが、Edge Box を CPU に固定してから起動します。その起動を待ちます。'
         $current = Wait-CpuTaskVmStart $SelectedVM
@@ -1669,17 +1833,46 @@ if ($ApplyResolution) {
     exit 0
 }
 
-# 起動中画面 (左画面の覆い) のログオンタスクを登録する。遅延なし = サインインと同時に覆う。
-# 以前は 5 秒遅らせていたが、その間は普通のデスクトップが見えてしまう (読み込みの再試行は起動中画面の側で行う)
-function Register-SplashTask([string]$User) {
+# ============================================================
+#  サインイン時の裏起動: 画面は何も出さず (起動中画面・コンソールの全画面なし)、
+#  Windows のデスクトップを普通に使えるようにしたまま、Edge Box (FsBP) が止まっていれば起動する。
+#  画面を見たいときは『Edge Box 画面』、閉じるときは『Edge Box 非表示』
+# ============================================================
+function Invoke-BackgroundStart {
+    if ((Test-Path $LogFile) -and ((Get-Item $LogFile).Length -gt 200KB)) { Remove-Item $LogFile -Force }
+    Log "===== サインイン時の裏起動 (画面は出しません) ====="
+    Remove-Item $SplashLeftOffFile -Force -ErrorAction SilentlyContinue
+    Remove-Item $SplashReadyFile -Force -ErrorAction SilentlyContinue
+    $vm = Get-VM -Name $VMName -ErrorAction SilentlyContinue
+    if (-not $vm) { Log "登録 '$VMName' が見つかりません。"; return }
+    if ([string]$vm.State -eq "Off") {
+        # 停止中のいまのうちに『設定』の解像度と、予約された入出力の設定を反映してから起動する
+        $rm = Set-SavedConsoleResolution
+        if ($rm) { Log $rm }
+        $s11 = Join-Path $PSScriptRoot "11-io-passthrough.ps1"
+        if (Test-Path $s11) { try { $r11 = & $s11 -VMName $VMName -ApplyPending -Quiet; if ($r11) { Log ([string]$r11) } } catch { } }
+        Start-KioskVMAtLogon $vm
+    }
+    $vm = Get-VM -Name $VMName -ErrorAction SilentlyContinue
+    Log ("Edge Box の状態: " + $(if ($vm) { $vm.State } else { "見つかりません" }) + " (画面は『Edge Box 画面』で表示できます)")
+}
+if ($Background) {
+    Invoke-BackgroundStart
+    exit 0
+}
+
+# サインイン時の裏起動タスク (本体の名前のまま -Background で登録)。以前の起動中画面のタスクは消す。
+# 本体は 15 秒遅らせる: サインイン直後の数秒はデスクトップの準備中で不安定なため
+function Register-BackgroundTask([string]$User) {
     if (-not $User) { $User = $env:USERNAME }
-    $ts = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -MultipleInstances Parallel -ExecutionTimeLimit (New-TimeSpan -Seconds 0)
-    # 読み込み・モジュール検出・コンパイルを伴う大きな PS1 をサインイン直後に起動しない。
-    # 専用 EXE は登録時に一度だけ生成し、ログオン時は直接実行する。
-    $exe = & (Join-Path $PSScriptRoot 'build-startup-cover.ps1')
-    $a = New-ScheduledTaskAction -Execute $exe -Argument ('"' + $PSScriptRoot + '"')
-    $tr = New-ScheduledTaskTrigger -AtLogOn -User $User
-    Register-ScheduledTask -TaskName "$TaskName-Splash" -Action $a -Trigger $tr -Settings $ts -RunLevel Highest -Force | Out-Null
+    $taskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -MultipleInstances Parallel -ExecutionTimeLimit (New-TimeSpan -Seconds 0)
+    $arg = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" -VMName `"$VMName`" -Background"
+    $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $arg
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $User
+    try { $trigger.Delay = "PT15S" } catch { }
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger `
+        -Settings $taskSettings -RunLevel Highest -Force | Out-Null
+    Unregister-ScheduledTask -TaskName "$TaskName-Splash" -Confirm:$false -ErrorAction SilentlyContinue
 }
 
 # ============================================================
@@ -1692,20 +1885,8 @@ if ($Install) {
         Write-Error "管理者権限で実行してください (スタートボタンを右クリック →『ターミナル (管理者)』または『Windows PowerShell (管理者)』)。"
         exit 1
     }
-    # 時間制限なし + 多重起動可。表示処理は見張り役などの常駐プロセスを残すため、タスクは「実行中」のままになる。
-    # 時間制限があると、その時間が来たときにタスクごと (常駐プロセスも) 止められてしまう
-    $taskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -MultipleInstances Parallel -ExecutionTimeLimit (New-TimeSpan -Seconds 0)
-
-    # 起動中画面 (左画面の覆い) は独立のタスクとして、サインインと同時に (遅延なしで) 走らせる。
-    # 本体 (下) は 15 秒遅らせる: サインイン直後の数秒はデスクトップの準備中で不安定なため
-    Register-SplashTask $env:USERNAME
-
-    $arg = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" -VMName `"$VMName`""
-    $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $arg
-    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-    try { $trigger.Delay = "PT15S" } catch { }
-    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger `
-        -Settings $taskSettings -RunLevel Highest -Force | Out-Null
+    # サインイン時は画面を出さない (起動中画面・左画面の全画面表示は廃止)。Edge Box を裏で起動するだけ
+    Register-BackgroundTask $env:USERNAME
     # 「電源 ON → Edge Box が自動起動 → サインイン → 画面表示」を成立させるには
     # Edge Box 側の自動起動も必要。未設定なら、ここで一緒に入れておく (実行中の Edge Box にも設定できる)
     $vmAuto = Get-VM -Name $VMName -ErrorAction SilentlyContinue
@@ -1729,8 +1910,8 @@ if ($Install) {
     } else {
         Write-Host "登録 '$VMName' が見つからないため、Edge Box の自動起動は設定していません。" -ForegroundColor Yellow
     }
-    Write-Host "登録しました。次回ログオンから自動で表示されます (サインインと同時に左画面を「Edge Box 起動中」で覆い、全画面になったら外れます)。" -ForegroundColor Green
-    Write-Host "  表示内容の変更: 『Edge Box表示設定』アイコン (再登録不要)"
+    Write-Host "登録しました。次回のサインインから、Windows のデスクトップを普通に表示したまま、Edge Box を裏で起動します。" -ForegroundColor Green
+    Write-Host "  画面を見る: 『Edge Box 画面』 (Ctrl+Alt+E) / 閉じる: 『Edge Box 非表示』 (Ctrl+Alt+H) / 全画面の解除: ESC"
     exit 0
 }
 if ($Uninstall) {
@@ -1742,7 +1923,7 @@ if ($Uninstall) {
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -match '-(Splash|Backdrop)' -and $_.ProcessId -ne $PID } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-    Write-Host "自動表示を解除しました。"
+    Write-Host "サインイン時の裏起動を解除しました。"
     exit 0
 }
 if (-not $RightUrl -and -not $LeftUrl) {
@@ -1791,6 +1972,48 @@ function Wait-SplashReady([int]$maxSec) {
     }
     return $false
 }
+# 旧版のログオンタスク (サインイン時に起動中画面と全画面表示を出す) を、裏起動 (-Background) に登録し直す。
+# 起動中画面のタスクも消す。ログオン時のタスクが登録されている PC だけ (登録していない PC には足さない)
+function Repair-LogonTask {
+    try {
+        $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+            ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        if (-not $isAdmin) { return $false }
+        $mainT = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        $sT = Get-ScheduledTask -TaskName "$TaskName-Splash" -ErrorAction SilentlyContinue
+        if (-not $mainT) {
+            if ($sT) { Unregister-ScheduledTask -TaskName "$TaskName-Splash" -Confirm:$false -ErrorAction SilentlyContinue }
+            return $false
+        }
+        $isBg = @($mainT.Actions | Where-Object { [string]$_.Arguments -match '(?i)(?:^|\s)-Background(?=\s|$)' }).Count -gt 0
+        if ($isBg -and -not $sT) { return $false }
+        $mt = @($mainT.Triggers | Where-Object { $_.UserId }) | Select-Object -First 1
+        Register-BackgroundTask ([string]$mt.UserId)
+        Log "サインイン時のタスクを裏起動に登録し直しました (起動中画面と全画面の自動表示は廃止。画面は『Edge Box 画面』で表示)。"
+        return $true
+    } catch { Log ("サインイン時のタスクを登録し直せませんでした: " + $_.Exception.Message); return $false }
+}
+
+# 旧版の登録のままサインイン時に呼ばれた (タスクスケジューラから、表示の指定なしで起動された) ときは、
+# 画面を出さずに裏起動へ切り替え、次回からも裏起動になるよう登録し直す
+$launchedByOldLogonTask = $false
+if (-not ($NoSplash -or $KeepConsole -or $CoverText -or $PSBoundParameters.ContainsKey('LeftUrl') -or $PSBoundParameters.ContainsKey('RightUrl'))) {
+    try {
+        $me = Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop
+        $parent = Get-CimInstance Win32_Process -Filter ("ProcessId=" + [int]$me.ParentProcessId) -ErrorAction SilentlyContinue
+        $mainT = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        $launchedByOldLogonTask = $parent -and ([string]$parent.Name -eq 'svchost.exe') -and $mainT -and
+            ([string]$mainT.State -eq 'Running') -and
+            -not (@($mainT.Actions | Where-Object { [string]$_.Arguments -match '(?i)(?:^|\s)-Background(?=\s|$)' }).Count)
+    } catch { }
+}
+if ($launchedByOldLogonTask) {
+    Stop-Splash
+    Repair-LogonTask | Out-Null
+    Invoke-BackgroundStart
+    exit 0
+}
+
 if (-not $NoSplash) {
     if (-not (Test-SplashRunning)) {
         $stArg = if ($CoverText) { " -CoverText `"$CoverText`"" } else { "" }
@@ -1812,7 +2035,7 @@ function Repair-LauncherTasks {
             ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
         if (-not $isAdmin) { return }
         $fixed = @()
-        foreach ($tn in @($TaskName, "$TaskName-Splash", "EdgeBox-Restart", "EdgeBox-Console", "EdgeBox-Settings-Console", "EdgeBox-Launcher")) {
+        foreach ($tn in @($TaskName, "$TaskName-Splash", "EdgeBox-Restart", "EdgeBox-Console", "EdgeBox-Hide", "EdgeBox-Settings-Console", "EdgeBox-Launcher")) {
             $t = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
             if (-not $t) { continue }
             $limit = [string]$t.Settings.ExecutionTimeLimit
@@ -1826,28 +2049,6 @@ function Repair-LauncherTasks {
     } catch { Log ("アイコン用タスクの設定を直せませんでした: " + $_.Exception.Message) }
 }
 Repair-LauncherTasks
-
-# 起動中画面のログオンタスクが無い (旧版で登録した) か、遅延付き (旧設定: 5 秒) なら、遅延なしで登録し直す。
-# ログオン時の表示 (本体のタスク) が登録されている PC だけ (登録していない PC に覆いだけ出さない)。
-# 動いている起動中画面を巻き込まないよう、表示処理の最後 (覆いを閉じたあと) に呼ぶ
-function Repair-SplashTask {
-    try {
-        $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
-            ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-        if (-not $isAdmin) { return }
-        $mainT = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-        if (-not $mainT) { return }
-        $sT = Get-ScheduledTask -TaskName "$TaskName-Splash" -ErrorAction SilentlyContinue
-        $delay = ""
-        if ($sT) { $first = @($sT.Triggers) | Select-Object -First 1; $delay = [string]$first.Delay }
-        $fastExe = & (Join-Path $PSScriptRoot 'build-startup-cover.ps1') -PathOnly
-        $fast = $sT -and @($sT.Actions | Where-Object Execute -eq $fastExe).Count -gt 0 -and (Test-Path $fastExe)
-        if ($fast -and (-not $delay -or $delay -eq "PT0S")) { return }
-        $mt = @($mainT.Triggers | Where-Object { $_.UserId }) | Select-Object -First 1
-        Register-SplashTask ([string]$mt.UserId)
-        Log ("起動中画面のログオンタスクを遅延なしで登録し直しました (" + $(if ($sT) { "旧設定の遅延: $delay" } else { "未登録でした" }) + ")。次回のサインインから、覆いがすぐに出ます。")
-    } catch { Log ("起動中画面のログオンタスクを登録し直せませんでした: " + $_.Exception.Message) }
-}
 
 $leftIsConsole = ($LeftUrl -match '^(console|コンソール)$')
 if ($leftIsConsole) {
@@ -2805,6 +3006,6 @@ Log "===== 表示処理を完了 ====="
     # 表示がそろったので起動中画面を閉じる (エラーで中断した場合も必ず閉じる)
     Start-Sleep -Milliseconds 500
     Stop-Splash
-    # 旧版で登録した起動中画面のタスク (無い / 5 秒遅れ) を、次回のサインインに備えて直しておく
-    Repair-SplashTask
+    # 旧版で登録したサインイン時のタスク (起動中画面・全画面表示) を、次回のサインインに備えて裏起動に直しておく
+    Repair-LogonTask | Out-Null
 }

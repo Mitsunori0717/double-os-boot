@@ -4,8 +4,8 @@
 
 .DESCRIPTION
     ハイパーバイザーの性能カウンターを毎秒読み、論理 CPU ごとに
-        Edge Box の実行 (緑) / Windows 自身の実行 (青) / ハイパーバイザー内部 (灰)
-    を積み上げ棒で描きます。タスクマネージャーでは Edge Box の分が「vmmem」という
+        Edge Box の実行 (緑) / Windows の実行 (青)
+    を積み上げ棒で描きます (ハイパーバイザー内部の時間は Windows の実行に含めて表示します)。タスクマネージャーでは Edge Box の分が「vmmem」という
     1 つのプロセスにしか見えませんが、ここではコア単位で分かります。
     枠の色は CPU 割り当ての計画 (青 = Windows 用 / 緑 = Edge Box 用) です。
 
@@ -473,15 +473,13 @@ function Get-Avg($Lps, [string]$Key) {
 
 # ============================================================ 描画
 
-# 色: 青 = Windows / 緑 = Edge Box / 明るい灰 = ハイパーバイザー内部。背景は灰色 (#616061)。
-# 棒の空き部分は背景より一段濃くし、ハイパーバイザー内部 (明るい灰) と見分けられるようにする
+# 色: 青 = Windows / 緑 = Edge Box。背景は灰色 (#616061)。棒の空き部分は背景より一段濃くする。
+# ハイパーバイザー内部の時間は別の色にせず、Windows の実行 (青) に含めて描く
 $ColWin  = [CoreUi.Theme]::Win
 $ColVm   = [CoreUi.Theme]::Edge
-$ColHv   = [System.Drawing.Color]::FromArgb(196, 195, 196)
 $ColFree = [CoreUi.Theme]::Inset
 $BrWin   = New-Object System.Drawing.SolidBrush $ColWin
 $BrVm    = New-Object System.Drawing.SolidBrush $ColVm
-$BrHv    = New-Object System.Drawing.SolidBrush $ColHv
 # 棒の塗りは少しだけ落ち着かせる (画面いっぱいに並ぶため、純色だと強すぎる)
 $BrWinBar = New-Object System.Drawing.SolidBrush ([CoreUi.Theme]::Mix([CoreUi.Theme]::Panel, $ColWin, 0.8))
 $BrVmBar  = New-Object System.Drawing.SolidBrush ([CoreUi.Theme]::Mix([CoreUi.Theme]::Panel, $ColVm, 0.82))
@@ -515,7 +513,7 @@ function Rect([int]$x, [int]$y, [int]$w, [int]$h) {
 function PointF([double]$x, [double]$y) { return New-Object System.Drawing.PointF -ArgumentList @([float]$x, [float]$y) }
 
 function Draw-Legend($g, [int]$x, [int]$y) {
-    $items = @(@($BrVm, "$VMName の実行"), @($BrWin, "Windows の実行"), @($BrHv, "ハイパーバイザー内部"))
+    $items = @(@($BrVm, "$VMName の実行"), @($BrWin, "Windows の実行"))
     foreach ($it in $items) {
         $g.FillRectangle($it[0], (Rect $x $y 12 12))
         $g.DrawString($it[1], $FontSmall, $BrText, (PointF ($x + 16) ($y - 2)))
@@ -575,14 +573,13 @@ function Draw-LpGrid($g, [int]$x, [int]$y, [int]$w, [int]$h, [string]$title, $on
         if ($script:Plan.Guest -contains $e.Lp) { $pen = $PenGuest } elseif ($script:Plan.Host -contains $e.Lp) { $pen = $PenHost }
         $g.DrawRectangle($pen, (Rect ($bx - 1) ($barTop - 1) ($bw + 2) ($barH + 2)))
         $g.FillRectangle($BrFree, (Rect $bx $barTop $bw $barH))
+        # ハイパーバイザー内部の分は Windows の実行に含めて描く (混ざっている判定は Windows 自身の実行だけで行う)
         $hVm  = [int]($barH * $vm / 100.0)
-        $hWin = [int]($barH * $win / 100.0)
-        $hHv  = [int]($barH * $hv / 100.0)
-        if (($hVm + $hWin + $hHv) -gt $barH) { $hHv = [Math]::Max(0, $barH - $hVm - $hWin) }
+        $hWin = [int]($barH * ($win + $hv) / 100.0)
+        if (($hVm + $hWin) -gt $barH) { $hWin = [Math]::Max(0, $barH - $hVm) }
         $yy = $barTop + $barH
         if ($hVm -gt 0)  { $yy -= $hVm;  $g.FillRectangle($BrVmBar,  (Rect $bx $yy $bw $hVm)) }
         if ($hWin -gt 0) { $yy -= $hWin; $g.FillRectangle($BrWinBar, (Rect $bx $yy $bw $hWin)) }
-        if ($hHv -gt 0)  { $yy -= $hHv;  $g.FillRectangle($BrHv,  (Rect $bx $yy $bw $hHv)) }
         # 下: 使用率 (常に表示)。区画に合わない側の使用が 1% を超えていれば赤 (混ざっている印)
         $brPct = $BrText
         if (($side -eq "host" -and $vm -gt 1.0) -or ($side -eq "guest" -and $win -gt 1.0)) { $brPct = $BrBad }

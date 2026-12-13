@@ -505,11 +505,9 @@ $script:SavedCfg = $null
 if (Test-Path $ConfigFile) {
     try { $script:SavedCfg = Get-Content $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
 }
-# 混成 CPU の既定の割り当て: 末尾の E コアを $MinGuestCores 個 (足りなければ全部) Edge Box に、残りは Windows に
+# 混成 CPU の既定の割り当て: E コアをすべて Edge Box (FsBP) に、P コアは Windows に
 function Set-DefaultHybridPlan {
-    foreach ($c in $script:Cores) { $c.State = "Host" }
-    $eTail = @($script:Cores | Where-Object { $_.Kind -eq "E" } | Sort-Object Id -Descending | Select-Object -First $MinGuestCores)
-    foreach ($c in $eTail) { $c.State = "Guest" }
+    foreach ($c in $script:Cores) { $c.State = $(if ($c.Kind -eq "E") { "Guest" } else { "Host" }) }
 }
 function Set-StatesFromLps($HostLps, $GuestLps) {
     foreach ($c in $script:Cores) {
@@ -521,7 +519,7 @@ function Set-StatesFromLps($HostLps, $GuestLps) {
 if ($script:SavedCfg) {
     Set-StatesFromLps @([int[]]$script:SavedCfg.HostLps) @([int[]]$script:SavedCfg.GuestLps)
 } else {
-    # 既定の初期表示: 混成 CPU なら「末尾の E コア 8 個 = Edge Box / 残り (P コア全部 + 先頭の E コア) = Windows」、
+    # 既定の初期表示: 混成 CPU なら「E コアすべて = Edge Box / P コアすべて = Windows」、
     # それ以外は前半/後半で半分ずつ
     if ($script:Hybrid) {
         Set-DefaultHybridPlan
@@ -924,7 +922,23 @@ $script:lblApps = New-UiLabel "" 136 58 846 "body"
 $script:lblApps.Anchor = "Top,Left,Right"
 $grpApps.Controls.Add($script:lblApps)
 
-Add-Stack $script:Pages["settings"] @($script:PageHeads["settings"], $grpMode, $grpMem, $grpApps) 14
+# --- Edge Box の画面 (サインイン時は出さない。見たいときだけ表示し、使い終わったら閉じる) ---
+$grpView = New-Card "Edge Box の画面" "" 142
+$script:btnViewShow = New-UiButton "画面を表示" 150 "Default" "external"
+$script:btnViewShow.Location = New-Object System.Drawing.Point(16, 52)
+$script:btnViewHide = New-UiButton "非表示" 120
+$script:btnViewHide.Location = New-Object System.Drawing.Point(174, 52)
+$script:btnLinks = New-UiButton "ショートカットを作り直す" 230 "Default" "refresh"
+$script:btnLinks.Location = New-Object System.Drawing.Point(752, 52)
+$script:btnLinks.Anchor = "Top,Right"
+$grpView.Controls.AddRange(@($script:btnViewShow, $script:btnViewHide, $script:btnLinks))
+$lblView = New-UiLabel ("サインイン時は画面を出さず、Edge Box を裏で起動します。表示 Ctrl+Alt+E / 非表示 Ctrl+Alt+H / 全画面の解除 ESC。" +
+    "`nショートカットを作り直すと、デスクトップのアイコン (Edge Box 画面・非表示・再起動・CPU割り当て など) をまとめて作り直します。") 18 96 964 "sub" 36
+$lblView.Anchor = "Top,Left,Right"
+$grpView.Controls.Add($lblView)
+$script:Tip.SetToolTip($script:btnLinks, "setup\07-shortcuts.cmd と同じアイコンを作ります (初期設定用ファイルを消したあとも使えます)")
+
+Add-Stack $script:Pages["settings"] @($script:PageHeads["settings"], $grpMode, $grpMem, $grpApps, $grpView) 14
 
 # ============================================================
 #  操作ボタン (下の操作バー)
@@ -1297,6 +1311,44 @@ $script:btnNativeBoot.Add_Click({
 })
 
 $script:btnApps.Add_Click({ Show-AppsDialog })
+
+# Edge Box の画面の表示 / 非表示。デスクトップのアイコンと同じタスクを動かす (タスクが無ければ直接実行)
+function Invoke-EdgeBoxView([string]$TaskName, [string]$Switch) {
+    $t = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if ($t) {
+        try { Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop; return } catch { }
+    }
+    $s10 = Join-Path (Split-Path $PSScriptRoot -Parent) "windows-host\10-restart-edgebox.ps1"
+    if (-not (Test-Path -LiteralPath $s10)) { Show-Info "10-restart-edgebox.ps1 が見つかりません。配布 ZIP 全体を新しいフォルダーへ展開し直してください。" "Warning"; return }
+    try {
+        Start-Process powershell.exe -ArgumentList (
+            "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$s10`" -VMName `"$($script:VmNameSel)`" $Switch")
+    } catch { Show-Info "Edge Box の画面を操作できませんでした: $($_.Exception.Message)" "Warning" }
+}
+$script:btnViewShow.Add_Click({ Invoke-EdgeBoxView "EdgeBox-Console" "-ShowOnly" })
+$script:btnViewHide.Add_Click({ Invoke-EdgeBoxView "EdgeBox-Hide" "-HideOnly" })
+# デスクトップのアイコンをまとめて作り直す (別の窓で実行。結果はその窓に出る)
+# 初期設定用のファイル (setup\ など) を消したお客様 PC でも作り直せるよう、setup を通さず、
+# お客様 PC に残る各スクリプトの -Setup を直接呼ぶ (初期設定の 07-shortcuts.cmd と同じ処理)。
+# 『Edge Box 起動』『設定』は初期設定用のファイルなので、残っているときだけ作り直す。
+$script:btnLinks.Add_Click({
+    $root = Split-Path $PSScriptRoot -Parent
+    $required = @('windows-host\10-restart-edgebox.ps1', 'windows-host\05-shutdown-all.ps1', 'windows-cpu-partition\cpu-console.ps1')
+    $optional = @('windows-host\00-field-launcher.ps1', 'windows-host\08-settings-console.ps1')
+    $missing = @($required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $root $_)) })
+    if ($missing.Count) { Show-Info ("次のファイルが見つかりません:`n" + ($missing -join "`n")) "Warning"; return }
+    $list = @($required + @($optional | Where-Object { Test-Path -LiteralPath (Join-Path $root $_) })) |
+        ForEach-Object { "'" + ((Join-Path $root $_) -replace "'", "''") + "'" }
+    $vm = ([string]$script:VmNameSel) -replace "'", "''"
+    $cmd = "`$ng=0; foreach (`$s in @(" + ($list -join ',') + ")) { Write-Host ('作成中: ' + (Split-Path `$s -Leaf)); " +
+        "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File `$s -Setup -VMName '$vm'; if (`$LASTEXITCODE) { `$ng++; Write-Host '  失敗しました' -ForegroundColor Red } }; " +
+        "if (`$ng) { Write-Host ('作り直せなかったものがあります: ' + `$ng + ' 件') -ForegroundColor Red } else { Write-Host 'デスクトップのアイコンを作り直しました。' -ForegroundColor Green }; " +
+        "Read-Host 'Enter で閉じます' | Out-Null"
+    # 引用符や空白を含むパスでも壊れないよう、コマンドは -EncodedCommand で渡す
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
+    try { Start-Process powershell.exe -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -EncodedCommand ' + $enc) }
+    catch { Show-Info "ショートカットを作り直せませんでした: $($_.Exception.Message)" "Warning" }
+})
 
 # 各コアの負荷をリアルタイム表示する別ウィンドウ (cpu-monitor.ps1)
 $script:btnMon.Add_Click({
