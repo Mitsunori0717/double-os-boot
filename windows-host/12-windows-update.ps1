@@ -31,7 +31,20 @@ try {
 } finally { $osRegistry.Dispose() }
 $WatchRoot=Join-Path $ProgramRoot 'EdgeBox-WindowsUpdate-Lock'
 $WatchFiles=@('12-windows-update.ps1','host-restart-policy.psm1','service-restart-policy.psm1','service-restart-policy.cs')
-$RequiredAU=[ordered]@{NoAutoUpdate=1;AUOptions=2;NoAutoRebootWithLoggedOnUsers=1;AlwaysAutoRebootAtScheduledTime=0}
+$RequiredAU=[ordered]@{NoAutoUpdate=1;AUOptions=2;NoAutoRebootWithLoggedOnUsers=1;AlwaysAutoRebootAtScheduledTime=0;AUPowerManagement=0}
+# Further restart paths: update restarts outside an 18-hour active window, driver packages bundled with quality
+# updates, the update/maintenance wake-ups, and wake timers in every power plan (policy overrides the plan).
+$RequiredPolicies=@(
+    @{Path=$WU;Name='SetActiveHours';Value=1;Label='アクティブ時間の固定'},
+    @{Path=$WU;Name='ActiveHoursStart';Value=6;Label='アクティブ時間の開始 6:00'},
+    @{Path=$WU;Name='ActiveHoursEnd';Value=0;Label='アクティブ時間の終了 24:00'},
+    @{Path=$WU;Name='ExcludeWUDriversInQualityUpdate';Value=1;Label='更新でのドライバー配信停止'},
+    @{Path='HKLM:\SOFTWARE\Policies\Microsoft\Windows\Task Scheduler\Maintenance';Name='WakeUp';Value=0;Label='自動メンテナンスでのスリープ解除'},
+    @{Path='HKLM:\SOFTWARE\Policies\Microsoft\Power\PowerSettings\BD3B718A-0680-4D9D-8AB2-E1D2B4AC806D';Name='ACSettingIndex';Value=0;Label='ウェイクタイマー (電源接続時)'},
+    @{Path='HKLM:\SOFTWARE\Policies\Microsoft\Power\PowerSettings\BD3B718A-0680-4D9D-8AB2-E1D2B4AC806D';Name='DCSettingIndex';Value=0;Label='ウェイクタイマー (バッテリー時)'}
+)
+# Optional repair components that re-enable Windows Update. Absent services are fine.
+$RemediationServices=@('uhssvc','sedsvc')
 $LogFile=Join-Path $PSScriptRoot 'windows-update-lock.log'
 
 function Write-UpdateLog([string]$Message) {
@@ -47,7 +60,8 @@ function Set-UpdateValue([string]$Path,[string]$Name,$Value,[string]$Kind='DWord
     $null=New-ItemProperty -LiteralPath $Path -Name $Name -PropertyType $Kind -Value $Value -Force -ErrorAction Stop
 }
 function Get-UpdateRestartTasks($Tasks) {
-    $Tasks | Where-Object { $_.TaskPath -eq '\Microsoft\Windows\UpdateOrchestrator\' -and $_.TaskName -match 'reboot|restart' }
+    # Reboot_AC/Reboot_Battery restart, USO_UxBroker schedules the restart, Schedule Wake To Work wakes the PC for it.
+    $Tasks | Where-Object { $_.TaskPath -eq '\Microsoft\Windows\UpdateOrchestrator\' -and $_.TaskName -match 'reboot|restart|wake|uxbroker' }
 }
 function Get-UpdateWatchVersion([string]$Directory) {
     $hashes=foreach ($name in $WatchFiles) {
@@ -139,7 +153,9 @@ function Test-UpdateWatchTask($Task) {
     $action=@($Task.Actions)[0]
     $triggers=@($Task.Triggers | Where-Object Enabled)
     $boot=@($triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger' })
-    $daily=@($triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskDailyTrigger' -and $_.DaysInterval -eq 1 })
+    # Hourly repetition narrows the window in which a self-repair component can re-enable the update service.
+    $daily=@($triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskDailyTrigger' -and $_.DaysInterval -eq 1 -and
+        $_.Repetition -and $_.Repetition.Interval -eq 'PT1H' })
     return ($action.Execute -eq $WatchExe -and $action.Arguments -eq $WatchArgs -and
         $boot.Count -gt 0 -and $daily.Count -gt 0)
 }
@@ -149,6 +165,11 @@ function Get-UpdateLockState {
         $auValues=Read-UpdateKey $AU
         foreach ($key in $RequiredAU.Keys) {
             if ($null -eq $auValues.$key -or $auValues.$key -isnot [int] -or $auValues.$key -ne $RequiredAU[$key]) { $missing+="AU/$key" }
+        }
+        foreach ($entry in $RequiredPolicies) {
+            $values=Read-UpdateKey $entry.Path
+            $value=if ($values) { $values.($entry.Name) } else { $null }
+            if ($null -eq $value -or $value -isnot [int] -or $value -ne $entry.Value) { $missing+=$entry.Label }
         }
         if (-not (Test-EdgeBoxCrashRestartBlocked)) { $missing+='CrashControl/AutoReboot' }
         $recovery=Get-EdgeBoxServiceRestartPolicy
@@ -161,6 +182,10 @@ function Get-UpdateLockState {
         $service=Get-Service -Name wuauserv -ErrorAction Stop
         if ($service.StartType -ne 'Disabled') { $missing+='wuauserv の自動起動防止' }
         if ($service.Status -ne 'Stopped') { $missing+='wuauserv の停止' }
+        foreach ($name in $RemediationServices) {
+            $extra=Get-Service -Name $name -ErrorAction SilentlyContinue
+            if ($extra -and $extra.StartType -ne 'Disabled') { $missing+="$name の自動起動防止" }
+        }
         $tasks=@(Get-ScheduledTask -ErrorAction Stop)
         $watch=@($tasks | Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -eq $WatchTask })
         if (-not (Test-UpdateWatchPayload)) { $missing+='管理者保護された維持タスク用ファイル' }
@@ -186,13 +211,15 @@ function Get-UpdateLockState {
     if ($missing.Count) { $details+='未適用: '+($missing -join '、') }
     if ($blocked.Count) { $details+='保留: '+($blocked -join '、')+'。組織の更新期限・再起動予約を確認し、保守時に手動で対応してください。' }
     if ($missing.Count) { $state='NeedsWork' } elseif ($blocked.Count) { $state='Unknown' } else {
-        $state='Done'; $details+='自動更新禁止・更新サービス停止・再起動タスク・維持タスクを確認しました。'
+        $state='Done'; $details+='自動更新禁止・更新サービス停止・再起動/スリープ解除タスク・アクティブ時間・ウェイクタイマー禁止・システム障害時の再起動禁止・維持タスクを確認しました。'
     }
     [pscustomobject]@{State=$state;Detail=($details -join ' ')}
 }
 function Register-UpdateWatch {
     $action=New-ScheduledTaskAction -Execute $WatchExe -Argument $WatchArgs
-    $triggers=@((New-ScheduledTaskTrigger -AtStartup),(New-ScheduledTaskTrigger -Daily -At '12:00'))
+    $daily=New-ScheduledTaskTrigger -Daily -At '12:00'
+    $daily.Repetition=(New-ScheduledTaskTrigger -Once -At '12:00' -RepetitionInterval (New-TimeSpan -Hours 1) -RepetitionDuration (New-TimeSpan -Days 1)).Repetition
+    $triggers=@((New-ScheduledTaskTrigger -AtStartup),$daily)
     $settings=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
     $principal=New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     Register-ScheduledTask -TaskName $WatchTask -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
@@ -201,6 +228,9 @@ function Set-UpdateLock {
     $problems=@()
     foreach ($key in $RequiredAU.Keys) {
         try { Set-UpdateValue $AU $key $RequiredAU[$key] } catch { $problems+="AU/$key を設定できません。"+$_.Exception.Message }
+    }
+    foreach ($entry in $RequiredPolicies) {
+        try { Set-UpdateValue $entry.Path $entry.Name $entry.Value } catch { $problems+=$entry.Label+' を設定できません。'+$_.Exception.Message }
     }
     $tasks=@()
     try {
@@ -213,17 +243,37 @@ function Set-UpdateLock {
             if ($watch.Count -ne 1 -or -not (Test-UpdateWatchTask $watch[0])) { Register-UpdateWatch }
         }
     } catch { $problems+='維持タスクの安全な登録に失敗しました。'+$_.Exception.Message }
+    $denied=@()
     foreach ($task in @(Get-UpdateRestartTasks $tasks)) {
         if ($task.State -ne 'Disabled') {
             try { Disable-ScheduledTask -InputObject $task -ErrorAction Stop | Out-Null }
-            catch { $problems+=$task.TaskName+' を無効化できません。'+$_.Exception.Message }
+            catch { $denied+=$task.TaskName; $problems+=$task.TaskName+' を無効化できません。'+$_.Exception.Message }
         }
+    }
+    if ($denied.Count -and -not $Quiet) {
+        # Windows lets only SYSTEM change some UpdateOrchestrator tasks. Ask the verified SYSTEM maintenance task once.
+        try {
+            Start-ScheduledTask -TaskPath '\' -TaskName $WatchTask -ErrorAction Stop
+            $deadline=(Get-Date).AddSeconds(120)
+            do { Start-Sleep -Seconds 2; $run=Get-ScheduledTask -TaskPath '\' -TaskName $WatchTask -ErrorAction Stop }
+            while ($run.State -eq 'Running' -and (Get-Date) -lt $deadline)
+            $left=@(Get-UpdateRestartTasks @(Get-ScheduledTask -ErrorAction Stop) | Where-Object { $_.State -ne 'Disabled' } | ForEach-Object TaskName)
+            $problems=@($problems | Where-Object { $line=$_; -not @($denied | Where-Object { $_ -notin $left -and $line.StartsWith($_+' を無効化できません。') }).Count })
+        } catch { $problems+='SYSTEM の維持タスクで再起動タスクを無効化できません。'+$_.Exception.Message }
     }
     try {
         $service=Get-Service -Name wuauserv -ErrorAction Stop
         if ($service.StartType -ne 'Disabled') { Set-Service -Name wuauserv -StartupType Disabled -ErrorAction Stop }
         if ($service.Status -ne 'Stopped') { Stop-Service -Name wuauserv -ErrorAction Stop }
     } catch { $problems+='Windows Update サービスを停止・無効化できません。'+$_.Exception.Message }
+    foreach ($name in $RemediationServices) {
+        try {
+            $extra=Get-Service -Name $name -ErrorAction SilentlyContinue
+            if (-not $extra) { continue }
+            if ($extra.StartType -ne 'Disabled') { Set-Service -Name $name -StartupType Disabled -ErrorAction Stop }
+            if ($extra.Status -ne 'Stopped') { Stop-Service -Name $name -Force -ErrorAction Stop }
+        } catch { $problems+="$name を停止・無効化できません。"+$_.Exception.Message }
+    }
     if ($problems.Count) { throw ($problems -join ' ') }
 }
 function Invoke-ManualUpdate([string]$File) {

@@ -472,11 +472,13 @@ try {
     function Write-UpdateLog {}
     $AU='au'; $WU='wu'; $MDM='mdm'; $WatchTask='EdgeBox-WindowsUpdate-Lock'; $WatchExe='fixture.exe'; $WatchArgs='fixture -Quiet'
     $RequiredAU=[ordered]@{NoAutoUpdate=1;AUOptions=2;NoAutoRebootWithLoggedOnUsers=1;AlwaysAutoRebootAtScheduledTime=0}
-    $keys=@{au=([pscustomobject]$RequiredAU);wu=([pscustomobject]@{});mdm=([pscustomobject]@{})}
-    $fixture=[pscustomobject]@{Pending=$false;Crash=$true;Denied=$false;Opens=0;Installs=0;SetCalls=0;Removes=@();WatchValid=$true;ApplyWrites=@()}
+    $RequiredPolicies=@(@{Path='wake';Name='ACSettingIndex';Value=0;Label='wake-timer'},@{Path='wu';Name='SetActiveHours';Value=1;Label='active-hours'})
+    $RemediationServices=@('uhssvc')
+    $keys=@{au=([pscustomobject]$RequiredAU);wu=([pscustomobject]@{SetActiveHours=1});mdm=([pscustomobject]@{});wake=([pscustomobject]@{ACSettingIndex=0})}
+    $fixture=[pscustomobject]@{Pending=$false;Crash=$true;Denied=$false;SystemCanDisable=$false;SystemRuns=0;Opens=0;Installs=0;SetCalls=0;Removes=@();WatchValid=$true;ApplyWrites=@()}
     $watch=[pscustomobject]@{TaskName=$WatchTask;TaskPath='\';State='Ready';Settings=@{Enabled=$true};
         Principal=@{UserId='S-1-5-18';RunLevel='Highest';LogonType='ServiceAccount'};Actions=@(@{Execute=$WatchExe;Arguments=$WatchArgs});
-        Triggers=@([pscustomobject]@{Enabled=$true;CimClass=@{CimClassName='MSFT_TaskBootTrigger'}},[pscustomobject]@{Enabled=$true;DaysInterval=1;CimClass=@{CimClassName='MSFT_TaskDailyTrigger'}})}
+        Triggers=@([pscustomobject]@{Enabled=$true;CimClass=@{CimClassName='MSFT_TaskBootTrigger'}},[pscustomobject]@{Enabled=$true;DaysInterval=1;Repetition=@{Interval='PT1H'};CimClass=@{CimClassName='MSFT_TaskDailyTrigger'}})}
     $restartTask=[pscustomobject]@{TaskName='Reboot_AC';TaskPath='\Microsoft\Windows\UpdateOrchestrator\';State='Disabled'}
     $service=[pscustomobject]@{StartType='Disabled';Status='Stopped'}
     $recovery=[pscustomobject]@{Compliant=$true;RebootServices=@();UnreadableServices=@();Errors=@();ReviewTasks=@()}
@@ -496,6 +498,9 @@ try {
     function Set-UpdateValue($Path,$Name,$Value) { $fixture.ApplyWrites+=@("$Path/$Name=$Value") }
     function Register-UpdateWatch { throw 'unexpected task registration' }
     function Disable-ScheduledTask { param($InputObject) if ($fixture.Denied) {throw 'access denied'}; $InputObject.State='Disabled' }
+    function Start-ScheduledTask { param($TaskPath,$TaskName) Check ($TaskName -eq $WatchTask) 'only the verified maintenance task may be started'
+        $fixture.SystemRuns++; if ($fixture.SystemCanDisable) { $restartTask.State='Disabled' } }
+    function Start-Sleep {}
     function Set-Service { throw 'unexpected service write' }
     function Stop-Service { throw 'unexpected service stop' }
     function Get-Item { [IO.FileInfo]::new((Join-Path $project 'fixture.msu')) }
@@ -511,11 +516,30 @@ try {
     $watch.Actions[0].Arguments=$WatchArgs
     $restartTask.State='Ready'; $fixture.Denied=$true
     $failed=$false; try { Set-UpdateLock } catch {$failed=$true}
-    Check ($failed -and (Get-UpdateLockState).State -eq 'NeedsWork') 'a protected restart task must be reported and left to its administrator'
+    Check ($failed -and (Get-UpdateLockState).State -eq 'NeedsWork' -and $fixture.SystemRuns -eq 1) 'a protected restart task must be reported and left to its administrator'
+    $fixture.SystemCanDisable=$true
+    Set-UpdateLock
+    Check ($restartTask.State -eq 'Disabled' -and $fixture.SystemRuns -eq 2) 'a SYSTEM-only restart task is disabled by the verified maintenance task'
+    $restartTask.State='Ready'; $fixture.SystemCanDisable=$false
+    $Quiet=$true; $failed=$false; try { Set-UpdateLock } catch {$failed=$true}
+    Check ($failed -and $fixture.SystemRuns -eq 2) 'the maintenance task must not start itself'
+    $Quiet=$false
     $fixture.Denied=$false; Set-UpdateLock
     $fixture.Crash=$false
     Check ((Get-UpdateLockState).State -ne 'Done') 'crash restart enabled'
     $fixture.Crash=$true
+    $keys.wake.ACSettingIndex=1
+    $state=Get-UpdateLockState
+    Check ($state.State -eq 'NeedsWork' -and $state.Detail.Contains('wake-timer')) 'enabled wake timers must be reported'
+    $keys.wake.ACSettingIndex=0
+    Check ('wake/ACSettingIndex=0' -in $fixture.ApplyWrites -and 'wu/SetActiveHours=1' -in $fixture.ApplyWrites) 'apply writes wake-timer and active-hours policies'
+    $service.StartType='Manual'
+    $state=Get-UpdateLockState
+    Check ($state.State -eq 'NeedsWork' -and $state.Detail.Contains('uhssvc')) 'an update repair service that can start must be reported'
+    $service.StartType='Disabled'
+    $watch.Triggers[1].Repetition=@{Interval='P1D'}
+    Check ((Get-UpdateLockState).State -eq 'NeedsWork') 'a maintenance task without hourly repetition must be re-registered'
+    $watch.Triggers[1].Repetition=@{Interval='PT1H'}
     $UpdateNow=$true; $Restore=$false; $PackagePath='fixture.msu'
     foreach ($entry in @(@('mdm','ConfigureDeadlineForQualityUpdates',0),@('mdm','AllowAutoUpdate',4),@('wu','SetComplianceDeadlineForFU',1))) {
         $key=$keys[$entry[0]]; $key | Add-Member NoteProperty $entry[1] $entry[2]
