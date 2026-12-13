@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidateSet('All','02','05','06','09','10','11','12','13')][string]$Step = 'All',
+    [ValidateSet('All','14','02','05','06','09','10','11','12','13')][string]$Step = 'All',
     [switch]$Status,
     [switch]$Check,
     [switch]$NoConfirm,

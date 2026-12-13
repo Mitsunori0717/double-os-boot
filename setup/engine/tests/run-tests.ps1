@@ -2,6 +2,7 @@
 $ErrorActionPreference='Stop'
 & (Join-Path $PSScriptRoot 'test-safety.ps1')
 & (Join-Path $PSScriptRoot 'test-vm-create-safety.ps1')
+& (Join-Path $PSScriptRoot 'test-bios.ps1')
 $project=Split-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -Parent
 $temp=Join-Path ([IO.Path]::GetTempPath()) ('EdgeBoxSetupTests_'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path (Join-Path $temp 'setup\engine') -Force | Out-Null
@@ -52,7 +53,7 @@ try {
         $checkDir=Get-ChildItem (Join-Path $script:FixtureSetupDir 'logs') -Directory | Where-Object Name -like '*-check-*' | Select-Object -Last 1
         Assert ($checkDir) 'check must save a log under setup\logs'
         $checkLog=Get-Content (Join-Path $checkDir.FullName 'summary.txt') -Raw -Encoding UTF8
-        Assert ($checkLog.Contains('次にクリック: 03-edgebox-vm.cmd') -and $checkLog.Contains('08-quiet-windows.cmd')) 'check must name the next batch and every unfinished batch'
+        Assert ($checkLog.Contains('次にクリック: 04-edgebox-vm.cmd') -and $checkLog.Contains('09-quiet-windows.cmd')) 'check must name the next batch and every unfinished batch'
         Remove-Item (Join-Path $script:FixtureSetupDir 'logs') -Recurse -Force
         # 2 台目のストレージが無い (Waiting) 手順は実行せず、失敗にもしない
         Reset-Fixture
@@ -73,17 +74,17 @@ try {
         Assert ('09' -notin $script:Applied -and '10' -notin $script:Applied) 'dependent steps must be skipped'
         $latest=Get-ChildItem (Join-Path $script:FixtureSetupDir 'logs') -Directory | Sort-Object LastWriteTime | Select-Object -Last 1
         $summary=Get-Content (Join-Path $latest.FullName 'summary.txt') -Raw -Encoding UTF8
-        Assert ($summary.Contains('simulated failure') -and $summary.Contains('03-edgebox-vm.cmd') -and $summary.Contains('対処法')) 'failure log must include cause, remedy and retry batch'
+        Assert ($summary.Contains('simulated failure') -and $summary.Contains('04-edgebox-vm.cmd') -and $summary.Contains('対処法')) 'failure log must include cause, remedy and retry batch'
         $results=Get-Content (Join-Path $latest.FullName 'results.json') -Raw -Encoding UTF8 | ConvertFrom-Json
         Assert (($results | Where-Object Number -eq '09').State -eq 'Blocked') 'structured log must describe dependency blocking'
 
         Reset-Fixture
         $script:MockStates['05']='NeedsWork';$script:NoEffect='05'
-        $s=Invoke-SetupOne ((Get-SetupSteps)[1])
+        $s=Invoke-SetupOne ((Get-SetupSteps | Where-Object Id -eq '05'))
         Assert ($s.State -eq 'Failed') 'exit zero without real setting changes must not count as success'
         Reset-Fixture
         $script:MockStates['05']='Unknown'
-        $s=Invoke-SetupOne ((Get-SetupSteps)[1])
+        $s=Invoke-SetupOne ((Get-SetupSteps | Where-Object Id -eq '05'))
         Assert ($s.State -eq 'Unknown' -and $script:Applied.Count -eq 0) 'unreadable state must not be treated as missing'
 
         Reset-Fixture

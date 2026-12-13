@@ -6,6 +6,8 @@ windows-host/io-pending.json
 setup/settings.json
 setup/resume-state.json
 setup/setup.lock
+setup/bios-confirmed.json
+setup/bios-download/
 setup/logs/
 installer/EdgeBox-Setup.zip
 installer/EdgeBox-Setup.exe

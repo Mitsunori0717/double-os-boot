@@ -11,14 +11,15 @@ $script:SettingsLoadError = ''
 
 function Get-SetupSteps {
     @(
-        @{ Id='02'; Name='Hyper-V'; Order='02'; Batch='02-hyperv.cmd'; Depends=@(); Help='Windows 11 Pro/Enterprise/Education、BIOS の仮想化を確認。再起動後に再実行してください。' },
-        @{ Id='05'; Name='Edge Box の作成・接続'; Order='03'; Batch='03-edgebox-vm.cmd'; Depends=@('02'); Help='Edge Box の物理ディスクとライン側 LAN を確認。候補が複数なら表示された番号を選択。使用中の別 VM の接続は自動で外しません。' },
-        @{ Id='06'; Name='自動サインイン'; Order='04'; Batch='04-auto-logon.cmd'; Depends=@(); Help='Windows のアカウントとパスワード（PIN ではありません）を確認し、このバッチを再実行。パスワードはログや JSON に保存しません。' },
-        @{ Id='09'; Name='自動起動・左画面表示'; Order='05'; Batch='05-autostart.cmd'; Depends=@('02','05'); Help='03 の Edge Box 作成を完了してください。タスクの実行先・ユーザー・CPU 起動タスクとの整合をこのバッチで修復します。' },
-        @{ Id='10'; Name='CPU の完全分離'; Order='06'; Batch='06-cpu-partition.cmd'; Depends=@('02','05'); Help='再起動待ちなら PC を再起動。tools\\CpuGroups.exe と cpu-partition-log.txt を確認。コア不足・構成不明なら「CPU割り当て」で計画を選んで適用後、再実行してください。' },
-        @{ Id='11'; Name='操作アイコン'; Order='07'; Batch='07-shortcuts.cmd'; Depends=@('02'); Help='一式の配置先とログオン中のユーザーを確認。この番号を再実行すると不足・古いリンクを修復します。' },
-        @{ Id='12'; Name='Windows Update の自動再起動抑止'; Order='01'; Batch='01-windows-update-lock.cmd'; Depends=@(); Help='管理者権限と組織の更新ポリシーを確認。詳細は windows-update-lock.log。手動更新は 12-windows-update.ps1 -UpdateNow。' },
-        @{ Id='13'; Name='通知・スリープの抑止'; Order='08'; Batch='08-quiet-windows.cmd'; Depends=@(); Help='組織のポリシーと電源設定を確認。13-quiet-windows.ps1 -Status でも確認できます。' }
+        @{ Id='14'; Name='BIOS を最新にする'; Order='01'; Batch='01-bios.cmd'; Depends=@(); Help='ASUS (標準機種 TUF GAMING B760-PLUS) は最新版を自動で照会・ダウンロードし、BIOS 画面の EZ Flash 3 で書き込みます。ほかのメーカーはサポートページで確認。更新後は BIOS の仮想化 (VT-x/VT-d) を確認し、00-check-all.cmd で確認してください。' },
+        @{ Id='02'; Name='Hyper-V'; Order='03'; Batch='03-hyperv.cmd'; Depends=@(); Help='Windows 11 Pro/Enterprise/Education、BIOS の仮想化を確認。再起動後に再実行してください。' },
+        @{ Id='05'; Name='Edge Box の作成・接続'; Order='04'; Batch='04-edgebox-vm.cmd'; Depends=@('02'); Help='Edge Box の物理ディスクとライン側 LAN を確認。候補が複数なら表示された番号を選択。使用中の別 VM の接続は自動で外しません。' },
+        @{ Id='06'; Name='自動サインイン'; Order='05'; Batch='05-auto-logon.cmd'; Depends=@(); Help='Windows のアカウントとパスワード（PIN ではありません）を確認し、このバッチを再実行。パスワードはログや JSON に保存しません。' },
+        @{ Id='09'; Name='自動起動・左画面表示'; Order='06'; Batch='06-autostart.cmd'; Depends=@('02','05'); Help='04 の Edge Box 作成を完了してください。タスクの実行先・ユーザー・CPU 起動タスクとの整合をこのバッチで修復します。' },
+        @{ Id='10'; Name='CPU の完全分離'; Order='07'; Batch='07-cpu-partition.cmd'; Depends=@('02','05'); Help='再起動待ちなら PC を再起動。tools\\CpuGroups.exe と cpu-partition-log.txt を確認。コア不足・構成不明なら「CPU割り当て」で計画を選んで適用後、再実行してください。' },
+        @{ Id='11'; Name='操作アイコン'; Order='08'; Batch='08-shortcuts.cmd'; Depends=@('02'); Help='一式の配置先とログオン中のユーザーを確認。この番号を再実行すると不足・古いリンクを修復します。' },
+        @{ Id='12'; Name='Windows Update の自動再起動抑止'; Order='02'; Batch='02-windows-update-lock.cmd'; Depends=@(); Help='管理者権限と組織の更新ポリシーを確認。詳細は windows-update-lock.log。手動更新は 12-windows-update.ps1 -UpdateNow。' },
+        @{ Id='13'; Name='通知・スリープの抑止'; Order='09'; Batch='09-quiet-windows.cmd'; Depends=@(); Help='組織のポリシーと電源設定を確認。13-quiet-windows.ps1 -Status でも確認できます。' }
     )
 }
 function New-SetupState([string]$State, [string]$Detail) {
@@ -26,6 +27,7 @@ function New-SetupState([string]$State, [string]$Detail) {
 }
 function Get-SetupRequiredFiles([string]$Step='All') {
     $files=@{
+        '14'=@('setup\windows-host\14-bios-update.ps1')
         '02'=@()
         '05'=@('setup\windows-host\01-create-field-vm.ps1','console\windows-host\vm-create-safety.psm1')
         '06'=@('setup\windows-host\06-auto-logon.ps1')
@@ -291,6 +293,11 @@ function Get-SetupStepState([string]$Id) {
                 }
                 return (New-SetupState Done '操作アイコンと実行タスクが現在の配置先を参照しています。')
             }
+            '14' {
+                $b=& (Join-Path $script:Root 'setup\windows-host\14-bios-update.ps1') -Inspect
+                if ($b.State -notin @('Done','NeedsWork','Unknown') -or -not $b.Detail) { throw 'BIOS の状態を確認できません。' }
+                return (New-SetupState $b.State $b.Detail)
+            }
             '12' {
                 $lock=& (Join-Path $script:Root 'setup\windows-host\12-windows-update.ps1') -Inspect
                 if ($lock.State -notin @('Done','NeedsWork','Unknown') -or -not $lock.Detail) { throw 'Windows Update の抑止状態を確認できません。' }
@@ -318,7 +325,7 @@ function Save-SetupSettings {
 }
 function Select-SetupItem([array]$Items, [string]$Label) {
     if ($Items.Count -eq 1) { return $Items[0] }
-    if ($script:ResumeMode -or -not [Environment]::UserInteractive) { throw "$Label の選択が必要です。03-edgebox-vm.cmd を手動で実行してください。" }
+    if ($script:ResumeMode -or -not [Environment]::UserInteractive) { throw "$Label の選択が必要です。04-edgebox-vm.cmd を手動で実行してください。" }
     for ($i=0;$i -lt $Items.Count;$i++) { Write-Host ("[$i] " + $Items[$i].Label) }
     $answer=Read-Host "$Label の番号（空欄は保留）"
     $n=0
@@ -511,7 +518,7 @@ function Invoke-SetupStep([string]$Id) {
             }
         }
         '06' {
-            if ($script:ResumeMode) { throw 'パスワード入力が必要です。04-auto-logon.cmd を手動で実行してください。' }
+            if ($script:ResumeMode) { throw 'パスワード入力が必要です。05-auto-logon.cmd を手動で実行してください。' }
             Invoke-SetupChild 'setup\windows-host\06-auto-logon.ps1' @('-NoConfirm') -Interactive
         }
         '09' {
@@ -532,6 +539,10 @@ function Invoke-SetupStep([string]$Id) {
                 try { Invoke-SetupChild $s @('-Setup','-VMName',$name) } catch { $errors+=$_.Exception.Message }
             }
             if ($errors.Count) { throw ($errors -join '; ') }
+        }
+        '14' {
+            if ($script:ResumeMode) { throw 'BIOS の確認は対話が必要です。01-bios.cmd を手動で実行してください。' }
+            Invoke-SetupChild 'setup\windows-host\14-bios-update.ps1' @() -Interactive
         }
         '12' { Invoke-SetupChild 'setup\windows-host\12-windows-update.ps1' }
         '13' { Invoke-SetupChild 'setup\windows-host\13-quiet-windows.ps1' }
@@ -674,7 +685,7 @@ function Get-SetupPrerequisites {
     } catch { $rows+=Add-Row 'LAN (ライン側)' $null $_.Exception.Message '' }
     try {
         $pending=@(Invoke-SetupLegacyMigration -WhatIf)
-        if ($pending.Count) { $rows+=Add-Row '旧配置からの引き継ぎ' $false ("前の版の設定 $($pending.Count) 件が新しいフォルダーにまだありません。") '01〜08 のどれかをクリックすると自動で引き継ぎます (旧フォルダーは消しません)。' }
+        if ($pending.Count) { $rows+=Add-Row '旧配置からの引き継ぎ' $false ("前の版の設定 $($pending.Count) 件が新しいフォルダーにまだありません。") '01〜09 のどれかをクリックすると自動で引き継ぎます (旧フォルダーは消しません)。' }
     } catch { $rows+=Add-Row '旧配置からの引き継ぎ' $null $_.Exception.Message '' }
     try {
         $resume=Get-ScheduledTask -TaskName $script:TaskName -ErrorAction SilentlyContinue
@@ -697,7 +708,7 @@ function Invoke-EdgeBoxSetup {
             if ($saved -and $null -ne $saved.$key -and ($saved.$key -isnot [string] -or [string]::IsNullOrWhiteSpace($saved.$key))) { throw "$key は空でない文字列で指定してください。" }
         }
     }
-    catch { $saved=$null; $script:SettingsLoadError='settings.json を読めません: '+$_.Exception.Message+'。内容を修正するか退避して、03-edgebox-vm.cmd を再実行してください。' }
+    catch { $saved=$null; $script:SettingsLoadError='settings.json を読めません: '+$_.Exception.Message+'。内容を修正するか退避して、04-edgebox-vm.cmd を再実行してください。' }
     if ($saved) { foreach ($p in $saved.PSObject.Properties) { $script:Settings[$p.Name]=$p.Value } }
     $steps=@(Get-SetupSteps | Where-Object { $Step -eq 'All' -or $_.Id -eq $Step })
     if ($Step -eq 'All') { $steps=@($steps | Sort-Object { $_.Order }) }
@@ -753,7 +764,7 @@ function Invoke-EdgeBoxSetup {
             }
             if (-not $NoConfirm -and -not $Resume) {
                 Write-Host '未完了の設定を適用します。ディスクと LAN は候補を確認し、パスワードは必要な場合に入力します。'
-                Write-Host '対象: Hyper-V、VM、自動サインイン、CPU 分離、アイコン、自動更新・通知・スリープの抑止。'
+                Write-Host '対象: BIOS の確認、Hyper-V、VM、自動サインイン、CPU 分離、アイコン、自動更新・通知・スリープの抑止。'
                 Write-Host '再起動が必要な場合は記録して待機します。保守時間に手動で再起動してください。'
                 [void](Read-Host 'Enter キーで開始（中止は Ctrl+C）')
             }

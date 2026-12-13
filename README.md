@@ -16,8 +16,8 @@ Windows と Edge Box (FsBP) で CPU のコアを分けて動かす仕組み「CO
 
 | 目的 | 入口 |
 |---|---|
-| 新しい Windows PC に Edge Box を構築 | `setup` フォルダーの `00-check-all.cmd` (全体診断) が示すファイルを 01→08 の順にクリック。[手順](setup/README.md) |
-| データ収集中の自動再起動を禁止 | `setup\01-windows-update-lock.cmd`。適用結果は `setup\windows-host\12-windows-update.ps1 -Status` で確認 |
+| 新しい Windows PC に Edge Box を構築 | `setup` フォルダーの `00-check-all.cmd` (全体診断) が示すファイルを 01→09 の順にクリック。[手順](setup/README.md) |
+| データ収集中の自動再起動を禁止 | `setup\02-windows-update-lock.cmd`。適用結果は `setup\windows-host\12-windows-update.ps1 -Status` で確認 |
 | Edge Box を終了し、Windows を手動で終了・再起動 | デスクトップの「全部シャットダウン」か `console\05-shutdown-all.cmd` |
 | Windows の終了に時間がかかった理由を確認 | Windows PowerShell で「console/windows-host/shutdown-diagnostics.ps1」を実行。管理者で実行するとサービス別の記録も参照可能 |
 | 現在のセットアップ状態だけを確認 | `setup/00-check-all.cmd` |

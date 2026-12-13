@@ -555,7 +555,7 @@ try {
     $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
     if ($NoConfirm -and -not $plain) {
         $blankCheck = Test-Password $acct.User $acct.Domain ''
-        if (-not $blankCheck.Ok) { throw '空のパスワードを確認できません。04-auto-logon.cmd を再実行してください。' }
+        if (-not $blankCheck.Ok) { throw '空のパスワードを確認できません。05-auto-logon.cmd を再実行してください。' }
     }
     if ($plain) {
         Write-Host "パスワードを確認しています..."
@@ -564,7 +564,7 @@ try {
             Write-Host "パスワードを確認しました。" -ForegroundColor Green
         } else {
             $info = Get-LogonErrorInfo $chk.Error
-            if ($NoConfirm) { throw ("パスワードを確認できませんでした: " + $info.Text + "。04-auto-logon.cmd を再実行してください。") }
+            if ($NoConfirm) { throw ("パスワードを確認できませんでした: " + $info.Text + "。05-auto-logon.cmd を再実行してください。") }
             Write-Host ""
             Write-Warning "パスワードの事前確認ができませんでした。理由: $($info.Text)"
             if ($info.PasswordLikelyOk) {
