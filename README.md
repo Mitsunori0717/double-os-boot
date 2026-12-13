@@ -18,6 +18,10 @@ Windows 上の Edge Box 環境を構築するセットアップと、全領域�
 
 セットアップは実際の Windows 設定を変更します。開発テストは通常ファイルと模擬コマンドを使います。`verified` は保存データの整合性を示し、OS 起動、アプリ動作、ライセンスの復旧成功を示しません。
 
+## お客様 PC に残すもの・初期設定後に消すもの
+
+お客様 PC に残すのは **『CPU割り当て』コンソール (CNCSCREEN CORE SPLIT)** と Edge Box を動かす部品だけです。システムを変更する部分は初期設定で実行したあと、`deploy\remove-setup-files.ps1` で消します。どのファイルがどちらに入るか、手順、消したあとに使えなくなる機能は [deploy/README.md](deploy/README.md) を参照してください。
+
 ## 必要な環境
 
 - セットアップ・VM 復旧: Windows PowerShell 5.1、Hyper-V を利用できる Windows、実行時の管理者権限。セットアップでは Windows 11 Pro / Enterprise / Education、Edge Box 導入済みの物理ディスクを前提とします。

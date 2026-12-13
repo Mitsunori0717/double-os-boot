@@ -4,6 +4,11 @@ AGENTS.md
 CHANGELOG.md
 README.md
 VALIDATION.md
+deploy/README.md
+deploy/customer-files.txt
+deploy/dev-files.txt
+deploy/initial-setup-files.txt
+deploy/remove-setup-files.ps1
 docs/FRESH-INSTALL.md
 docs/HARDWARE-ACCEPTANCE.md
 filelist.txt
@@ -78,6 +83,7 @@ storage-recovery/tests/test_offline_image.py
 storage-recovery/tests/test_restore_image.py
 storage-recovery/windows-recovery.ps1
 tests/run-all.ps1
+tests/test_deploy_lists.py
 tests/test_package.py
 tests/test_qemu_integration.py
 tests/test_updater.py
