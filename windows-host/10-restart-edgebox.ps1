@@ -8,11 +8,15 @@
                         強制電源断は行いません (収集中のデータやファイルシステムを壊しうるため)。
     『Edge Box 画面』   : 左画面にコンソールを最大化 (設定が全画面なら全画面) で表示します。
                         自動では閉じません。Edge Box が止まっていれば起動してから表示します。
+                        キー: Ctrl+Alt+E。全画面は ESC で解除できます。
+    『Edge Box 非表示』 : Edge Box の画面を閉じます (Edge Box は動いたまま)。キー: Ctrl+Alt+H。
+    サインイン時は画面を出さず、Edge Box を裏で起動するだけです (03 -Background)。
 
 .EXAMPLE
     .\10-restart-edgebox.ps1            # 再起動 (確認あり)
     .\10-restart-edgebox.ps1 -ShowOnly  # 左画面に表示するだけ
-    .\10-restart-edgebox.ps1 -Setup     # デスクトップとスタートメニューに 2 つのアイコンを作成
+    .\10-restart-edgebox.ps1 -HideOnly  # 画面を閉じるだけ (Edge Box は止めない)
+    .\10-restart-edgebox.ps1 -Setup     # デスクトップとスタートメニューに 3 つのアイコンを作成
 
 .NOTES
     管理者権限が必要です (アイコンから起動すれば UAC 確認なしで管理者になります)。
@@ -21,6 +25,7 @@
 param(
     [string]$VMName = "EdgeBox",
     [switch]$ShowOnly,
+    [switch]$HideOnly,
     [switch]$Setup,
     [switch]$NoConfirm
 )
@@ -59,9 +64,11 @@ if ($Setup) {
     $shell = New-Object -ComObject WScript.Shell
     $defs = @(
         @{ Task = "EdgeBox-Restart"; Args = "";          Vbs = "launch-restart.vbs"
-           Lnk = "Edge Box 再起動"; Desc = "Edge Box を正常に再起動して画面を表示 (強制電源断はしない)"; Icon = "shell32.dll,27" },
+           Lnk = "Edge Box 再起動"; Desc = "Edge Box を正常に再起動して画面を表示 (強制電源断はしない)"; Icon = "shell32.dll,27"; Hotkey = "" },
         @{ Task = "EdgeBox-Console"; Args = "-ShowOnly"; Vbs = "launch-console-view.vbs"
-           Lnk = "Edge Box 画面";   Desc = "左画面に Edge Box のコンソールを最大化で表示 (自動では閉じない)"; Icon = "shell32.dll,15" }
+           Lnk = "Edge Box 画面";   Desc = "左画面に Edge Box の画面を表示 (Ctrl+Alt+E。全画面は ESC で解除)"; Icon = "shell32.dll,15"; Hotkey = "CTRL+ALT+E" },
+        @{ Task = "EdgeBox-Hide";    Args = "-HideOnly"; Vbs = "launch-console-hide.vbs"
+           Lnk = "Edge Box 非表示"; Desc = "Edge Box の画面を閉じる (Ctrl+Alt+H。Edge Box は動いたまま)"; Icon = "shell32.dll,131"; Hotkey = "CTRL+ALT+H" }
     )
     foreach ($d in $defs) {
         # UAC 確認なしで実行できるよう、管理者権限付きタスク + wscript 経由のショートカット (黒い窓を出さない)
@@ -90,6 +97,8 @@ if ($Setup) {
             $lnk.WorkingDirectory = $PSScriptRoot
             $lnk.IconLocation     = $d.Icon
             $lnk.Description      = $d.Desc
+            # キー割り当てはデスクトップのアイコンだけに付ける (同じキーを 2 つのアイコンに付けると効かなくなる)
+            $lnk.Hotkey = if ($d.Hotkey -and $lnkPath.StartsWith([Environment]::GetFolderPath("Desktop"), [StringComparison]::OrdinalIgnoreCase)) { $d.Hotkey } else { "" }
             $lnk.Save()
         }
         Write-Host ("『{0}』をデスクトップとスタートメニューに登録しました。" -f $d.Lnk) -ForegroundColor Green
@@ -106,6 +115,12 @@ if (-not (Test-Admin)) {
 $vm = Get-VM -Name $VMName -ErrorAction SilentlyContinue
 if (-not $vm) { Show-Msg "登録 '$VMName' が見つかりません。" "Edge Box" "Warning"; exit 1 }
 if (-not (Test-Path $Script03)) { Show-Msg "03-field-display-kiosk.ps1 が見つかりません。配布 ZIP 全体を新しいフォルダーへ展開し直してください。" "Edge Box" "Warning"; exit 1 }
+
+# --- 『Edge Box 非表示』: 画面を閉じるだけ (Edge Box は動いたまま) ---
+if ($HideOnly) {
+    & $Script03 -VMName $VMName -HideDisplay
+    exit 0
+}
 
 # --- 『Edge Box 画面』: 左画面にコンソールを表示するだけ ---
 if ($ShowOnly) {

@@ -471,7 +471,20 @@ $btnOK = New-FlatButton "保存" 400 13 100 $true
 $btnOK.DialogResult = "OK"
 $btnCancel = New-FlatButton "閉じる" 508 13 100
 $btnCancel.DialogResult = "Cancel"
-$footer.Controls.AddRange(@($btnOK, $btnCancel))
+# 消してしまったデスクトップのアイコン (Edge Box 画面 / 非表示 / 再起動 / 設定 など) をまとめて作り直す。
+# セットアップの手順 11 と同じ処理を別の窓で実行する (setup\11-install-shortcuts.cmd でも同じことができる)
+$btnLinks = New-FlatButton "ショートカットを作り直す" 16 13 200
+$script:SetupAllPath = Join-Path (Split-Path $PSScriptRoot -Parent) "setup\setup-all.ps1"
+$btnLinks.Add_Click({
+    $setupAll = $script:SetupAllPath
+    if (-not (Test-Path -LiteralPath $setupAll)) {
+        [System.Windows.Forms.MessageBox]::Show("setup\setup-all.ps1 が見つかりません。配布 ZIP 全体を展開し直してください。", "設定",
+            [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
+        return
+    }
+    Start-Process powershell.exe -ArgumentList ("-NoProfile -ExecutionPolicy Bypass -File `"$setupAll`" -Step 11 -NoConfirm")
+})
+$footer.Controls.AddRange(@($btnLinks, $btnOK, $btnCancel))
 $form.Controls.Add($footer)
 $form.AcceptButton = $btnOK
 $form.CancelButton = $btnCancel

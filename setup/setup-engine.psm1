@@ -252,14 +252,14 @@ function Get-SetupStepState([string]$Id) {
             }
             '09' {
                 $vm=Get-SetupVM; $cfg=Get-SetupCpuConfig
-                $main=Test-SetupTask 'EdgeBox-Display-Kiosk' 'windows-host\03-field-display-kiosk.ps1' ("-VMName `""+$vm.Name+'"') -Logon
-                $t=Get-SetupTask 'EdgeBox-Display-Kiosk-Splash'
-                $cover=& (Join-Path $script:Root 'windows-host\build-startup-cover.ps1') -PathOnly
-                $fast=$t -and $t.Settings.Enabled -and @($t.Triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' -and $_.Enabled -and (-not $_.Delay -or $_.Delay -eq 'PT0S') }).Count -gt 0 -and @($t.Actions | Where-Object { $_.Execute -eq $cover }).Count -gt 0 -and (Test-Path -LiteralPath $cover)
+                # サインイン時は画面を出さず裏で起動する (-Background)。旧版の起動中画面のタスクは残さない
+                $main=(Test-SetupTask 'EdgeBox-Display-Kiosk' 'windows-host\03-field-display-kiosk.ps1' ("-VMName `""+$vm.Name+'"') -Logon) -and
+                      (Test-SetupTask 'EdgeBox-Display-Kiosk' 'windows-host\03-field-display-kiosk.ps1' '-Background' -Logon)
+                $noSplash=-not (Get-SetupTask 'EdgeBox-Display-Kiosk-Splash')
                 $cpuOwnsStart = $vm -and $cfg -and $cfg.Mode -eq 'full' -and $cfg.VMName -eq $vm.Name
-                if ($main -and $fast -and $cpuOwnsStart) { return (New-SetupState Done '自動表示を確認しました。完全分離時の VM 起動経路は手順 10 で確認します。') }
-                if ($main -and $fast -and $vm -and [string]$vm.AutomaticStartAction -eq 'Start') { return (New-SetupState Done '自動表示と VM の自動起動を確認しました。') }
-                return (New-SetupState NeedsWork '自動表示タスク・専用起動中画面・VM 起動経路を修復します。')
+                if ($main -and $noSplash -and $cpuOwnsStart) { return (New-SetupState Done 'サインイン時の裏起動を確認しました。完全分離時の VM 起動経路は手順 10 で確認します。') }
+                if ($main -and $noSplash -and $vm -and [string]$vm.AutomaticStartAction -eq 'Start') { return (New-SetupState Done 'サインイン時の裏起動と VM の自動起動を確認しました。') }
+                return (New-SetupState NeedsWork 'サインイン時の裏起動タスク・VM 起動経路を修復します (起動中画面は廃止)。')
             }
             '10' { return (Get-SetupCpuState) }
             '11' {
@@ -270,6 +270,7 @@ function Get-SetupStepState([string]$Id) {
                     @('EdgeBox-Shutdown-All','windows-host\05-shutdown-all.ps1','全部シャットダウン.lnk'),
                     @('EdgeBox-Restart','windows-host\10-restart-edgebox.ps1','Edge Box 再起動.lnk'),
                     @('EdgeBox-Console','windows-host\10-restart-edgebox.ps1','Edge Box 画面.lnk'),
+                    @('EdgeBox-Hide','windows-host\10-restart-edgebox.ps1','Edge Box 非表示.lnk'),
                     @('CpuPartition-Console','windows-cpu-partition\cpu-console.ps1','CPU割り当て.lnk'),
                     @('CpuPartition-Monitor','windows-cpu-partition\cpu-monitor.ps1','Edge Box 監視.lnk')
                 )

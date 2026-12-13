@@ -31,7 +31,7 @@ UAC を許可し、作業を保存して Enter を押すと、実際の設定を
 | `02-enable-hyperv.cmd` | Hyper-V の機能、稼働中のハイパーバイザー、管理サービス |
 | `05-create-edgebox.cmd` | 既存 VM の検出、物理ディスク、外部 LAN、正常終了・起動構成 |
 | `06-auto-logon.cmd` | 自動サインイン（必要な場合だけパスワード入力） |
-| `09-install-autostart.cmd` | VM の自動起動、左画面表示、専用の起動中画面 |
+| `09-install-autostart.cmd` | VM の自動起動、サインイン時の裏起動 (画面は出さない) |
 | `10-partition-cpu.cmd` | CPU の完全分離、BCD、起動タスク、今回の起動での CPU グループ所属 |
 | `11-install-shortcuts.cmd` | 操作用アイコンと管理者タスクの配置先 |
 | `12-windows-update.cmd` | 既存の更新抑止スクリプトによる自動更新・再起動の抑止 |
