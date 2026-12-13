@@ -28,7 +28,7 @@ $ErrorActionPreference = 'Stop'
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
 $headers = @{ 'User-Agent' = 'edgebox-ui-preview-updater' }
 if (-not $Token) {
-    foreach ($dir in @($PSScriptRoot, (Split-Path $PSScriptRoot -Parent))) {
+    foreach ($dir in @($PSScriptRoot, (Split-Path $PSScriptRoot -Parent), (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent))) {
         $tokenFile = Join-Path $dir 'update-token.txt'
         if (Test-Path -LiteralPath $tokenFile) {
             try { $Token = ((Get-Content -LiteralPath $tokenFile -Raw) -replace '\s', '') } catch { }
@@ -45,7 +45,7 @@ function Get-PreviewViaZip {
     Invoke-WebRequest -Uri "https://github.com/$Repo/archive/refs/heads/$Branch.zip" -OutFile $zip -UseBasicParsing -Headers $headers
     Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force
     $top = @(Get-ChildItem -LiteralPath $extract -Directory)[0]
-    $preview = if ($top) { Join-Path $top.FullName 'ui-preview' } else { '' }
+    $preview = if ($top) { Join-Path $top.FullName 'dev\ui-preview' } else { '' }
     if (-not $preview -or -not (Test-Path -LiteralPath $preview)) { throw 'ZIP の中に ui-preview フォルダがありません。' }
     return $preview
 }
@@ -55,7 +55,7 @@ function Get-PreviewEntries([string]$Path) {
     $out = @()
     foreach ($item in @(Invoke-RestMethod -Uri $api -UseBasicParsing -Headers $headers)) {
         if ($item.type -eq 'dir') { $out += Get-PreviewEntries $item.path }
-        elseif ($item.type -eq 'file' -and $item.download_url) { $out += [pscustomobject]@{ Rel = $item.path.Substring('ui-preview/'.Length); Url = $item.download_url } }
+        elseif ($item.type -eq 'file' -and $item.download_url) { $out += [pscustomobject]@{ Rel = $item.path.Substring('dev/ui-preview/'.Length); Url = $item.download_url } }
     }
     return $out
 }
@@ -63,7 +63,7 @@ function Get-PreviewEntries([string]$Path) {
 function Get-PreviewViaFiles {
     $root = Join-Path $tmpRoot 'files'
     Write-Host '  ファイル一覧を取得しています...'
-    $entries = @(Get-PreviewEntries 'ui-preview')
+    $entries = @(Get-PreviewEntries 'dev/ui-preview')
     if (-not $entries.Count) { throw 'ui-preview のファイル一覧を取得できませんでした。' }
     Write-Host "  $($entries.Count) 件をダウンロードしています..."
     $failed = @()

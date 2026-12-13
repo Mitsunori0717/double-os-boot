@@ -28,16 +28,16 @@ $junction=$null
 try {
     $source=Join-Path $temp 'source'
     foreach($relative in Get-EdgeBoxRequiredFiles) {Write-Text (Join-Path $source $relative) ('fixture '+$relative)}
-    Write-Text (Join-Path $source 'package-files.txt') ((Get-EdgeBoxRequiredFiles) -join "`n")
+    Write-Text (Join-Path $source 'dev\package-files.txt') ((Get-EdgeBoxRequiredFiles) -join "`n")
     foreach($relative in @('setup/settings.json','setup/resume-state.json','setup/logs/private.ps1','console/windows-host/display-config.json','console/windows-host/field-disk.identity.json','console/windows-host/field-disk.conf','console/windows-cpu-partition/fonts/private.json','update.cmd','update.ps1')) {
         Write-Text (Join-Path $source $relative) 'PRIVATE_FIXTURE'
     }
     $files=@(Get-EdgeBoxPackageFileList $source)
     Check ($files.Count -eq @(Get-EdgeBoxRequiredFiles).Count) 'only source allowlist and exact assets are selected'
-    Check ('storage-recovery/restore_image.py' -cin @($files.RelativePath)) 'physical recovery implementation is included'
+    Check ('dev/storage-recovery/restore_image.py' -cin @($files.RelativePath)) 'physical recovery implementation is included'
     Check ('console/windows-cpu-partition/fonts/OFL.txt' -cin @($files.RelativePath)) 'font license is included'
     Check ('update.ps1' -cnotin @($files.RelativePath)) 'updater is neither required nor bundled'
-    $fileList=Join-Path $source 'package-files.txt';$validList=[IO.File]::ReadAllText($fileList)
+    $fileList=Join-Path $source 'dev\package-files.txt';$validList=[IO.File]::ReadAllText($fileList)
     Write-Text $fileList ($validList+"`nsetup/settings.json")
     Refuses {Get-EdgeBoxPackageFileList $source} 'PACKAGE_FILE_NOT_ALLOWED'
     Write-Text $fileList $validList
@@ -46,7 +46,7 @@ try {
     Refuses {Get-EdgeBoxPackageFileList $source} 'PACKAGE_DEPENDENCY_MISSING: console/windows-host/vm-create-safety.psm1'
     [IO.File]::WriteAllBytes($helper,$helperBytes)
     # Read only the setup engine's declared dependency list; do not invoke setup.
-    $setupModule=Import-Module (Join-Path $PSScriptRoot '..\..\setup\setup-engine.psm1') -Force -PassThru
+    $setupModule=Import-Module (Join-Path $PSScriptRoot '..\..\..\setup\engine\setup-engine.psm1') -Force -PassThru
     try {
         $required=@(Get-EdgeBoxRequiredFiles)
         foreach($dependency in @(& $setupModule {Get-SetupRequiredFiles})) {
@@ -121,16 +121,16 @@ try {
     $bad=Join-Path $temp 'mismatched-file-list.zip';[IO.File]::Copy($zip,$bad,$false)
     $archive=[IO.Compression.ZipFile]::Open($bad,[IO.Compression.ZipArchiveMode]::Update)
     try {
-        $list=((Get-EdgeBoxRequiredFiles)|Where-Object {$_ -cne 'tools/package.py'}) -join "`n"
+        $list=((Get-EdgeBoxRequiredFiles)|Where-Object {$_ -cne 'dev/tools/package.py'}) -join "`n"
         $listBytes=[Text.Encoding]::UTF8.GetBytes($list)
         $sha=[Security.Cryptography.SHA256]::Create()
         try {$listHash=[BitConverter]::ToString($sha.ComputeHash($listBytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
         $manifest=Get-Content -LiteralPath (Join-Path $payload 'payload-manifest.json') -Raw|ConvertFrom-Json
-        $record=@($manifest.Files|Where-Object Path -ceq 'package-files.txt')[0]
+        $record=@($manifest.Files|Where-Object Path -ceq 'dev/package-files.txt')[0]
         $record.Length=$listBytes.Length;$record.Sha256=$listHash
-        $archive.GetEntry('payload-manifest.json').Delete();$archive.GetEntry('package-files.txt').Delete()
+        $archive.GetEntry('payload-manifest.json').Delete();$archive.GetEntry('dev/package-files.txt').Delete()
         Add-ZipText $archive 'payload-manifest.json' ($manifest|ConvertTo-Json -Depth 5)|Out-Null
-        Add-ZipText $archive 'package-files.txt' $list|Out-Null
+        Add-ZipText $archive 'dev/package-files.txt' $list|Out-Null
     } finally {$archive.Dispose()}
     Refuses {Install-EdgeBoxPayload $bad (Join-Path $temp 'file-list-never-created')} 'PAYLOAD_PACKAGE_FILE_LIST_MISMATCH'
 

@@ -8,8 +8,8 @@ import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-RECOVERY = ROOT / 'storage-recovery'
+ROOT = Path(__file__).resolve().parents[2]
+RECOVERY = ROOT / 'dev' / 'storage-recovery'
 
 
 @unittest.skipUnless(os.environ.get('QEMU_IMG_TEST_EXE'), 'real qemu-img path not configured')

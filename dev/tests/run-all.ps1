@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param([string]$ReportDirectory='', [switch]$RequireQemu)
 $ErrorActionPreference='Stop'
-$root=Split-Path $PSScriptRoot -Parent
+$root=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 if (-not $ReportDirectory) {
     $ReportDirectory=Join-Path $root ('validation-results\'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'-'+[guid]::NewGuid().ToString('N').Substring(0,6))
 }
@@ -65,7 +65,7 @@ try {
     if ($RequireQemu -and (-not $env:QEMU_IMG_TEST_EXE -or -not (Test-Path -LiteralPath $env:QEMU_IMG_TEST_EXE -PathType Leaf))) {
         throw 'RequireQemu needs QEMU_IMG_TEST_EXE pointing to a trusted qemu-img executable.'
     }
-    foreach ($directory in @('storage-recovery\tests','setup\engine\tests','console\windows-host\tests','installer\tests')) {
+    foreach ($directory in @('dev\storage-recovery\tests','setup\engine\tests','console\windows-host\tests','dev\installer\tests')) {
         $testDirectory=Join-Path $root $directory
         if (-not (Test-Path -LiteralPath $testDirectory)) { throw ('Test directory missing: '+$directory) }
         $tests=@(Get-ChildItem -LiteralPath $testDirectory -Filter '*.ps1' -File |
@@ -77,7 +77,7 @@ try {
             Invoke-FileCheck ($directory.Replace('\','-')+'-'+$test.BaseName) $powershell @('-NoProfile','-ExecutionPolicy','Bypass','-File',$test.FullName)
         }
     }
-    Invoke-FileCheck 'Python-recovery' $python @('-B','-m','unittest','discover','-s','storage-recovery/tests','-p','test_*.py','-v')
+    Invoke-FileCheck 'Python-recovery' $python @('-B','-m','unittest','discover','-s','dev/storage-recovery/tests','-p','test_*.py','-v')
     Invoke-FileCheck 'Python-release' $python @('-B','-m','unittest','discover','-s','tests','-p','test_*.py','-v')
 } catch {
     $script:results.Add([pscustomobject]@{Name='Runner';ExitCode=1;Error=$_.Exception.Message})

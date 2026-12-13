@@ -30,7 +30,7 @@ class PackageTests(unittest.TestCase):
         self.output = Path(self.temp.name) / 'source.zip'
 
     def spec(self):
-        (self.root / 'package-files.txt').write_text('\n'.join(self.names)+'\n', encoding='utf-8')
+        (self.root / package.SPEC).write_text('\n'.join(self.names)+'\n', encoding='utf-8')
 
     def rewrite(self, mutate):
         with zipfile.ZipFile(self.output) as source:
@@ -43,7 +43,7 @@ class PackageTests(unittest.TestCase):
     def test_round_trip_contains_both_products_and_no_runtime_data(self):
         (self.root / 'setup/settings.json').write_text('{"private":true}')
         (self.root / 'update-token.txt').write_text('fixture-secret')
-        (self.root / 'storage-recovery/disk.raw').write_bytes(b'fixture-disk')
+        (self.root / 'dev/storage-recovery/disk.raw').write_bytes(b'fixture-disk')
         result = package.build(self.root, self.output)
         self.assertEqual(package.verify(self.output), result)
         with zipfile.ZipFile(self.output) as archive:
@@ -64,8 +64,8 @@ class PackageTests(unittest.TestCase):
 
     def test_transitive_setup_and_validation_dependencies_are_required(self):
         for name in ('setup/engine/run-child.ps1', 'setup/windows-host/build-startup-cover.ps1',
-                     'console/windows-cpu-partition/cpu-apps.ps1', 'tests/test_qemu_integration.py',
-                     'installer/package-safety.psm1'):
+                     'console/windows-cpu-partition/cpu-apps.ps1', 'dev/tests/test_qemu_integration.py',
+                     'dev/installer/package-safety.psm1'):
             with self.subTest(path=name):
                 self.names = sorted(package.REQUIRED - {name})
                 self.spec()
@@ -109,7 +109,7 @@ class PackageTests(unittest.TestCase):
             package.source_name('validation-results/private.md')
 
     def test_nested_gitignore_is_distributed(self):
-        name = 'storage-recovery/.gitignore'
+        name = 'dev/storage-recovery/.gitignore'
         (self.root / name).write_text('*.raw\n*.vhdx\n')
         self.names.append(name)
         self.spec()

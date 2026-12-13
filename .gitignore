@@ -9,16 +9,16 @@ setup/setup.lock
 setup/bios-confirmed.json
 setup/bios-download/
 setup/logs/
-installer/EdgeBox-Setup.zip
-installer/EdgeBox-Setup.exe
+dev/installer/EdgeBox-Setup.zip
+dev/installer/EdgeBox-Setup.exe
 # UI プレビューの生成物 (デザインのソースだけを管理する)
-ui-preview/screenshots/
-ui-preview/output/
-ui-preview/logs/
-ui-preview/backups/
-ui-preview/**/*.png
-!ui-preview/cpu/images/*.png
-ui-preview/**/*.zip
+dev/ui-preview/screenshots/
+dev/ui-preview/output/
+dev/ui-preview/logs/
+dev/ui-preview/backups/
+dev/ui-preview/**/*.png
+!dev/ui-preview/cpu/images/*.png
+dev/ui-preview/**/*.zip
 
 # Recovery release development artifacts
 __pycache__/

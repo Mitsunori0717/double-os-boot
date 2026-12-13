@@ -3,7 +3,7 @@ from pathlib import Path
 import subprocess
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 LISTS = ('customer-files.txt', 'initial-setup-files.txt', 'dev-files.txt')
 
 

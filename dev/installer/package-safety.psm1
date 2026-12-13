@@ -33,14 +33,14 @@ function ConvertTo-EdgeBoxRelativePath {
 
 function Test-EdgeBoxPackagePath {
     param([string]$RelativePath)
-    if ($RelativePath -cin @('README.md','CHANGELOG.md','VALIDATION.md','release.json','package-files.txt','.gitignore','.gitattributes')) { return $true }
-    if ($RelativePath -cin @('console/windows-host/.gitignore','console/windows-cpu-partition/.gitignore','storage-recovery/.gitignore')) { return $true }
+    if ($RelativePath -cin @('README.md','dev/CHANGELOG.md','dev/VALIDATION.md','dev/release.json','dev/package-files.txt','.gitignore','.gitattributes')) { return $true }
+    if ($RelativePath -cin @('console/windows-host/.gitignore','console/windows-cpu-partition/.gitignore','dev/storage-recovery/.gitignore')) { return $true }
     if ($RelativePath -cmatch '^(setup|console|setup/engine|setup/windows-host|console/windows-host|console/windows-cpu-partition)/[A-Za-z0-9][A-Za-z0-9_.-]*\.(ps1|psm1|cmd|md|cs|txt)$') { return $true }
-    if ($RelativePath -cmatch '^storage-recovery/[A-Za-z0-9][A-Za-z0-9_.-]*\.(ps1|psm1|py|md)$') { return $true }
-    if ($RelativePath -cmatch '^(setup/engine|storage-recovery|setup/windows-host|console/windows-host|installer)/tests/[A-Za-z0-9][A-Za-z0-9_.-]*\.(ps1|py)$') { return $true }
-    if ($RelativePath -cmatch '^installer/[A-Za-z0-9][A-Za-z0-9_.-]*\.(ps1|psm1|cmd|md|cs|manifest)$') { return $true }
-    if ($RelativePath -cmatch '^tests/[A-Za-z0-9][A-Za-z0-9_.-]*\.(ps1|py)$' -or $RelativePath -cmatch '^docs/[A-Za-z0-9][A-Za-z0-9_.-]*\.md$') { return $true }
-    if ($RelativePath -ceq 'tools/package.py') { return $true }
+    if ($RelativePath -cmatch '^dev/storage-recovery/[A-Za-z0-9][A-Za-z0-9_.-]*\.(ps1|psm1|py|md)$') { return $true }
+    if ($RelativePath -cmatch '^(setup/engine|dev/storage-recovery|setup/windows-host|console/windows-host|dev/installer)/tests/[A-Za-z0-9][A-Za-z0-9_.-]*\.(ps1|py)$') { return $true }
+    if ($RelativePath -cmatch '^dev/installer/[A-Za-z0-9][A-Za-z0-9_.-]*\.(ps1|psm1|cmd|md|cs|manifest)$') { return $true }
+    if ($RelativePath -cmatch '^dev/tests/[A-Za-z0-9][A-Za-z0-9_.-]*\.(ps1|py)$' -or $RelativePath -cmatch '^dev/docs/[A-Za-z0-9][A-Za-z0-9_.-]*\.md$') { return $true }
+    if ($RelativePath -ceq 'dev/tools/package.py') { return $true }
     return $RelativePath -cin @('console/windows-cpu-partition/fonts/Michroma-Regular.ttf','console/windows-cpu-partition/fonts/OFL.txt','console/windows-cpu-partition/images/app-icon.png','console/windows-cpu-partition/images/app-icon.ico')
 }
 
@@ -51,9 +51,9 @@ function Get-EdgeBoxRequiredFiles {
       'setup/windows-host/host-restart-policy.psm1','setup/windows-host/service-restart-policy.psm1','setup/windows-host/service-restart-policy.cs','setup/windows-host/tests/test-service-restart-policy.ps1','console/windows-host/shutdown-diagnostics.ps1',
       'console/windows-cpu-partition/cpu-partition.ps1','console/windows-cpu-partition/cpu-console.ps1','console/windows-cpu-partition/cpu-ui-theme.ps1',
       'console/windows-cpu-partition/fonts/Michroma-Regular.ttf','console/windows-cpu-partition/fonts/OFL.txt','console/windows-cpu-partition/images/app-icon.png','console/windows-cpu-partition/images/app-icon.ico',
-      'storage-recovery/offline_image.py','storage-recovery/convert_image.py','storage-recovery/restore_image.py','storage-recovery/backup_set.py','storage-recovery/larger_disk_layout.py',
-      'storage-recovery/StorageRecovery.psm1','storage-recovery/HyperVRecovery.psm1','storage-recovery/WindowsRecoveryInventory.psm1','storage-recovery/WindowsRecoveryPlan.psm1',
-      'storage-recovery/storage-recovery.ps1','storage-recovery/restore-vm.ps1','storage-recovery/windows-recovery.ps1')
+      'dev/storage-recovery/offline_image.py','dev/storage-recovery/convert_image.py','dev/storage-recovery/restore_image.py','dev/storage-recovery/backup_set.py','dev/storage-recovery/larger_disk_layout.py',
+      'dev/storage-recovery/StorageRecovery.psm1','dev/storage-recovery/HyperVRecovery.psm1','dev/storage-recovery/WindowsRecoveryInventory.psm1','dev/storage-recovery/WindowsRecoveryPlan.psm1',
+      'dev/storage-recovery/storage-recovery.ps1','dev/storage-recovery/restore-vm.ps1','dev/storage-recovery/windows-recovery.ps1')
     @('setup/setup-all.cmd','setup/00-check-all.cmd','setup/01-bios.cmd','setup/03-hyperv.cmd','setup/04-edgebox-vm.cmd','setup/05-auto-logon.cmd',
       'setup/06-autostart.cmd','setup/07-cpu-partition.cmd','setup/08-shortcuts.cmd','setup/02-windows-update-lock.cmd','setup/09-quiet-windows.cmd',
       'console/windows-host/vm-create-safety.psm1','setup/windows-host/00-field-launcher.ps1','console/windows-host/02-start-field-vm.ps1','console/windows-host/03-field-display-kiosk.ps1',
@@ -62,24 +62,24 @@ function Get-EdgeBoxRequiredFiles {
       'setup/windows-host/build-startup-cover.ps1','setup/windows-host/field-start.cmd','console/windows-host/fix-black-screen.cmd',
       'console/windows-cpu-partition/cpu-apps.ps1','console/windows-cpu-partition/cpu-monitor.ps1','console/01-core-split.cmd','console/02-edgebox-show.cmd','console/03-edgebox-hide.cmd','console/04-edgebox-restart.cmd','console/05-shutdown-all.cmd','console/06-edgebox-monitor.cmd','console/07-edgebox-native-boot.cmd','console/08-fix-black-screen.cmd','setup/99-remove-setup.cmd',
       'console/windows-host/cpu-boot.psm1','console/windows-cpu-partition/cpu-tool.psm1')
-    @('README.md','CHANGELOG.md','VALIDATION.md','release.json','package-files.txt',
-      'docs/FRESH-INSTALL.md','docs/HARDWARE-ACCEPTANCE.md','tools/package.py','tests/run-all.ps1','tests/test_package.py','tests/test_qemu_integration.py',
-      'installer/bootstrap.cs','installer/bootstrap.manifest','installer/build-installer.cmd','installer/build-installer.ps1',
-      'installer/install.cmd','installer/install.ps1','installer/package-safety.psm1','installer/README.md','installer/tests/run-tests.ps1',
+    @('README.md','dev/CHANGELOG.md','dev/VALIDATION.md','dev/release.json','dev/package-files.txt',
+      'dev/docs/FRESH-INSTALL.md','dev/docs/HARDWARE-ACCEPTANCE.md','dev/tools/package.py','dev/tests/run-all.ps1','dev/tests/test_package.py','dev/tests/test_qemu_integration.py',
+      'dev/installer/bootstrap.cs','dev/installer/bootstrap.manifest','dev/installer/build-installer.cmd','dev/installer/build-installer.ps1',
+      'dev/installer/install.cmd','dev/installer/install.ps1','dev/installer/package-safety.psm1','dev/installer/README.md','dev/installer/tests/run-tests.ps1',
       'setup/engine/tests/run-tests.ps1','setup/engine/tests/test-safety.ps1','setup/engine/tests/test-vm-create-safety.ps1','setup/windows-host/tests/test-launcher-safety.ps1',
       'console/windows-host/tests/test-start-safety.ps1','console/windows-host/tests/test-cpu-preparation.ps1',
-      'storage-recovery/tests/run-all.ps1','storage-recovery/tests/run-tests.ps1','storage-recovery/tests/test-hyperv-recovery.ps1',
-      'storage-recovery/tests/test-hyperv-v2.ps1','storage-recovery/tests/test-hyperv-wiring.ps1','storage-recovery/tests/test-windows-expanded-plan.ps1',
-      'storage-recovery/tests/test-windows-integration.ps1','storage-recovery/tests/test-windows-inventory.ps1','storage-recovery/tests/test-windows-plan.ps1',
-      'storage-recovery/tests/test_backup_set.py','storage-recovery/tests/test_convert_image.py','storage-recovery/tests/test_larger_disk_layout.py',
-      'storage-recovery/tests/test_offline_image.py','storage-recovery/tests/test_restore_image.py')
+      'dev/storage-recovery/tests/run-all.ps1','dev/storage-recovery/tests/run-tests.ps1','dev/storage-recovery/tests/test-hyperv-recovery.ps1',
+      'dev/storage-recovery/tests/test-hyperv-v2.ps1','dev/storage-recovery/tests/test-hyperv-wiring.ps1','dev/storage-recovery/tests/test-windows-expanded-plan.ps1',
+      'dev/storage-recovery/tests/test-windows-integration.ps1','dev/storage-recovery/tests/test-windows-inventory.ps1','dev/storage-recovery/tests/test-windows-plan.ps1',
+      'dev/storage-recovery/tests/test_backup_set.py','dev/storage-recovery/tests/test_convert_image.py','dev/storage-recovery/tests/test_larger_disk_layout.py',
+      'dev/storage-recovery/tests/test_offline_image.py','dev/storage-recovery/tests/test_restore_image.py')
 }
 
 function Get-EdgeBoxPackageFileList {
     param([Parameter(Mandatory=$true)][string]$Root)
     $base=(Assert-EdgeBoxSafePath $Root).TrimEnd('\')+'\'
     $files=[Collections.Generic.List[object]]::new();$seen=@{}
-    $spec=Assert-EdgeBoxSafePath (Join-Path $base 'package-files.txt')
+    $spec=Assert-EdgeBoxSafePath (Join-Path $base 'dev/package-files.txt')
     if (-not [IO.File]::Exists($spec)) {throw 'PACKAGE_FILE_LIST_MISSING'}
     foreach($line in [IO.File]::ReadAllLines($spec,[Text.Encoding]::UTF8)) {
         if (-not $line.Trim() -or $line.TrimStart().StartsWith('#')) {continue}
@@ -170,7 +170,7 @@ function Get-EdgeBoxValidatedPayload {
     }
     if ($seen.Count -ne $entries.Count-1) { throw 'PAYLOAD_MANIFEST_MEMBERS_MISMATCH' }
     foreach($required in Get-EdgeBoxRequiredFiles) { if (-not $seen.ContainsKey($required)) { throw ('PACKAGE_DEPENDENCY_MISSING: '+$required) } }
-    $specEntry=$entries['package-files.txt'].Entry
+    $specEntry=$entries['dev/package-files.txt'].Entry
     if ($specEntry.Length -gt 1MB) {throw 'PACKAGE_FILE_LIST_TOO_LARGE'}
     $reader=[IO.StreamReader]::new($specEntry.Open(),[Text.Encoding]::UTF8,$true)
     try {$specText=$reader.ReadToEnd()} finally {$reader.Dispose()}

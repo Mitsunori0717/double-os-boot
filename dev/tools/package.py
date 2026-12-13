@@ -10,11 +10,12 @@ import sys
 import zipfile
 
 MANIFEST = 'package-manifest.json'
+SPEC = 'dev/package-files.txt'
 REQUIRED = {
-    'README.md', 'release.json', 'package-files.txt',
-    'storage-recovery/offline_image.py', 'storage-recovery/restore_image.py',
-    'storage-recovery/convert_image.py', 'storage-recovery/HyperVRecovery.psm1',
-    'tests/run-all.ps1', 'tools/package.py',
+    'README.md', 'dev/release.json', 'dev/package-files.txt',
+    'dev/storage-recovery/offline_image.py', 'dev/storage-recovery/restore_image.py',
+    'dev/storage-recovery/convert_image.py', 'dev/storage-recovery/HyperVRecovery.psm1',
+    'dev/tests/run-all.ps1', 'dev/tools/package.py',
 }
 REQUIRED_GROUPS = {
     # 初期設定 (00〜09 をクリック。終わったらフォルダーごと消す)
@@ -43,7 +44,7 @@ REQUIRED_GROUPS = {
                              'tests/test-start-safety.ps1'),
     'console/windows-cpu-partition': ('cpu-console.ps1', 'cpu-monitor.ps1', 'cpu-apps.ps1',
                                       'cpu-partition.ps1', 'cpu-tool.psm1', 'cpu-ui-theme.ps1'),
-    'storage-recovery': ('backup_set.py', 'larger_disk_layout.py', 'StorageRecovery.psm1',
+    'dev/storage-recovery': ('backup_set.py', 'larger_disk_layout.py', 'StorageRecovery.psm1',
                          'WindowsRecoveryInventory.psm1', 'WindowsRecoveryPlan.psm1',
                          'storage-recovery.ps1', 'restore-vm.ps1', 'windows-recovery.ps1',
                          'tests/run-tests.ps1', 'tests/test-hyperv-recovery.ps1',
@@ -53,13 +54,13 @@ REQUIRED_GROUPS = {
                          'tests/test_backup_set.py', 'tests/test_convert_image.py',
                          'tests/test_larger_disk_layout.py', 'tests/test_offline_image.py',
                          'tests/test_restore_image.py'),
-    'installer': ('bootstrap.cs', 'bootstrap.manifest', 'build-installer.cmd',
+    'dev/installer': ('bootstrap.cs', 'bootstrap.manifest', 'build-installer.cmd',
                   'build-installer.ps1', 'install.cmd', 'install.ps1',
                   'package-safety.psm1', 'tests/run-tests.ps1'),
-    'tests': ('test_package.py', 'test_qemu_integration.py'),
+    'dev/tests': ('test_package.py', 'test_qemu_integration.py'),
 }
 REQUIRED.update(f'{folder}/{name}' for folder, names in REQUIRED_GROUPS.items() for name in names)
-REQUIRED.update(('docs/FRESH-INSTALL.md', 'docs/HARDWARE-ACCEPTANCE.md', 'VALIDATION.md', 'CHANGELOG.md'))
+REQUIRED.update(('dev/docs/FRESH-INSTALL.md', 'dev/docs/HARDWARE-ACCEPTANCE.md', 'dev/VALIDATION.md', 'dev/CHANGELOG.md'))
 SOURCE_SUFFIXES = {'.md', '.ps1', '.psm1', '.cmd', '.py', '.cs', '.manifest', '.yml', '.txt'}
 ASSETS = {
     'console/windows-cpu-partition/fonts/Michroma-Regular.ttf',
@@ -67,7 +68,7 @@ ASSETS = {
     'console/windows-cpu-partition/images/app-icon.ico',
     'console/windows-cpu-partition/images/app-icon.png',
 }
-ROOT_METADATA = {'package-files.txt', 'release.json', '.gitignore', '.gitattributes'}
+ROOT_METADATA = {'dev/package-files.txt', 'dev/release.json', '.gitignore', '.gitattributes'}
 REQUIRED.update(ASSETS)
 MAX_FILES = 4096
 MAX_FILE_SIZE = 16 * 1024 * 1024
@@ -117,7 +118,7 @@ def local_regular(path):
 
 
 def load_spec(root):
-    spec = root / 'package-files.txt'
+    spec = root / 'dev/package-files.txt'
     local_regular(spec)
     names = [line.strip() for line in spec.read_text(encoding='utf-8-sig').splitlines()
              if line.strip() and not line.lstrip().startswith('#')]
@@ -218,7 +219,7 @@ def verify(path):
         require(len(listed) == len(set(n.casefold() for n in listed)) and set(names) == set(listed) | {MANIFEST},
                 'PACKAGE_FILE_SET_MISMATCH')
         require(REQUIRED <= set(listed), 'REQUIRED_COMPONENT_MISSING')
-        spec_names = [line.strip() for line in archive.read('package-files.txt').decode('utf-8-sig').splitlines()
+        spec_names = [line.strip() for line in archive.read('dev/package-files.txt').decode('utf-8-sig').splitlines()
                       if line.strip() and not line.lstrip().startswith('#')]
         require(len(spec_names) == len(set(n.casefold() for n in spec_names)) and set(spec_names) == set(listed),
                 'PACKAGE_SPEC_MISMATCH')
@@ -229,7 +230,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='action', required=True)
     p = sub.add_parser('build')
-    p.add_argument('--root', default=str(Path(__file__).resolve().parent.parent))
+    p.add_argument('--root', default=str(Path(__file__).resolve().parents[2]))
     p.add_argument('--output', required=True)
     p = sub.add_parser('verify')
     p.add_argument('archive')
