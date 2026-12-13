@@ -5,6 +5,8 @@
 
 対象環境: Windows 11 Pro (ディスク1=SanDisk) / Edge Box (ディスク0=KIOXIA) /
 LAN ポート5つ / 工作機械との接続は Ethernet。
+ディスク番号は現行機での表示例です。番号は変わることがあるため、`Get-Disk` の型番とシリアル番号で確認します。
+新しい PC の Windows 11 のインストールとディスクの準備は [../docs/FRESH-INSTALL.md](../docs/FRESH-INSTALL.md) を参照してください。
 
 | 手順 | 内容 | 完了確認 |
 |---|---|---|
@@ -12,7 +14,7 @@ LAN ポート5つ / 工作機械との接続は Ethernet。
 | ② | Hyper-V 有効化: `Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All` → 再起動 | Hyper-V マネージャーが存在 |
 | ③ | リポジトリ ZIP を `C:\double-os-boot` に配置 | `windows-host\01-create-field-vm.ps1` がある |
 | ④ | ライン側 LAN ポートを決めてケーブル接続、`Get-NetAdapter` で **Name** をメモ (IP からも逆引き可: `Get-NetIPAddress -AddressFamily IPv4 \| Select IPAddress,InterfaceAlias`) | Status: Up の Name を控えた |
-| ⑤ | Edge Box 作成: `.\01-create-field-vm.ps1 -DiskNumber 0 -NetAdapterName "<Name>"` (確認プロンプトで KIOXIA を確認して y)。**既に外部スイッチがある環境では `-SwitchName "<Get-VMSwitch の名前>"` を使う** | Hyper-V マネージャーに EdgeBox |
+| ⑤ | Edge Box 作成: `.\01-create-field-vm.ps1 -DiskNumber 0 -NetAdapterName "<Name>"` (0 は現行機での KIOXIA の番号。`Get-Disk` で KIOXIA の番号を確かめて指定し、確認プロンプトで KIOXIA を確認して y)。**既に外部スイッチがある環境では `-SwitchName "<Get-VMSwitch の名前>"` を使う** | Hyper-V マネージャーに EdgeBox |
 | ⑥ | 初回起動: `.\02-start-field-vm.ps1`。起動中 **Ctrl 長押し厳禁** (工場出荷リセット) | コンソールに Edge Box の画面 |
 | ⑦ | IP 確認: `Get-VMNetworkAdapter -VMName EdgeBox`。ブラウザで管理画面を開く | 管理画面が開き収集再開 |
 | ⑧ | Windows 側 Edge Box アプリの接続先に ⑦ の IP を設定 | アプリからデータが見える |
@@ -34,7 +36,7 @@ LAN ポート5つ / 工作機械との接続は Ethernet。
 ## 運用ルール
 
 1. Edge Box の起動画面で **Ctrl キーを押しっぱなしにしない** (Factory reset が選択される)
-2. Edge Box 運用中にディスク0を手動でオンラインに戻さない (同時アクセスによる破損防止)
+2. Edge Box 運用中に Edge Box のディスク (現行機では KIOXIA) を手動でオンラインに戻さない (同時アクセスによる破損防止)。ディスク番号は変わることがあるため、番号ではなく型番とシリアル番号で見分ける
 
 ## 日常運用
 
