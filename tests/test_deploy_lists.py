@@ -32,9 +32,10 @@ class DeployListTests(unittest.TestCase):
 
     def test_customer_files_do_not_reference_removed_scripts(self):
         # お客様 PC に残すスクリプトが、初期設定後に消すファイルを読み込んでいないこと。
-        # (コンソールの「ショートカットを作り直す」だけは setup\setup-all.ps1 を探し、無ければ案内を出す既知の例外)
+        # (『Edge Box 起動』『設定』の 00 / 08 は、残っているときだけアイコンを作り直す任意の対象なので除く)
+        optional = {'00-field-launcher.ps1', '08-settings-console.ps1'}
         removed = [e for e in load('initial-setup-files.txt') if not e.endswith('/') and e.endswith(('.ps1', '.psm1', '.cs'))]
-        names = [Path(e).name for e in removed]
+        names = [Path(e).name for e in removed if Path(e).name not in optional] + ['setup\\', 'setup-all', 'setup-engine']
         for entry in load('customer-files.txt'):
             path = ROOT / entry
             if path.suffix not in ('.ps1', '.psm1') or not path.is_file():

@@ -938,7 +938,7 @@ $lblView = New-UiLabel ("サインイン時は画面を出さず、Edge Box を�
     "`nショートカットを作り直すと、デスクトップのアイコン (Edge Box 画面・非表示・再起動・CPU割り当て など) をまとめて作り直します。") 18 96 964 "sub" 36
 $lblView.Anchor = "Top,Left,Right"
 $grpView.Controls.Add($lblView)
-$script:Tip.SetToolTip($script:btnLinks, "setup\11-install-shortcuts.cmd と同じ処理です")
+$script:Tip.SetToolTip($script:btnLinks, "setup\11-install-shortcuts.cmd と同じアイコンを作ります (初期設定用ファイルを消したあとも使えます)")
 
 Add-Stack $script:Pages["settings"] @($script:PageHeads["settings"], $grpMode, $grpMem, $grpApps, $grpView) 14
 
@@ -1329,11 +1329,26 @@ function Invoke-EdgeBoxView([string]$TaskName, [string]$Switch) {
 }
 $script:btnViewShow.Add_Click({ Invoke-EdgeBoxView "EdgeBox-Console" "-ShowOnly" })
 $script:btnViewHide.Add_Click({ Invoke-EdgeBoxView "EdgeBox-Hide" "-HideOnly" })
-# デスクトップのアイコンをまとめて作り直す (セットアップの手順 11 を別の窓で実行。結果はその窓に出る)
+# デスクトップのアイコンをまとめて作り直す (別の窓で実行。結果はその窓に出る)
+# 初期設定用のファイル (setup\ など) を消したお客様 PC でも作り直せるよう、setup を通さず、
+# お客様 PC に残る各スクリプトの -Setup を直接呼ぶ (セットアップの手順 11 と同じ処理)。
+# 『Edge Box 起動』『設定』は初期設定用のファイルなので、残っているときだけ作り直す。
 $script:btnLinks.Add_Click({
-    $setupAll = Join-Path (Split-Path $PSScriptRoot -Parent) "setup\setup-all.ps1"
-    if (-not (Test-Path -LiteralPath $setupAll)) { Show-Info "setup\setup-all.ps1 が見つかりません。配布 ZIP 全体を新しいフォルダーへ展開し直してください。" "Warning"; return }
-    try { Start-Process powershell.exe -ArgumentList ("-NoProfile -ExecutionPolicy Bypass -File `"$setupAll`" -Step 11 -NoConfirm") }
+    $root = Split-Path $PSScriptRoot -Parent
+    $required = @('windows-host\10-restart-edgebox.ps1', 'windows-host\05-shutdown-all.ps1', 'windows-cpu-partition\cpu-console.ps1')
+    $optional = @('windows-host\00-field-launcher.ps1', 'windows-host\08-settings-console.ps1')
+    $missing = @($required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $root $_)) })
+    if ($missing.Count) { Show-Info ("次のファイルが見つかりません:`n" + ($missing -join "`n")) "Warning"; return }
+    $list = @($required + @($optional | Where-Object { Test-Path -LiteralPath (Join-Path $root $_) })) |
+        ForEach-Object { "'" + ((Join-Path $root $_) -replace "'", "''") + "'" }
+    $vm = ([string]$script:VmNameSel) -replace "'", "''"
+    $cmd = "`$ng=0; foreach (`$s in @(" + ($list -join ',') + ")) { Write-Host ('作成中: ' + (Split-Path `$s -Leaf)); " +
+        "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File `$s -Setup -VMName '$vm'; if (`$LASTEXITCODE) { `$ng++; Write-Host '  失敗しました' -ForegroundColor Red } }; " +
+        "if (`$ng) { Write-Host ('作り直せなかったものがあります: ' + `$ng + ' 件') -ForegroundColor Red } else { Write-Host 'デスクトップのアイコンを作り直しました。' -ForegroundColor Green }; " +
+        "Read-Host 'Enter で閉じます' | Out-Null"
+    # 引用符や空白を含むパスでも壊れないよう、コマンドは -EncodedCommand で渡す
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
+    try { Start-Process powershell.exe -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -EncodedCommand ' + $enc) }
     catch { Show-Info "ショートカットを作り直せませんでした: $($_.Exception.Message)" "Warning" }
 })
 
