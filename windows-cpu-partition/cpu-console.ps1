@@ -936,7 +936,7 @@ $lblView = New-UiLabel ("サインイン時は画面を出さず、Edge Box を�
     "`nショートカットを作り直すと、デスクトップのアイコン (Edge Box 画面・非表示・再起動・CPU割り当て など) をまとめて作り直します。") 18 96 964 "sub" 36
 $lblView.Anchor = "Top,Left,Right"
 $grpView.Controls.Add($lblView)
-$script:Tip.SetToolTip($script:btnLinks, "setup\11-install-shortcuts.cmd と同じアイコンを作ります (初期設定用ファイルを消したあとも使えます)")
+$script:Tip.SetToolTip($script:btnLinks, "setup\07-shortcuts.cmd と同じアイコンを作ります (初期設定用ファイルを消したあとも使えます)")
 
 Add-Stack $script:Pages["settings"] @($script:PageHeads["settings"], $grpMode, $grpMem, $grpApps, $grpView) 14
 
@@ -1329,7 +1329,7 @@ $script:btnViewShow.Add_Click({ Invoke-EdgeBoxView "EdgeBox-Console" "-ShowOnly"
 $script:btnViewHide.Add_Click({ Invoke-EdgeBoxView "EdgeBox-Hide" "-HideOnly" })
 # デスクトップのアイコンをまとめて作り直す (別の窓で実行。結果はその窓に出る)
 # 初期設定用のファイル (setup\ など) を消したお客様 PC でも作り直せるよう、setup を通さず、
-# お客様 PC に残る各スクリプトの -Setup を直接呼ぶ (セットアップの手順 11 と同じ処理)。
+# お客様 PC に残る各スクリプトの -Setup を直接呼ぶ (初期設定の 07-shortcuts.cmd と同じ処理)。
 # 『Edge Box 起動』『設定』は初期設定用のファイルなので、残っているときだけ作り直す。
 $script:btnLinks.Add_Click({
     $root = Split-Path $PSScriptRoot -Parent

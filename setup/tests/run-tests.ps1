@@ -42,6 +42,28 @@ try {
         $rc=Invoke-EdgeBoxSetup -NoConfirm
         Assert ($rc -eq 0 -and $script:Applied.Count -eq 0) 'repeated completed setup must be a no-op'
 
+        # 全体診断: 何も変更せず、logs に記録し、次にクリックするバッチを示す
+        function Get-SetupPrerequisites { [pscustomobject]@{Name='fixture';Ok=$true;Detail='ok';Remedy=''} }
+        function Get-SetupVM { $null }
+        Reset-Fixture
+        $script:MockStates['05']='NeedsWork'; $script:MockStates['13']='NeedsWork'
+        $rc=Invoke-EdgeBoxSetup -Check
+        Assert ($rc -eq 2 -and $script:Applied.Count -eq 0) 'check must never apply settings'
+        $checkDir=Get-ChildItem (Join-Path $script:FixtureSetupDir 'logs') -Directory | Where-Object Name -like '*-check-*' | Select-Object -Last 1
+        Assert ($checkDir) 'check must save a log under setup\logs'
+        $checkLog=Get-Content (Join-Path $checkDir.FullName 'summary.txt') -Raw -Encoding UTF8
+        Assert ($checkLog.Contains('次にクリック: 03-edgebox-vm.cmd') -and $checkLog.Contains('08-quiet-windows.cmd')) 'check must name the next batch and every unfinished batch'
+        Remove-Item (Join-Path $script:FixtureSetupDir 'logs') -Recurse -Force
+        # 2 台目のストレージが無い (Waiting) 手順は実行せず、失敗にもしない
+        Reset-Fixture
+        $script:MockStates['05']='Waiting'
+        $rc=Invoke-EdgeBoxSetup -NoConfirm
+        Assert ('05' -notin $script:Applied) 'waiting step must not run'
+        $latest=Get-ChildItem (Join-Path $script:FixtureSetupDir 'logs') -Directory | Sort-Object LastWriteTime | Select-Object -Last 1
+        $results=Get-Content (Join-Path $latest.FullName 'results.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        Assert (($results | Where-Object Number -eq '05').State -eq 'Waiting') 'waiting must not be reported as failure'
+        Remove-Item (Join-Path $script:FixtureSetupDir 'logs') -Recurse -Force
+
         Reset-Fixture
         foreach($id in @('05','06','09','10','13')){$script:MockStates[$id]='NeedsWork'}
         $script:Fail='05'
@@ -51,7 +73,7 @@ try {
         Assert ('09' -notin $script:Applied -and '10' -notin $script:Applied) 'dependent steps must be skipped'
         $latest=Get-ChildItem (Join-Path $script:FixtureSetupDir 'logs') -Directory | Sort-Object LastWriteTime | Select-Object -Last 1
         $summary=Get-Content (Join-Path $latest.FullName 'summary.txt') -Raw -Encoding UTF8
-        Assert ($summary.Contains('simulated failure') -and $summary.Contains('05-create-edgebox.cmd') -and $summary.Contains('対処法')) 'failure log must include cause, remedy and retry batch'
+        Assert ($summary.Contains('simulated failure') -and $summary.Contains('03-edgebox-vm.cmd') -and $summary.Contains('対処法')) 'failure log must include cause, remedy and retry batch'
         $results=Get-Content (Join-Path $latest.FullName 'results.json') -Raw -Encoding UTF8 | ConvertFrom-Json
         Assert (($results | Where-Object Number -eq '09').State -eq 'Blocked') 'structured log must describe dependency blocking'
 

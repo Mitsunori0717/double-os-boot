@@ -715,6 +715,23 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
 
     # この Windows 起動中に一度 Running を確認したら、以後の定期確認は手動停止を尊重する。
     $vm2 = Get-FullPlanVM $vm2
+    # 2 台目のストレージに FsBP がまだ入っていなければ起動しない。定期確認 (5 分ごと) で
+    # インストールを検出したら、その時点で起動する (LastVmStartBootId は記録しない)。
+    if ([string]$vm2.State -eq 'Off') {
+        $installed = $true
+        try {
+            Import-Module (Join-Path (Split-Path $PSScriptRoot -Parent) 'windows-host\vm-shutdown.psm1') -ErrorAction Stop
+            $installed = Test-EdgeBoxSystemInstalled $vm2
+        } catch { $installed = $true }
+        if (-not $installed) {
+            if ([string]$cfg2.FsbpMissingBootId -ne $bootId) {
+                Write-PinLog "Full: FsBP がまだインストールされていません (Edge Box のストレージが空)。インストールされたら定期確認で自動的に起動します"
+                $cfg2 | Add-Member -NotePropertyName FsbpMissingBootId -NotePropertyValue $bootId -Force
+                Save-Config $cfg2
+            }
+            return $true
+        }
+    }
     if ([string]$vm2.State -eq 'Off') {
         try {
             $vm2 = Get-FullPlanVM $vm2 -RequireOff

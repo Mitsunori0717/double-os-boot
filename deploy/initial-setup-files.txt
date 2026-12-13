@@ -24,7 +24,7 @@ windows-host/08-settings-console.ps1
 windows-host/00-field-launcher.ps1
 windows-host/field-start.cmd
 start.cmd
-# CPU割り当てを単独で登録する入口 (一括セットアップの手順 10・11 と同じ)
+# CPU割り当てを単独で登録する入口 (初期設定の 06・07 と同じ)
 windows-cpu-partition/setup.cmd
 # 更新 (お客様 PC で実行すると、消したファイルが全部戻るため残さない)
 update.cmd

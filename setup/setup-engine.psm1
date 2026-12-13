@@ -9,14 +9,14 @@ $script:SettingsLoadError = ''
 
 function Get-SetupSteps {
     @(
-        @{ Id='02'; Name='Hyper-V'; Batch='02-enable-hyperv.cmd'; Depends=@(); Help='Windows 11 Pro/Enterprise/Education、BIOS の仮想化を確認。再起動後に再実行してください。' },
-        @{ Id='05'; Name='Edge Box の作成・接続'; Batch='05-create-edgebox.cmd'; Depends=@('02'); Help='Edge Box の物理ディスクとライン側 LAN を確認。候補が複数なら表示された番号を選択。使用中の別 VM の接続は自動で外しません。' },
-        @{ Id='06'; Name='自動サインイン'; Batch='06-auto-logon.cmd'; Depends=@(); Help='Windows のアカウントとパスワード（PIN ではありません）を確認し、このバッチを再実行。パスワードはログや JSON に保存しません。' },
-        @{ Id='09'; Name='自動起動・左画面表示'; Batch='09-install-autostart.cmd'; Depends=@('02','05'); Help='05 の VM 作成を完了してください。タスクの実行先・ユーザー・CPU 起動タスクとの整合をこのバッチで修復します。' },
-        @{ Id='10'; Name='CPU の完全分離'; Batch='10-partition-cpu.cmd'; Depends=@('02','05'); Help='再起動待ちなら PC を再起動。tools\\CpuGroups.exe と cpu-partition-log.txt を確認。コア不足・構成不明なら「CPU割り当て」で計画を選んで適用後、再実行してください。' },
-        @{ Id='11'; Name='操作アイコン'; Batch='11-install-shortcuts.cmd'; Depends=@('02'); Help='一式の配置先とログオン中のユーザーを確認。この番号を再実行すると不足・古いリンクを修復します。' },
-        @{ Id='12'; Name='Windows Update の自動再起動抑止'; Batch='12-windows-update.cmd'; Depends=@(); Help='管理者権限と組織の更新ポリシーを確認。詳細は windows-update-lock.log。手動更新は 12-windows-update.ps1 -UpdateNow。' },
-        @{ Id='13'; Name='通知・スリープの抑止'; Batch='13-quiet-windows.cmd'; Depends=@(); Help='組織のポリシーと電源設定を確認。13-quiet-windows.ps1 -Status でも確認できます。' }
+        @{ Id='02'; Name='Hyper-V'; Order='02'; Batch='02-hyperv.cmd'; Depends=@(); Help='Windows 11 Pro/Enterprise/Education、BIOS の仮想化を確認。再起動後に再実行してください。' },
+        @{ Id='05'; Name='Edge Box の作成・接続'; Order='03'; Batch='03-edgebox-vm.cmd'; Depends=@('02'); Help='Edge Box の物理ディスクとライン側 LAN を確認。候補が複数なら表示された番号を選択。使用中の別 VM の接続は自動で外しません。' },
+        @{ Id='06'; Name='自動サインイン'; Order='04'; Batch='04-auto-logon.cmd'; Depends=@(); Help='Windows のアカウントとパスワード（PIN ではありません）を確認し、このバッチを再実行。パスワードはログや JSON に保存しません。' },
+        @{ Id='09'; Name='自動起動・左画面表示'; Order='05'; Batch='05-autostart.cmd'; Depends=@('02','05'); Help='03 の Edge Box 作成を完了してください。タスクの実行先・ユーザー・CPU 起動タスクとの整合をこのバッチで修復します。' },
+        @{ Id='10'; Name='CPU の完全分離'; Order='06'; Batch='06-cpu-partition.cmd'; Depends=@('02','05'); Help='再起動待ちなら PC を再起動。tools\\CpuGroups.exe と cpu-partition-log.txt を確認。コア不足・構成不明なら「CPU割り当て」で計画を選んで適用後、再実行してください。' },
+        @{ Id='11'; Name='操作アイコン'; Order='07'; Batch='07-shortcuts.cmd'; Depends=@('02'); Help='一式の配置先とログオン中のユーザーを確認。この番号を再実行すると不足・古いリンクを修復します。' },
+        @{ Id='12'; Name='Windows Update の自動再起動抑止'; Order='01'; Batch='01-windows-update-lock.cmd'; Depends=@(); Help='管理者権限と組織の更新ポリシーを確認。詳細は windows-update-lock.log。手動更新は 12-windows-update.ps1 -UpdateNow。' },
+        @{ Id='13'; Name='通知・スリープの抑止'; Order='08'; Batch='08-quiet-windows.cmd'; Depends=@(); Help='組織のポリシーと電源設定を確認。13-quiet-windows.ps1 -Status でも確認できます。' }
     )
 }
 function New-SetupState([string]$State, [string]$Detail) {
@@ -225,7 +225,12 @@ function Get-SetupStepState([string]$Id) {
             }
             '05' {
                 $vm = Get-SetupVM
-                if (-not $vm) { return (New-SetupState NeedsWork 'Edge Box の VM がありません。') }
+                if (-not $vm) {
+                    if (-not $script:Settings.DiskUniqueId -and -not @(Get-SetupDiskCandidates).Count) {
+                        return (New-SetupState Waiting 'Edge Box (FsBP) 用の 2 台目のストレージが見つかりません。空のストレージで構いません。つないでから、この手順をもう一度クリックしてください。')
+                    }
+                    return (New-SetupState NeedsWork 'Edge Box の VM がありません。')
+                }
                 $d = @(Get-VMHardDiskDrive -VMName $vm.Name -ErrorAction Stop | Where-Object { $null -ne $_.DiskNumber })
                 if ($d.Count -ne 1) { return (New-SetupState NeedsWork '物理ディスクが未接続、または複数接続されています。') }
                 $disk = Get-Disk -Number $d[0].DiskNumber -ErrorAction Stop
@@ -243,7 +248,7 @@ function Get-SetupStepState([string]$Id) {
                 }
                 $script:Settings.DiskUniqueId=[string]$disk.UniqueId
                 if ($ext.Count -eq 1) { $script:Settings.SwitchId=[string]$ext[0].Id }
-                return (New-SetupState Done ("登録 '$($vm.Name)' の物理ディスクと外部 LAN、正常終了設定を確認しました。"))
+                return (New-SetupState Done ("登録 '$($vm.Name)' の物理ディスクと外部 LAN、正常終了設定を確認しました。" + (Get-SetupFsbpText $disk)))
             }
             '06' {
                 $w = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction Stop
@@ -311,12 +316,37 @@ function Save-SetupSettings {
 }
 function Select-SetupItem([array]$Items, [string]$Label) {
     if ($Items.Count -eq 1) { return $Items[0] }
-    if ($script:ResumeMode -or -not [Environment]::UserInteractive) { throw "$Label の選択が必要です。05-create-edgebox.cmd を手動で実行してください。" }
+    if ($script:ResumeMode -or -not [Environment]::UserInteractive) { throw "$Label の選択が必要です。03-edgebox-vm.cmd を手動で実行してください。" }
     for ($i=0;$i -lt $Items.Count;$i++) { Write-Host ("[$i] " + $Items[$i].Label) }
     $answer=Read-Host "$Label の番号（空欄は保留）"
     $n=0
     if (-not [int]::TryParse($answer,[ref]$n) -or $n -lt 0 -or $n -ge $Items.Count) { throw "$Label を選択できませんでした。" }
     $Items[$n]
+}
+# パーティションが 1 つも無い空のディスク (FsBP 未インストール) では Get-Partition が
+# 「見つからない」エラーを出すため、空の一覧として扱う。それ以外のエラーはそのまま伝える。
+function Get-SetupPartitions([int]$DiskNumber) {
+    try { @(Get-Partition -DiskNumber $DiskNumber -ErrorAction Stop) }
+    catch { if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { @() } else { throw } }
+}
+# Edge Box (FsBP) 用の 2 台目のストレージの候補。FsBP が未インストールの空のディスクも候補にする
+# (あとで FsBP をインストールすれば、そのまま Edge Box として起動する)。
+function Get-SetupDiskCandidates($Disks, $SystemDiskNumbers) {
+    if ($null -eq $Disks) { $Disks=@(Get-Disk -ErrorAction Stop) }
+    if ($null -eq $SystemDiskNumbers) { $SystemDiskNumbers=@(Get-Partition -DriveLetter $env:SystemDrive.Substring(0,1) -ErrorAction Stop | Select-Object -ExpandProperty DiskNumber) }
+    @($Disks | Where-Object { $_.Number -notin $SystemDiskNumbers -and -not $_.IsBoot -and -not $_.IsSystem -and [string]$_.BusType -notin @('USB','File Backed Virtual') } | ForEach-Object {
+        $mounted=@(Get-SetupPartitions $_.Number | Where-Object { Test-SetupMountedPartition $_ })
+        if (-not $mounted.Count) { [pscustomobject]@{Disk=$_;Label=("ディスク {0}: {1} ({2:N0} GB)" -f $_.Number,$_.FriendlyName,($_.Size/1GB))} }
+    })
+}
+# 接続した物理ディスクに FsBP が入っているか (空のディスクなら未インストール)。表示用。
+function Get-SetupFsbpText($Disk) {
+    try {
+        if ([string]$Disk.PartitionStyle -eq 'RAW') { return 'FsBP: 未インストール (空のストレージ。インストールされると自動で起動します)' }
+        $parts=@(Get-SetupPartitions $Disk.Number | Where-Object { [string]$_.Type -ne 'Reserved' })
+        if (-not $parts.Count) { return 'FsBP: 未インストール (空のストレージ。インストールされると自動で起動します)' }
+        return 'FsBP: インストール済み'
+    } catch { return 'FsBP: 確認できません' }
 }
 function Resolve-SetupDisk($VM) {
     $disks=@(Get-Disk -ErrorAction Stop)
@@ -334,17 +364,14 @@ function Resolve-SetupDisk($VM) {
         if ($matching.Count -ne 1) { throw '選択済みディスクを一意に確認できません。接続を確認してください（別ディスクへ自動変更しません）。' }
         $disk=$matching[0]
     } else {
-        $choices=@($disks | Where-Object { $_.Number -notin $sys -and -not $_.IsBoot -and -not $_.IsSystem -and [string]$_.BusType -notin @('USB','File Backed Virtual') } | ForEach-Object {
-            $mounted=@(Get-Partition -DiskNumber $_.Number -ErrorAction Stop | Where-Object { Test-SetupMountedPartition $_ })
-            if (-not $mounted.Count) { [pscustomobject]@{Disk=$_;Label=("ディスク {0}: {1} ({2:N0} GB)" -f $_.Number,$_.FriendlyName,($_.Size/1GB))} }
-        })
+        $choices=@(Get-SetupDiskCandidates $disks $sys)
         if (-not $choices.Count) { throw 'Windows 用・USB・ドライブ文字のあるディスクを除くと候補がありません。Edge Box のディスクを確認してください。' }
         $disk=(Select-SetupItem $choices 'Edge Box の物理ディスク').Disk
     }
     Assert-SetupDiskIdentity $disk
     if (@($disks | Where-Object UniqueId -eq $disk.UniqueId).Count -ne 1) { throw 'ディスクの一意 ID が重複しています。自動設定を保留します。' }
     if ($disk.IsBoot -or $disk.IsSystem -or $disk.Number -in $sys) { throw 'Windows の起動用ディスクは利用できません。' }
-    if (@(Get-Partition -DiskNumber $disk.Number -ErrorAction Stop | Where-Object { Test-SetupMountedPartition $_ }).Count) {
+    if (@(Get-SetupPartitions $disk.Number | Where-Object { Test-SetupMountedPartition $_ }).Count) {
         throw '対象ディスクにドライブ文字またはフォルダーのマウントがあります。使用中のディスクを自動でオフラインにしません。'
     }
     foreach ($other in @(Get-VM -ErrorAction Stop | Where-Object { -not $VM -or $_.Id -ne $VM.Id })) {
@@ -482,7 +509,7 @@ function Invoke-SetupStep([string]$Id) {
             }
         }
         '06' {
-            if ($script:ResumeMode) { throw 'パスワード入力が必要です。06-auto-logon.cmd を手動で実行してください。' }
+            if ($script:ResumeMode) { throw 'パスワード入力が必要です。04-auto-logon.cmd を手動で実行してください。' }
             Invoke-SetupChild 'windows-host\06-auto-logon.ps1' @('-NoConfirm') -Interactive
         }
         '09' {
@@ -558,7 +585,10 @@ function Invoke-SetupOne($Definition, [switch]$Status) {
     if (-not $Status -and $s.State -ne 'Done') {
         foreach ($dep in $Definition.Depends) {
             $d=Get-SetupStepState $dep
-            if ($d.State -ne 'Done') { return (New-SetupState Blocked ("前提 $dep が未完了: " + $d.Detail)) }
+            if ($d.State -ne 'Done') {
+                $dd=Get-SetupSteps | Where-Object Id -eq $dep
+                return (New-SetupState Blocked ("先に $($dd.Batch) ($($dd.Name)) が必要: " + $d.Detail))
+            }
         }
     }
     if (-not $Status -and $s.State -eq 'NeedsWork') {
@@ -581,9 +611,42 @@ function Register-SetupResume([string]$Step) {
     $settings=New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     Register-ScheduledTask -TaskName $script:TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
 }
+function Get-SetupPrerequisites {
+    # 全体診断 (00-check-all.cmd) 用。手順の前に必要な PC の条件を読むだけで、何も変更しない。
+    $rows=@()
+    function Add-Row([string]$Name,$Ok,[string]$Detail,[string]$Remedy) {
+        [pscustomobject]@{Name=$Name;Ok=$Ok;Detail=$Detail;Remedy=$Remedy}
+    }
+    $rows+=Add-Row '管理者権限' (Test-SetupAdmin) $(if (Test-SetupAdmin) {'管理者で確認しています。'} else {'管理者ではありません。'}) '00-check-all.cmd をダブルクリックし、UAC で「はい」を選んでください。'
+    try {
+        $os=Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        $okEd=[string]$os.Caption -match 'Pro|Enterprise|Education'
+        $rows+=Add-Row 'Windows のエディション' $okEd ([string]$os.Caption + ' (ビルド ' + [string]$os.BuildNumber + ')') 'Hyper-V は Home では使えません。Windows 11 Pro / Enterprise / Education にしてください。'
+    } catch { $rows+=Add-Row 'Windows のエディション' $null $_.Exception.Message '' }
+    try {
+        $cs=Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+        $cpu=@(Get-CimInstance Win32_Processor -ErrorAction Stop) | Select-Object -First 1
+        if ($cs.HypervisorPresent) { $rows+=Add-Row 'BIOS の仮想化 (VT-x)' $true 'ハイパーバイザーが動作中です。' '' }
+        elseif ($cpu.VirtualizationFirmwareEnabled) { $rows+=Add-Row 'BIOS の仮想化 (VT-x)' $true 'BIOS で有効です。' '' }
+        else { $rows+=Add-Row 'BIOS の仮想化 (VT-x)' $false 'BIOS で仮想化が無効です。' 'BIOS (UEFI) 設定で Intel Virtualization Technology (VT-x) を有効にしてください。' }
+    } catch { $rows+=Add-Row 'BIOS の仮想化 (VT-x)' $null $_.Exception.Message '' }
+    $missing=@(Get-SetupMissingFiles 'All')
+    $rows+=Add-Row '配布ファイル' ($missing.Count -eq 0) $(if ($missing.Count) {'不足: ' + ($missing -join ', ')} else {'初期設定に必要なファイルがそろっています。'}) 'ZIP 全体を同じフォルダーへ展開し直してください (setup・windows-host・windows-cpu-partition を分けない)。'
+    try {
+        $nics=@(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object Status -eq Up)
+        $rows+=Add-Row 'LAN (ライン側)' ($nics.Count -gt 0) $(if ($nics.Count) {'接続中: ' + (($nics | ForEach-Object Name) -join ', ')} else {'接続中の物理 LAN がありません。'}) 'Edge Box 用の LAN ケーブルをつないでください。'
+    } catch { $rows+=Add-Row 'LAN (ライン側)' $null $_.Exception.Message '' }
+    try {
+        $resume=Get-ScheduledTask -TaskName $script:TaskName -ErrorAction SilentlyContinue
+        if ($resume) { $rows+=Add-Row '再起動待ち' $false '一括セットアップが再起動のあとに続きを行う予定です。' '作業を保存し、Edge Box を正常終了してから Windows を再起動してください。' }
+    } catch {}
+    $rows
+}
 function Invoke-EdgeBoxSetup {
     [CmdletBinding()]
-    param([string]$Step='All',[switch]$Status,[switch]$NoConfirm,[switch]$RestartIfNeeded,[switch]$Resume,[switch]$NoPause)
+    param([string]$Step='All',[switch]$Status,[switch]$Check,[switch]$NoConfirm,[switch]$RestartIfNeeded,[switch]$Resume,[switch]$NoPause)
+    # -Check は全体診断: -Status と同じく何も変更せず、前提条件・次にクリックするバッチを表示し、setup\logs に記録する。
+    if ($Check) { $Status=[switch]$true; $Step='All' }
     # 旧版の再開タスクが渡す -RestartIfNeeded は互換用に受け取り、再起動は要求しない。
     $script:RunDir=$null; $script:ResumeMode=[bool]$Resume; $script:Settings=@{}; $script:SettingsLoadError=''
     $saved=$null
@@ -594,14 +657,30 @@ function Invoke-EdgeBoxSetup {
             if ($saved -and $null -ne $saved.$key -and ($saved.$key -isnot [string] -or [string]::IsNullOrWhiteSpace($saved.$key))) { throw "$key は空でない文字列で指定してください。" }
         }
     }
-    catch { $saved=$null; $script:SettingsLoadError='settings.json を読めません: '+$_.Exception.Message+'。内容を修正するか退避して、05-create-edgebox.cmd を再実行してください。' }
+    catch { $saved=$null; $script:SettingsLoadError='settings.json を読めません: '+$_.Exception.Message+'。内容を修正するか退避して、03-edgebox-vm.cmd を再実行してください。' }
     if ($saved) { foreach ($p in $saved.PSObject.Properties) { $script:Settings[$p.Name]=$p.Value } }
     $steps=@(Get-SetupSteps | Where-Object { $Step -eq 'All' -or $_.Id -eq $Step })
-    if ($Step -eq 'All') { $steps=@($steps | Where-Object Id -eq '12') + @($steps | Where-Object Id -ne '12') }
+    if ($Step -eq 'All') { $steps=@($steps | Sort-Object { $_.Order }) }
     if (-not $steps.Count) { throw "不明な手順番号です: $Step" }
+    if ($Check) {
+        $script:RunDir=Join-Path $PSScriptRoot ('logs\'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'-check-'+[guid]::NewGuid().ToString('N').Substring(0,6))
+        New-Item -ItemType Directory -Path $script:RunDir -Force | Out-Null
+        Write-SetupLog ('===== 全体診断 ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' / ' + $env:COMPUTERNAME + ' =====')
+        Write-SetupLog '--- PC の前提条件 ---'
+        $pre=@(Get-SetupPrerequisites)
+        foreach ($r in $pre) {
+            $mark=if ($r.Ok -eq $true) {'OK  '} elseif ($r.Ok -eq $false) {'NG  '} else {'??  '}
+            Write-SetupLog ("$mark$($r.Name): $($r.Detail)")
+            if ($r.Ok -ne $true -and $r.Remedy) { Write-SetupLog ("      対処法: $($r.Remedy)") }
+        }
+        $pre | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $script:RunDir 'prerequisites.json') -Encoding UTF8
+        Write-SetupLog ''
+        Write-SetupLog '--- 手順 (01 から順にクリック) ---'
+    }
     $missing=@(Get-SetupMissingFiles $Step)
     if ($missing.Count) {
-        Write-Host ('必要な配布ファイルがありません。設定変更前に停止します: '+($missing -join ', '))
+        Write-SetupLog ('必要な配布ファイルがありません。設定変更前に停止します: '+($missing -join ', '))
+        if ($Check) { Write-SetupLog ('ログ: ' + $script:RunDir) }
         if ($Status) { return 2 }
         return 1
     }
@@ -635,16 +714,48 @@ function Invoke-EdgeBoxSetup {
                 [void](Read-Host 'Enter キーで開始（中止は Ctrl+C）')
             }
         }
-        $labels=@{Done='設定済み';NeedsWork='未設定・修復必要';Unknown='確認不能';Blocked='前提未達';Failed='失敗';RebootRequired='再起動待ち'}
+        $labels=@{Done='設定済み';Waiting='待ち';NeedsWork='未設定・修復必要';Unknown='確認不能';Blocked='前提未達';Failed='失敗';RebootRequired='再起動待ち'}
         $rows=@()
         foreach ($def in $steps) {
             $s=Invoke-SetupOne $def -Status:$Status
             if (-not $Status -and $def.Id -eq '05' -and $s.State -eq 'Done' -and $script:Settings.VMId) { Save-SetupSettings }
-            Write-SetupLog ("[$($def.Id)] $($def.Name): $($labels[$s.State])`r`n  原因・状態: $($s.Detail)")
+            Write-SetupLog ("[$($def.Order)] $($def.Name): $($labels[$s.State])`r`n  原因・状態: $($s.Detail)")
             if ($s.State -ne 'Done') { Write-SetupLog ("  対処法: $($def.Help)`r`n  再実行: " + (Join-Path $PSScriptRoot $def.Batch)) }
-            $rows+=[pscustomobject]@{Number=$def.Id;Name=$def.Name;State=$s.State;Cause=$s.Detail;Remedy=$def.Help;RetryBatch=(Join-Path $PSScriptRoot $def.Batch)}
+            $rows+=[pscustomobject]@{Number=$def.Id;Order=$def.Order;Batch=$def.Batch;Name=$def.Name;State=$s.State;Cause=$s.Detail;Remedy=$def.Help;RetryBatch=(Join-Path $PSScriptRoot $def.Batch)}
         }
-        if ($Status) { if (@($rows | Where-Object State -ne Done).Count) { return 2 }; return 0 }
+        if ($Status) {
+            $todo=@($rows | Where-Object State -ne Done)
+            if ($Check) {
+                $rows | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $script:RunDir 'results.json') -Encoding UTF8
+                Write-SetupLog ''
+                if ($todo.Count) {
+                    Write-SetupLog '--- まだ終わっていない手順 (クリックし忘れ・やり直しが必要) ---'
+                    foreach ($r in $todo) { Write-SetupLog ("  $($r.Batch)  ($($r.Name): $($labels[$r.State]))") }
+                    $next=$todo | Select-Object -First 1
+                    Write-SetupLog ''
+                    if (@($pre | Where-Object { $_.Ok -eq $false -and $_.Name -ne '再起動待ち' }).Count) {
+                        Write-SetupLog '>>> 先に、上の「PC の前提条件」で NG の項目を対処法どおりに直してください。そのあと 00-check-all.cmd をもう一度クリック。'
+                    } elseif ($next.State -eq 'RebootRequired' -or @($pre | Where-Object Name -eq '再起動待ち').Count) {
+                        Write-SetupLog ">>> 次にすること: 作業を保存して Windows を再起動し、サインイン後に $($next.Batch) をクリック"
+                    } elseif ($next.State -eq 'Unknown' -and -not (Test-SetupAdmin)) {
+                        Write-SetupLog '>>> 次にすること: 00-check-all.cmd をもう一度クリックし、UAC で「はい」を選ぶ (管理者でないと確認できません)'
+                    } elseif ($next.State -eq 'Waiting') {
+                        Write-SetupLog ">>> 次にすること: $($next.Cause)  →  $($next.Batch) をクリック"
+                    } else {
+                        Write-SetupLog ">>> 次にクリック: $($next.Batch)   (終わったら 00-check-all.cmd でもう一度確認)"
+                    }
+                } else { Write-SetupLog '>>> すべての手順が終わっています。環境は完成しています。' }
+                $vmNow=$null; try { $vmNow=Get-SetupVM } catch {}
+                if ($vmNow) {
+                    try {
+                        $dd=@(Get-VMHardDiskDrive -VMName $vmNow.Name -ErrorAction Stop | Where-Object { $null -ne $_.DiskNumber })
+                        if ($dd.Count -eq 1) { Write-SetupLog ((Get-SetupFsbpText (Get-Disk -Number $dd[0].DiskNumber -ErrorAction Stop))) }
+                    } catch {}
+                }
+                Write-SetupLog ('ログ: ' + $script:RunDir)
+            }
+            if ($todo.Count) { return 2 }; return 0
+        }
         $rows | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $script:RunDir 'results.json') -Encoding UTF8
         Write-SetupLog ('ログ: '+$script:RunDir)
         $pending=@($rows | Where-Object State -eq RebootRequired)

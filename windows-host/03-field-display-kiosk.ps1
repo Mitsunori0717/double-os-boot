@@ -1509,6 +1509,12 @@ function Wait-CpuTaskVmStart($SelectedVM, [int]$MaxSec = 240, [int]$GraceSec = 3
 # サインイン時の起動 (自動起動が働かなかった場合の保険)。CPU 設定の起動タスクが起動を担う構成では、
 # 同じ時刻に CPU の固定処理を重ねず、その起動を待つ。ここで起動できなくても表示は続ける。
 function Start-KioskVMAtLogon($SelectedVM) {
+    # 2 台目のストレージに FsBP がまだ入っていなければ起動しない (空のディスクで VM を動かさない)。
+    # インストール後は、次回のサインインか CPU 設定の起動タスクの定期確認で自動的に起動する。
+    if (-not (Test-EdgeBoxSystemInstalled $SelectedVM)) {
+        Log 'FsBP がまだインストールされていません (Edge Box のストレージが空)。起動を保留します。インストールされると自動で起動します。'
+        return
+    }
     if (Test-CpuTaskManagesVmStart) {
         Log 'CPU 設定の起動タスクが、Edge Box を CPU に固定してから起動します。その起動を待ちます。'
         $current = Wait-CpuTaskVmStart $SelectedVM

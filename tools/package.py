@@ -20,10 +20,10 @@ REQUIRED = {
     'tests/run-all.ps1', 'tools/package.py',
 }
 REQUIRED_GROUPS = {
-    'setup': ('run-child.ps1', 'cpu-topology.cs', 'setup-all.cmd', 'check-status.cmd',
-              '02-enable-hyperv.cmd', '05-create-edgebox.cmd', '06-auto-logon.cmd',
-              '09-install-autostart.cmd', '10-partition-cpu.cmd', '11-install-shortcuts.cmd',
-              '12-windows-update.cmd', '13-quiet-windows.cmd', 'tests/run-tests.ps1',
+    'setup': ('run-child.ps1', 'cpu-topology.cs', 'setup-all.cmd', '00-check-all.cmd',
+              '02-hyperv.cmd', '03-edgebox-vm.cmd', '04-auto-logon.cmd',
+              '05-autostart.cmd', '06-cpu-partition.cmd', '07-shortcuts.cmd',
+              '01-windows-update-lock.cmd', '08-quiet-windows.cmd', 'tests/run-tests.ps1',
               'tests/test-safety.ps1', 'tests/test-vm-create-safety.ps1'),
     'windows-host': ('00-field-launcher.ps1', '02-start-field-vm.ps1',
                      '03-field-display-kiosk.ps1', '05-shutdown-all.ps1', '06-auto-logon.ps1',

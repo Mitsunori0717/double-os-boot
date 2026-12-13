@@ -25,7 +25,7 @@ Windows 11 Pro (ネイティブ動作 = メイン業務はフルスピード)
 5. 全画面のコンソールが前面のときに **ESC** を押すと全画面を解除する (その ESC は Edge Box には渡さない)。
    自分で解除したときは自動で戻さない (戻すには『Edge Box 画面』か Alt+F11)
 6. 画面を閉じるときは **Edge Box 非表示** (キー: **Ctrl+Alt+H**)。Edge Box は動いたまま
-7. アイコンを消してしまったら、『CPU割り当て』(CNCSCREEN CORE SPLIT) の SETTING →「ショートカットを作り直す」 か `setup\11-install-shortcuts.cmd` で
+7. アイコンを消してしまったら、『CPU割り当て』(CNCSCREEN CORE SPLIT) の SETTING →「ショートカットを作り直す」 か `setup\07-shortcuts.cmd` で
    デスクトップにまとめて作り直せる
 
 旧版の登録 (サインイン時に起動中画面と全画面表示を出す) は、更新後の最初のサインイン時か、

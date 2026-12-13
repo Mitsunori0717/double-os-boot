@@ -54,8 +54,8 @@ function Get-EdgeBoxRequiredFiles {
       'storage-recovery/offline_image.py','storage-recovery/convert_image.py','storage-recovery/restore_image.py','storage-recovery/backup_set.py','storage-recovery/larger_disk_layout.py',
       'storage-recovery/StorageRecovery.psm1','storage-recovery/HyperVRecovery.psm1','storage-recovery/WindowsRecoveryInventory.psm1','storage-recovery/WindowsRecoveryPlan.psm1',
       'storage-recovery/storage-recovery.ps1','storage-recovery/restore-vm.ps1','storage-recovery/windows-recovery.ps1')
-    @('setup/setup-all.cmd','setup/check-status.cmd','setup/02-enable-hyperv.cmd','setup/05-create-edgebox.cmd','setup/06-auto-logon.cmd',
-      'setup/09-install-autostart.cmd','setup/10-partition-cpu.cmd','setup/11-install-shortcuts.cmd','setup/12-windows-update.cmd','setup/13-quiet-windows.cmd',
+    @('setup/setup-all.cmd','setup/00-check-all.cmd','setup/02-hyperv.cmd','setup/03-edgebox-vm.cmd','setup/04-auto-logon.cmd',
+      'setup/05-autostart.cmd','setup/06-cpu-partition.cmd','setup/07-shortcuts.cmd','setup/01-windows-update-lock.cmd','setup/08-quiet-windows.cmd',
       'windows-host/vm-create-safety.psm1','windows-host/00-field-launcher.ps1','windows-host/02-start-field-vm.ps1','windows-host/03-field-display-kiosk.ps1',
       'windows-host/04-reboot-to-field-native.ps1','windows-host/05-shutdown-all.ps1','windows-host/07-boot-appearance.ps1','windows-host/08-settings-console.ps1',
       'windows-host/09-rename-to-edgebox.ps1','windows-host/10-restart-edgebox.ps1','windows-host/11-io-passthrough.ps1','windows-host/99-fix-black-screen.ps1',

@@ -14,7 +14,7 @@
 
 1. 一式をそのまま **最終的な置き場所** (例: `C:\double-os-boot`) に展開します。
    タスクとアイコンは「セットアップを実行した場所」を指して登録されるので、別の場所で実行してから移動してはいけません。
-2. `setup-all.cmd` を実行して初期設定を最後まで完了させます (必要なら再起動)。
+2. `setup\00-check-all.cmd` (全体診断) の指示どおりに `setup\01-…cmd`〜`08-…cmd` をクリックし、「すべての手順が終わっています」と出るまで進めます (FsBP は未インストールでも構いません)。
 3. 管理者の PowerShell で、消す予定を確認します。何も変更しません。
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File C:\double-os-boot\deploy\remove-setup-files.ps1
@@ -41,7 +41,7 @@
 
 ### 消しても動き続けるもの
 
-- **自動再起動の禁止 (毎時の維持タスク `EdgeBox-WindowsUpdate-Lock`)**: 手順 12 の実行時に必要なファイルを `C:\Program Files\EdgeBox-WindowsUpdate-Lock\` へコピーし、タスクはそちらを実行します。リポジトリ側を消しても止まりません。
+- **自動再起動の禁止 (毎時の維持タスク `EdgeBox-WindowsUpdate-Lock`)**: 手順 01 (01-windows-update-lock.cmd) の実行時に必要なファイルを `C:\Program Files\EdgeBox-WindowsUpdate-Lock\` へコピーし、タスクはそちらを実行します。リポジトリ側を消しても止まりません。
 - **起動ごとの CPU 固定 (`CpuPartition-Boot` / `CpuPartition-Watch`)**、**サインイン時の Edge Box 裏起動 (`EdgeBox-Display-Kiosk`)**、『Edge Box 画面』『Edge Box 非表示』『Edge Box 再起動』『全部シャットダウン』『CPU割り当て』『Edge Box 監視』: どれもお客様用のファイルだけで動きます。
 - **コンソールの「ショートカットを作り直す」** (SETTING): setup を通さず、残っているスクリプトから『Edge Box 画面』『Edge Box 非表示』『Edge Box 再起動』『全部シャットダウン』『CPU割り当て』『Edge Box 監視』のアイコンとタスクを作り直します。
 - Hyper-V、VM、自動サインイン、通知・スリープ抑止などの Windows 側の設定はそのまま残ります (スクリプトを消しても設定は戻りません)。
