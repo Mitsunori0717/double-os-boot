@@ -559,6 +559,22 @@ try {
     $keys.wu | Add-Member NoteProperty TargetReleaseVersionInfo 'fixture'
     Check ((Invoke-UpdateLockMode) -eq 0 -and ($fixture.Removes -join ',') -eq 'TargetReleaseVersionInfo') 'restore only releases version/deferral policies'
     Check ('au/NoAutoUpdate=1' -in $fixture.ApplyWrites -and 'au/NoAutoUpdate=0' -notin $fixture.ApplyWrites) 'all modes retain automatic-update protection'
+    $UpdateNow=$false; $Restore=$false; $script:systemRuns=0
+    $denied=[pscustomobject]@{Compliant=$false;RebootServices=@('RpcSs');UnreadableServices=@();Errors=@('RpcSs — access denied');ReviewTasks=@()}
+    function Set-EdgeBoxServiceRestartPolicy { param([switch]$PreviouslyVerifiedOnly) $denied }
+    function Invoke-SystemServicePolicy { $script:systemRuns++ }
+    function Get-ItemProperty { [pscustomobject]@{DisplayVersion='fixture'} }
+    Check ((Invoke-UpdateLockMode) -eq 0 -and $script:systemRuns -eq 1) 'services only SYSTEM may change are applied once through SYSTEM'
+    function Get-EdgeBoxServiceRestartPolicy { $denied }
+    $failed=$false; try { Invoke-UpdateLockMode } catch { $failed=$_.Exception.Message -like '*SYSTEM*RpcSs*' }
+    Check $failed 'a service SYSTEM cannot change either must be named'
+    function Get-EdgeBoxServiceRestartPolicy { $recovery }
+    $Quiet=$true; $script:systemRuns=0; $failed=$false; try { Invoke-UpdateLockMode } catch { $failed=$true }
+    Check ($failed -and $script:systemRuns -eq 0) 'maintenance must not start the one-shot SYSTEM service task'
+    function Set-EdgeBoxServiceRestartPolicy { param([switch]$PreviouslyVerifiedOnly)
+        Check ([bool]$PreviouslyVerifiedOnly -eq [bool]$Quiet) 'SYSTEM maintenance may repair only previously verified services and tasks'
+        $recovery
+    }
     $Quiet=$true; $Restore=$false
     Check ((Invoke-UpdateLockMode) -eq 0) 'maintenance must not republish the payload or authorize new service changes'
     Write-Host 'PASS: update lock, deadline and MDM conflicts, protected tasks, restart pending, catalog/NoRestart servicing and guarded restore'

@@ -31,8 +31,10 @@ $module=Import-Module (Join-Path $PSScriptRoot '../service-restart-policy.psm1')
         New-Task 'disabled-trigger' '/r /t 0' @(@{Enabled=$false})
         New-Task 'remote' '/r /m \\server' @(@{Enabled=$true})
         New-Task 'logoff' '/l' @(@{Enabled=$true})
+        [pscustomobject]@{TaskPath='\Microsoft\Windows\SoftwareProtectionPlatform\';TaskName='SvcRestartTask';Settings=@{Enabled=$true};Triggers=@(@{Enabled=$true});Actions=@(@{ClassId='{B1AEBB5D-EAD9-4476-B375-9C3ED9F32AFC}'})}
+        [pscustomobject]@{TaskPath='\Fixture\';TaskName='SvcRestartTask';Settings=@{Enabled=$true};Triggers=@(@{Enabled=$true});Actions=@(@{ClassId='{B1AEBB5D-EAD9-4476-B375-9C3ED9F32AFC}'})}
     }
-    Check ((@(Get-AutomaticRestartTaskReview) -join ',') -ceq '\automatic') 'only enabled local automatic restart is flagged'
+    Check ((@(Get-AutomaticRestartTaskReview) -join ',') -ceq '\automatic,\Fixture\SvcRestartTask') 'only enabled local automatic restart is flagged; Software Protection service restart is not a host restart'
     & {
         $script:taskBackup=$null; $script:approvedTask=$null; $script:taskXml='<Task><Triggers><BootTrigger/></Triggers><Actions><Exec/></Actions></Task>'; $script:setCalls=0
         $task=New-Task 'dedicated fixture' '/r /t 30' @([pscustomobject]@{Enabled=$true})

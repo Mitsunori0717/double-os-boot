@@ -16,6 +16,7 @@ param(
     [Parameter(ParameterSetName='Manual',Mandatory=$true)][switch]$UpdateNow,
     [Parameter(ParameterSetName='Manual')][string]$PackagePath,
     [Parameter(ParameterSetName='Apply')][switch]$Quiet,
+    [Parameter(ParameterSetName='SystemServices',Mandatory=$true)][switch]$SystemServices,
     [Parameter(ParameterSetName='Apply')][ValidateRange(0,30)][int]$DeferQualityDays=30
 )
 $ErrorActionPreference='Stop'
@@ -23,6 +24,7 @@ $WU='HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
 $AU=Join-Path $WU 'AU'
 $MDM='HKLM:\SOFTWARE\Microsoft\PolicyManager\current\device\Update'
 $WatchTask='EdgeBox-WindowsUpdate-Lock'
+$ServiceTask='EdgeBox-WindowsUpdate-ServicePolicy'
 $WatchExe=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $osRegistry=[Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine','Registry64')
 try {
@@ -290,12 +292,36 @@ function Invoke-ManualUpdate([string]$File) {
     return 0
 }
 
+function Invoke-SystemServicePolicy {
+    # Some core services (RpcSs, DcomLaunch, ...) let only SYSTEM change their recovery actions.
+    # Run the same admin-protected payload once as SYSTEM, then remove the one-shot task.
+    $action=New-ScheduledTaskAction -Execute $WatchExe -Argument ($WatchArgs -replace ' -Quiet$',' -SystemServices')
+    $principal=New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    $settings=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+    try {
+        Register-ScheduledTask -TaskPath '\' -TaskName $ServiceTask -Action $action -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+        Start-ScheduledTask -TaskPath '\' -TaskName $ServiceTask -ErrorAction Stop
+        $deadline=(Get-Date).AddSeconds(240)
+        do { Start-Sleep -Seconds 2; $run=Get-ScheduledTask -TaskPath '\' -TaskName $ServiceTask -ErrorAction Stop }
+        while ($run.State -eq 'Running' -and (Get-Date) -lt $deadline)
+        if ($run.State -eq 'Running') { throw 'SYSTEM でのサービス回復設定が時間内に終わりません。' }
+    } finally {
+        Unregister-ScheduledTask -TaskPath '\' -TaskName $ServiceTask -Confirm:$false -ErrorAction SilentlyContinue
+    }
+}
+
 function Invoke-UpdateLockMode {
     $failures=@()
     try { Set-EdgeBoxCrashRestartPolicy } catch { $failures+=$_.Exception.Message }
     try { Set-UpdateLock } catch { $failures+=$_.Exception.Message }
     try {
         $servicePolicy=Set-EdgeBoxServiceRestartPolicy -PreviouslyVerifiedOnly:$Quiet
+        if (-not $Quiet -and @($servicePolicy.RebootServices).Count) {
+            Write-UpdateLog ('管理者では変更できないサービスを SYSTEM 権限で設定します: '+($servicePolicy.RebootServices -join '、'))
+            Invoke-SystemServicePolicy
+            $servicePolicy=Get-EdgeBoxServiceRestartPolicy
+            if (@($servicePolicy.RebootServices).Count) { $failures+='SYSTEM 権限でも変更できないサービス: '+($servicePolicy.RebootServices -join '、') }
+        }
         $failures+=@($servicePolicy.Errors | Where-Object { $_ })
     } catch { $failures+=$_.Exception.Message }
     if ($failures.Count) { throw ($failures -join ' ') }
@@ -329,6 +355,7 @@ try {
     $WatchDirectory=Join-Path $WatchRoot $WatchVersion
     $WatchScript=Join-Path $WatchDirectory $WatchFiles[0]
     $WatchArgs='-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "'+$WatchScript+'" -Quiet'
+    if ($SystemServices) { $Quiet=[switch]$true }
     if ($Quiet) {
         $trustedQuiet=$PSCommandPath -eq $WatchScript -and (Test-UpdateWatchPayload)
         if (-not $trustedQuiet) { throw '維持タスクの配置先を確認できません。管理者として手順12を再実行してください。' }
@@ -341,6 +368,14 @@ try {
         if ($Inspect) { return $state }
         Write-Host $state.Detail
         if ($state.State -eq 'Done') { exit 0 }; exit 2
+    }
+    if ($SystemServices) {
+        if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne 'S-1-5-18') { throw 'SYSTEM 以外からは実行できません。' }
+        $result=Set-EdgeBoxServiceRestartPolicy
+        $left=@($result.RebootServices)+@($result.Errors | Where-Object { $_ })
+        if ($left.Count) { Write-UpdateLog ('SYSTEM での回復設定の未完了: '+($left -join ' ')); exit 1 }
+        Write-UpdateLog 'SYSTEM でサービス障害時のホスト再起動をサービス再起動に置き換えました。'
+        exit 0
     }
     $principal=[Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
     if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw '管理者として実行してください。' }
