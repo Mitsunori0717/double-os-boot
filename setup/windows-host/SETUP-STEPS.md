@@ -6,7 +6,7 @@
 対象環境: Windows 11 Pro (ディスク1=SanDisk) / Edge Box (ディスク0=KIOXIA) /
 LAN ポート5つ / 工作機械との接続は Ethernet。
 ディスク番号は現行機での表示例です。番号は変わることがあるため、`Get-Disk` の型番とシリアル番号で確認します。
-新しい PC の Windows 11 のインストールとディスクの準備は [../docs/FRESH-INSTALL.md](../docs/FRESH-INSTALL.md) を参照してください。
+新しい PC の Windows 11 のインストールとディスクの準備は [../../dev/docs/FRESH-INSTALL.md](../../dev/docs/FRESH-INSTALL.md) を参照してください。
 
 | 手順 | 内容 | 完了確認 |
 |---|---|---|

@@ -49,14 +49,14 @@ Windows 11 Pro (ネイティブ動作 = メイン業務はフルスピード)
 - Edge Box と工作機械の接続が **Ethernet (LAN)** であること (Hyper-V は USB 機器を Edge Box に渡せません)
 - モニター 2 枚。Windows の「メイン ディスプレイ」は右のモニターにしておく
 - Windows 11 と Edge Box は別の物理ディスク。Windows 11 のインストール中は Edge Box のディスクを外し、
-  ディスクは番号ではなく型番とシリアル番号で見分ける ([../docs/FRESH-INSTALL.md](../docs/FRESH-INSTALL.md))
+  ディスクは番号ではなく型番とシリアル番号で見分ける ([../../dev/docs/FRESH-INSTALL.md](../../dev/docs/FRESH-INSTALL.md))
 - ⚠️ **Edge Box イメージの仮想環境での動作はメーカーサポート外です。** ライセンスや機器認証が
   ハードウェアに紐付いている場合、起動しても機能しない可能性があります。
   ディスクは無改造なので、その場合はネイティブ起動運用に戻せます (下記)
 
 ## 導入
 
-新規 PC への導入は **[../docs/FRESH-INSTALL.md](../docs/FRESH-INSTALL.md)** (①から順に) が最短です。
+新規 PC への導入は **[../../dev/docs/FRESH-INSTALL.md](../../dev/docs/FRESH-INSTALL.md)** (①から順に) が最短です。
 要点だけ:
 
 ```powershell

@@ -72,6 +72,11 @@ foreach ($e in $remove) {
 # GitHub の取得用トークン (リポジトリには無いが、お客様 PC には絶対に残さない)
 $token = Join-Path $Root 'update-token.txt'
 if (Test-Path -LiteralPath $token) { $targets.Add($token) }
+# 前の版で最上位にあった開発用のフォルダー・ファイル (今は dev\ にまとめてある)
+foreach ($old in @('docs','installer','storage-recovery','tests','tools','ui-preview','windows-app-manager','CHANGELOG.md','VALIDATION.md','release.json','package-files.txt','setup-all.cmd','start.cmd','deploy')) {
+    $p = Join-Path $Root $old
+    if (Test-Path -LiteralPath $p) { $targets.Add($p) }
+}
 # 前の版のフォルダー配置 (最上位の windows-host / windows-cpu-partition)。設定は初期設定の手順で console へ引き継ぎ済み。
 # まだタスクが旧フォルダーを実行先にしているなら消さない (付け替え前に消すと Edge Box が起動しなくなる)。
 $legacyKeep = @()
