@@ -1,9 +1,0 @@
-__pycache__/
-*.pyc
-*.raw
-*.vhdx
-*.partial
-*.events.jsonl
-*.manifest.json
-*.lock
-recovery-result.json

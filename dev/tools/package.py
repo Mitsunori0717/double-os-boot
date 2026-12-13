@@ -13,8 +13,6 @@ MANIFEST = 'package-manifest.json'
 SPEC = 'dev/package-files.txt'
 REQUIRED = {
     'README.md', 'dev/release.json', 'dev/package-files.txt',
-    'dev/storage-recovery/offline_image.py', 'dev/storage-recovery/restore_image.py',
-    'dev/storage-recovery/convert_image.py', 'dev/storage-recovery/HyperVRecovery.psm1',
     'dev/tests/run-all.ps1', 'dev/tools/package.py',
 }
 REQUIRED_GROUPS = {
@@ -44,20 +42,7 @@ REQUIRED_GROUPS = {
                              'tests/test-start-safety.ps1'),
     'console/windows-cpu-partition': ('cpu-console.ps1', 'cpu-monitor.ps1', 'cpu-apps.ps1',
                                       'cpu-partition.ps1', 'cpu-tool.psm1', 'cpu-ui-theme.ps1'),
-    'dev/storage-recovery': ('backup_set.py', 'larger_disk_layout.py', 'StorageRecovery.psm1',
-                         'WindowsRecoveryInventory.psm1', 'WindowsRecoveryPlan.psm1',
-                         'storage-recovery.ps1', 'restore-vm.ps1', 'windows-recovery.ps1',
-                         'tests/run-tests.ps1', 'tests/test-hyperv-recovery.ps1',
-                         'tests/test-hyperv-v2.ps1', 'tests/test-hyperv-wiring.ps1',
-                         'tests/test-windows-expanded-plan.ps1', 'tests/test-windows-integration.ps1',
-                         'tests/test-windows-inventory.ps1', 'tests/test-windows-plan.ps1',
-                         'tests/test_backup_set.py', 'tests/test_convert_image.py',
-                         'tests/test_larger_disk_layout.py', 'tests/test_offline_image.py',
-                         'tests/test_restore_image.py'),
-    'dev/installer': ('bootstrap.cs', 'bootstrap.manifest', 'build-installer.cmd',
-                  'build-installer.ps1', 'install.cmd', 'install.ps1',
-                  'package-safety.psm1', 'tests/run-tests.ps1'),
-    'dev/tests': ('test_package.py', 'test_qemu_integration.py'),
+    'dev/tests': ('test_package.py',),
 }
 REQUIRED.update(f'{folder}/{name}' for folder, names in REQUIRED_GROUPS.items() for name in names)
 REQUIRED.update(('dev/docs/FRESH-INSTALL.md', 'dev/docs/HARDWARE-ACCEPTANCE.md', 'dev/VALIDATION.md', 'dev/CHANGELOG.md'))

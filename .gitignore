@@ -9,8 +9,6 @@ setup/setup.lock
 setup/bios-confirmed.json
 setup/bios-download/
 setup/logs/
-dev/installer/EdgeBox-Setup.zip
-dev/installer/EdgeBox-Setup.exe
 # UI プレビューの生成物 (デザインのソースだけを管理する)
 dev/ui-preview/screenshots/
 dev/ui-preview/output/
