@@ -103,6 +103,18 @@ $intervals=@(Get-HostShutdownIntervals $system | Select-Object -Last $Count)
 if ($intervals.Count) { $intervals } else { '対象期間に対応する起動・終了記録がありません。' }
 '終了から次回起動までの区間には、電源が切れていた時間も含みます。'
 
+'再起動・終了を要求したプロセス（1074、新しい順）と異常終了（41/6008）'
+$requests=@($system | Where-Object { ($_.ProviderName -eq 'User32' -and $_.Id -eq 1074) -or $_.Id -in @(41,6008) } |
+    Sort-Object TimeCreated -Descending | Select-Object -First ([Math]::Max($Count,10)))
+foreach ($e in $requests) {
+    if ($e.Id -ne 1074) { '{0:yyyy-MM-dd HH:mm:ss}  異常終了の記録（{1}）: 停電・強制電源断・システム障害のいずれか' -f $e.TimeCreated,$e.Id; continue }
+    $fields=Get-ShutdownEventFields $e
+    $process=[string]$fields.param1
+    $tag=if ($process -match '(?i)MoUsoCoreWorker|usoclient|wuauclt|TrustedInstaller|TiWorker|MusNotification|UpdateOrchestrator|sihclient') { '★ Windows Update 関連（自動再起動の疑い）' } else { '' }
+    '{0:yyyy-MM-dd HH:mm:ss}  種類: {1} / 要求元: {2} / ユーザー: {3} / 理由: {4} {5}' -f $e.TimeCreated,$fields.param5,$process,$fields.param7,$fields.param3,$tag
+}
+if (-not $requests.Count) { '対象期間に再起動・終了の要求記録はありません。' }
+
 'Windows の終了フェーズと遅延サービス（イベント内の開始時刻。各フェーズは重複する場合があります）'
 $details=@(Read-ShutdownEvents 'Microsoft-Windows-Diagnostics-Performance/Operational' @(200,203) $since)
 foreach ($id in @(200,203)) {

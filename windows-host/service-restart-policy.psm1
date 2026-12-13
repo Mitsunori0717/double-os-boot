@@ -73,6 +73,9 @@ function Get-AutomaticRestartTaskReview([switch]$Apply, [switch]$PreviouslyVerif
             # PnP's documented task displays a user notification. Its COM handler does not request a restart.
             if ($name -eq '\Microsoft\Windows\Plug and Play\Device Install Reboot Required' -and
                 [string]$action.ClassId -eq '{48794782-6A1F-47B9-BD52-1D5F95D49C1B}') { continue }
+            # Software Protection's documented tasks restart its own sppsvc service through a COM handler, not the host.
+            if ($name -match '^\\Microsoft\\Windows\\SoftwareProtectionPlatform\\SvcRestartTask(?:Logon|Network)?$' -and
+                [string]$action.ClassId -and -not [string]$action.Execute) { continue }
             if ($program -match '^shutdown(?:\.exe)?$' -and $arguments -match '(?:^|\s)[/-](?:r|g|sg)(?=\s|$)' -and
                 $arguments -notmatch '(?:^|\s)[/-]m(?=\s|$)') {
                 if ($Apply -and (Test-DedicatedLocalRestartTask $task)) {
