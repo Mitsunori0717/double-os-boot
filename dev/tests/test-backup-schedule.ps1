@@ -47,12 +47,18 @@ $script:operator=$true
 $script:protected=$true
 $script:preflightOK=$true
 $script:preflights=0
+$script:checkedAction=$null
 $script:registered=0
 $script:removed=0
 $script:existing=$null
+$script:unexpectedMode=$false
 function Get-BackupOperator { if (-not $script:operator) { throw 'Not admin' }; 'local\operator' }
 function Assert-ProtectedBackupFile($path) { if (-not $script:protected) { throw 'Unprotected' } }
-function Invoke-BackupPreflight { $script:preflights++; if (-not $script:preflightOK) { throw 'Preflight failed' } }
+function Invoke-BackupPreflight($PreflightAction) {
+    $script:preflights++
+    $script:checkedAction=$PreflightAction
+    if (-not $script:preflightOK) { throw 'Preflight failed' }
+}
 function Get-ScheduledTask { param($TaskPath) $script:existing | Where-Object { $null -ne $_ } }
 function Get-ScheduledTaskInfo { param($TaskPath,$TaskName) [pscustomobject]@{LastTaskResult=0} }
 function New-ScheduledTaskTrigger {
@@ -70,6 +76,7 @@ function Register-ScheduledTask {
     param($TaskPath,$TaskName,$Action,$Trigger,$Settings,$Principal,$Description,[switch]$Force)
     if ($Force -or $TaskPath -ne '\') { throw 'Must not overwrite other tasks' }
     $script:registered++
+    if ($script:unexpectedMode) { $Action.Arguments=$Action.Arguments.Replace('DbBackup','Backup') }
     $script:existing=[pscustomobject]@{TaskName=$TaskName;Actions=@($Action);State='Ready';Description=$Description;
         Trigger=$Trigger;Settings=$Settings;Principal=$Principal}
 }
@@ -82,6 +89,12 @@ function Unregister-ScheduledTask {
 $configFile='C:\Backup data\Edge Box\settings.json'
 $preview=& $schedule
 Check ($preview.Preview -and -not $preview.AllowStop -and $preview.Day -eq 'Sunday' -and $script:registered -eq 0) 'default preview'
+Check (!$preview.DatabaseOnly -and $preview.BackupAction -ceq 'Backup' -and $preview.PreflightAction -ceq 'Preflight') 'physical by default'
+$dbPreview=& $schedule -DatabaseOnly -Config $configFile -At 02:37
+Check ($dbPreview.Preview -and $dbPreview.DatabaseOnly -and !$dbPreview.AllowStop -and $dbPreview.BackupAction -ceq 'DbBackup' -and
+    $dbPreview.PreflightAction -ceq 'DbPreflight' -and $dbPreview.TaskName -eq $preview.TaskName -and
+    $dbPreview.Arguments.EndsWith('-Action DbBackup -Config "'+$configFile+'" -ScheduledAt 02:37') -and
+    !$script:preflights -and !$script:registered) 'database preview does not preflight, register or imply a stop'
 foreach ($path in @('settings.json','\\share\backup\settings.json','C:\a.exe','C:\x" -AllowStop -Config "y.json',
     'C:\%TEMP%\x.json','C:\a\..\x.json','C:\x:stream.json',"C:\x$([char]10)y.json")) {
     Refuses { & $schedule -Config $path } "invalid config $path"
@@ -103,12 +116,16 @@ $script:preflightOK=$true
 $result=& $schedule @configured
 $t=$script:existing
 Check ($result.Registered -and $script:preflights -eq 2) 'preflight and registration'
+Check (!$result.DatabaseOnly -and $result.BackupAction -ceq 'Backup' -and !$result.AllowStop -and
+    $script:checkedAction -ceq 'Preflight') 'physical status and preflight'
 Check ($t.Trigger.Weekly -and $t.Trigger.DaysOfWeek -eq 'Tuesday' -and $t.Trigger.At.DayOfWeek -eq 'Tuesday' -and $t.Trigger.At.ToString('HH:mm') -eq '04:37') 'weekly trigger'
 Check ($t.Actions[0].Arguments.EndsWith('-Action Backup -Config "'+$configFile+'" -ScheduledAt 04:37')) 'quoted config and no implicit stop'
 Check ($t.Principal.LogonType -eq 'Interactive' -and $t.Principal.UserId -eq 'local\operator' -and $t.Principal.RunLevel -eq 'Highest') 'interactive admin only'
 Check ($t.Settings.MultipleInstances -eq 'IgnoreNew' -and $t.Settings.ExecutionTimeLimit -eq [TimeSpan]::Zero) 'non-overlap and no timeout'
 Check ($t.Settings.DisallowHardTerminate -and $t.Settings.DontStopIfGoingOnBatteries -and $t.Settings.DisallowDemandStart -and -not $t.Settings.StartWhenAvailable -and -not $t.Settings.WakeToRun) 'no forced termination or catch-up'
 Refuses { & $schedule @configured } 'no overwrite'
+Refuses { & $schedule @configured -DatabaseOnly } 'database cannot replace physical'
+Refuses { & $schedule -Action Remove -DatabaseOnly } 'database removal cannot remove physical'
 $t.State='Running'
 Refuses { & $schedule -Action Remove } 'running task kept'
 $t.State='Ready'
@@ -222,4 +239,41 @@ Check ($script:existing.Trigger.Daily -and $script:existing.Actions[0].Arguments
     Refuses { & $schedule @request } 'incomplete propagation reported'
     Check ($fx.Writes -eq 2 -and $script:registered -eq 2 -and $script:removed -eq 1) 'no recursive ACL edits or task side effects'
 }
+
+# An already existing physical task can be queried and removed without selecting a mode.
+$legacy=$script:existing
+$legacy.Description='EdgeBox-PhysicalBackup/v1 Edge Box 物理バックアップ  Daily 00:00  AllowStop=True'
+$legacy.Actions[0].Arguments='-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "'+
+    $fixturePath+'\edge-backup.ps1" -Action Backup -Config "'+$configFile+'" -ScheduledAt 00:00 -AllowStop'
+$status=& $schedule -Action Status -DatabaseOnly
+Check ($status.Registered -and !$status.DatabaseOnly -and $status.AllowStop -and $status.BackupAction -ceq 'Backup') 'old physical task remains visible'
+Check (!(& $schedule -Action Remove).Registered) 'remove old task'
+$script:preflightOK=$false
+Refuses { & $schedule @configured -DatabaseOnly } 'database requires its own preflight'
+Check ($script:checkedAction -ceq 'DbPreflight' -and !$script:existing -and $script:registered -eq 2) 'no physical fallback'
+$script:preflightOK=$true
+$db=& $schedule @configured -DatabaseOnly -AllowStop
+Check ($db.Registered -and $db.DatabaseOnly -and $db.AllowStop -and $db.BackupAction -ceq 'DbBackup' -and
+    $db.Description.Contains('DB') -and $db.TaskName -eq 'EdgeBox-PhysicalBackup' -and
+    $script:checkedAction -ceq 'DbPreflight' -and
+    $script:existing.Actions[0].Arguments.EndsWith('-Action DbBackup -Config "'+$configFile+'" -ScheduledAt 04:37 -AllowStop')) 'database registration with explicit stop'
+Refuses { & $schedule @configured } 'physical cannot replace database'
+Refuses { & $schedule @configured -DatabaseOnly } 'no duplicate database task'
+$dbTask=$script:existing
+$dbTask.Description=$legacy.Description
+$status=& $schedule -Action Status
+Check ($status.DatabaseOnly -and $status.BackupAction -ceq 'DbBackup') 'actual action determines status'
+$dbArgs=$dbTask.Actions[0].Arguments
+$dbTask.Actions[0].Arguments=$dbArgs.Replace('DbBackup','DbPreflight')
+Refuses { & $schedule -Action Remove } 'non-backup action kept'
+$dbTask.Actions[0].Arguments=$dbArgs+' -ExtraCommand'
+Refuses { & $schedule -Action Remove } 'unexpected arguments kept'
+$dbTask.Actions[0].Arguments=$dbArgs
+Check (!(& $schedule -Action Remove).Registered) 'remove database task without switch'
+$db=& $schedule @configured -DatabaseOnly
+Check ($db.DatabaseOnly -and !$db.AllowStop -and $script:existing.Actions[0].Arguments.EndsWith('-ScheduledAt 04:37')) 'database registration without stop'
+Check (!(& $schedule -Action Remove -DatabaseOnly).Registered) 'remove database task with switch'
+$script:unexpectedMode=$true
+Refuses { & $schedule @configured -DatabaseOnly } 'readback must match requested backup mode'
+Check (!(& $schedule -Action Status).DatabaseOnly -and $script:existing) 'mismatch is visible and not silently deleted'
 Write-Output "PASS schedule checks=$script:checks (mock tasks and permissions only)"

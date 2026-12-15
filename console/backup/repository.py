@@ -154,14 +154,14 @@ class Repository:
         probe.unlink()
         return available
 
-    def capture(self):
-        child = [sys.executable, '-I', '-B', str(Path(__file__).resolve()), 'emit',
+    def capture(self, *, script=__file__, filename=IMAGE, tag=TAG, mode=None):
+        child = [sys.executable, '-I', '-B', str(Path(script).resolve()), 'emit',
                  '--config', str(self.path)]
         receipt = self.home / ('captured-' + uuid.uuid4().hex + '.json')
         self.env['EDGEBOX_RECEIPT'] = str(receipt)
         self.env['EDGEBOX_DEADLINE'] = str(time.monotonic() + 60 * self.cfg['MaxMinutes'])
         # stdin-from-command checks the reader exit code before publishing the snapshot.
-        result = self.run('backup', '--json', '--tag', TAG, '--stdin-filename', IMAGE,
+        result = self.run('backup', '--json', '--tag', tag, '--stdin-filename', filename,
                           '--stdin-from-command', '--', *child)
         summary = json.loads(result.splitlines()[-1])
         sid = snapshot_id(summary['snapshot_id'])
@@ -169,7 +169,7 @@ class Repository:
         require(summary['message_type'] == 'summary' and captured['stage'] == 'captured',
                 'Reader did not finish')
         manifest = dict(captured, snapshot=sid, stored=summary['data_added_packed'],
-                        stream=summary['total_bytes_processed'], mode=self.cfg['Mode'],
+                        stream=summary['total_bytes_processed'], mode=mode or self.cfg['Mode'],
                         verified=False, utc=datetime.now(timezone.utc).isoformat())
         save(self.home / (sid + '.json'), manifest)
         receipt.unlink()
@@ -177,8 +177,8 @@ class Repository:
         return sid
 
     @contextmanager
-    def dump(self, sid):
-        p = subprocess.Popen([self.exe, 'dump', snapshot_id(sid), '/' + IMAGE],
+    def dump(self, sid, filename=IMAGE):
+        p = subprocess.Popen([self.exe, 'dump', snapshot_id(sid), '/' + filename],
                              stdout=subprocess.PIPE, env=self.env)
         try:
             yield p.stdout
@@ -226,8 +226,9 @@ class Repository:
         save(self.home / 'restored.json', dict(source=source, spare=spare,
                                                snapshot=sid, digest=expected['digest']))
 
-    def snapshots(self):
-        records = json.loads(self.run('snapshots', '--json', '--tag', TAG))
+    def snapshots(self, tag=TAG):
+        records = json.loads(self.run('snapshots', '--json', '--tag', tag))
+        times = {}
         for entry in sorted(records, key=lambda s:s['time'], reverse=True):
             sid = snapshot_id(entry['id'])
             path = self.home / (sid + '.json')
@@ -235,6 +236,11 @@ class Repository:
             print(entry['time'], sid)
             print('  mode:', details.get('mode', '-'), 'added bytes:', details.get('stored', '-'),
                   'verified:', bool(details.get('verified')))
+            if details.get('derivedFrom'):
+                if not times:
+                    times = {r['id']: r['time'] for r in json.loads(self.run('snapshots', '--json', '--tag', TAG))}
+                parent = snapshot_id(details['derivedFrom'])
+                print('  source SSD:', parent[:12], 'captured:', times.get(parent, details.get('sourceUtc', '-')))
 
 
 def main():

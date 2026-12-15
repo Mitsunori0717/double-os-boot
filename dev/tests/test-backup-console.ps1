@@ -25,6 +25,12 @@ function Invoke-BackupStub {
     if ($action -eq 'List') {
         '2026-01-01T00:00:00Z '+('ab'*32)
         '  verified: True'
+    } elseif ($action -eq 'DbList' -and !$script:emptyDb) {
+        '2026-01-01T00:00:00Z '+('cd'*32)
+        '  verified: True'
+        '2026-01-02T00:00:00Z '+('ef'*32)+'  '
+    } elseif ($action -eq 'DbExport') {
+        Check ($args.Count -eq 13 -and $args[11] -eq '-OutputTar' -and $args[12] -ceq $script:tar) 'single output path argument'
     }
     $script:LASTEXITCODE = if ($action -eq $script:fail) { 1 } else { 0 }
 }
@@ -43,11 +49,15 @@ function Run-Menu($Inputs, [string]$Expected='', [string]$Failure='') {
     $script:keys.Enqueue('')
     $script:keys.Enqueue('q')
     $script:fail = $Failure
-    Start-BackupMenu
+    $null = Start-BackupMenu
     $commands = $script:record -join ','
     Check ($script:keys.Count -eq 0) 'menu returns on Q'
     Check ($commands -ceq $Expected) "expected [$Expected] got [$commands] / $(($script:text | Where-Object {$_ -match 'failed|Error|Cannot|失敗|指定'}) -join ' ')"
     Check (-not (($script:text -join '') -match 'do-not-display')) 'settings redaction'
+}
+function Run-DbMenu($Inputs, [string]$Expected='', [string]$Failure='') {
+    Run-Menu (@('d') + $Inputs + @('')) $Expected $Failure
+    Check (($script:text -join '') -match 'アプリの復元は保証されません') 'DB recovery limitation visible'
 }
 try {
     $id = 'ab'*32
@@ -80,8 +90,51 @@ try {
     Run-Menu @('T','2','REMOVE') 'Status,Remove'
     Run-Menu @('T','3') 'Status,Protect'
 
+    $dbId = 'cd'*32
+    $second = 'ef'*32
+    $script:tar = $config + ' 退避.tar'
+    Run-Menu @('P','1','1','E:\Box copy','COPY','') "List,TransferExport -Snapshot $id -Repository E:\Box copy"
+    Run-Menu @('P','1','1','E:\Box copy','','') 'List'
+    Run-Menu @('P','2','E:\Box copy','IMPORT','') 'TransferImport -Repository E:\Box copy'
+    Run-Menu @('P','3','1','') "List,PortableCandidates -Snapshot $id"
+    Run-Menu @('P','4','1','2','RESTORE','') "List,PortableRestore -Snapshot $id -DiskNumber 2"
+    Run-Menu @('P','5','TEST','') 'PortableBoot'
+    Run-Menu @('P','5','','')
+    Run-Menu @('D','Q','2') 'Inspect'
+    Run-DbMenu @('1','Y') 'DbSetup'
+    Run-DbMenu @('1','')
+    Run-DbMenu @('2','1','DBBACKUP') 'DbBackup'
+    Run-DbMenu @('2','2','DBBACKUP') 'DbBackup -AllowStop'
+    Run-DbMenu @('2','2','BACKUP')
+    Run-DbMenu @('2','')
+    Run-DbMenu @('3') 'DbList'
+    Run-DbMenu @('4','1') "DbList,DbVerify -Snapshot $dbId"
+    Run-DbMenu @('4','2') "DbList,DbVerify -Snapshot $second"
+    Run-DbMenu @('4',$dbId.ToUpperInvariant()) "DbList,DbVerify -Snapshot $dbId"
+    Run-DbMenu @('4','3') 'DbList'
+    Run-DbMenu @('4','') 'DbList'
+    Run-DbMenu @('4') 'DbList' 'DbList'
+    $script:emptyDb=$true
+    Run-DbMenu @('4') 'DbList'
+    $script:emptyDb=$false
+    Run-DbMenu @('5','1',$tar,'DBEXPORT') "DbList,DbExport -Snapshot $dbId -OutputTar $tar"
+    Check (($script:text -join '') -match '実機には書き戻しません') 'export is not restore'
+    Check (![IO.File]::Exists($tar)) 'menu never creates archive itself'
+    Run-DbMenu @('5',$second,$tar,'') 'DbList'
+    Run-DbMenu @('5','1','') 'DbList'
+    foreach ($bad in @('archive.tar','\\host\share\archive.tar','C:\bad\..\archive.tar','C:\bad"name','C:\NUL.tar','C:\demo:archive.tar')) {
+        Run-DbMenu @('5','1',$bad) 'DbList'
+    }
+    Run-DbMenu @('6','') 'Status'
+    Run-DbMenu @('6','1','1','01:00','1','') 'Status,Preview -Day Monday -At 01:00 -DatabaseOnly'
+    Run-DbMenu @('6','1','8','22:45','2','APPLY') 'Status,Preview -Day Daily -At 22:45 -AllowStop -DatabaseOnly,Register -Day Daily -At 22:45 -AllowStop -DatabaseOnly'
+    Run-DbMenu @('6','1','8','02:17','1') 'Status,Preview -Day Daily -At 02:17 -DatabaseOnly' 'Preview'
+    Run-DbMenu @('6','2','REMOVE') 'Status,Remove'
+
     $initial = '{"Mode":"Used","Compression":"auto","Threads":2,"ReserveGiB":15,"MaxMinutes":60,"Other":"do-not-display"}'
     [IO.File]::WriteAllText($config,$initial)
+    Run-DbMenu @('5','1',$config) 'DbList'
+    Check (($script:text -join '') -match '上書きしません') 'refuses existing path'
     Run-Menu @('1')
     Run-Menu @('C','')
     Run-Menu @('C','1','Full','')

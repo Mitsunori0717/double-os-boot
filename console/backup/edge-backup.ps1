@@ -1,20 +1,25 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidateSet('Init','Inspect','Preflight','Backup','List','Verify','Check','PrepareSwap','CancelSwap','Candidates','Restore','BootTest')]
+    [ValidateSet('Init','Inspect','Preflight','Backup','List','Verify','Check','PrepareSwap','CancelSwap','Candidates','Restore','BootTest',
+        'DbSetup','DbPreflight','DbBackup','DbList','DbVerify','DbExport',
+        'TransferExport','TransferImport','PortableCandidates','PortableRestore','PortableBoot')]
     [string]$Action='Inspect',
     [string]$Config=(Join-Path $env:LOCALAPPDATA 'EdgeBoxBackup\config.json'),
     [string]$Repository=(Join-Path $HOME 'EdgeBox-Backups'),
     [ValidateSet('Used','Full')][string]$Mode='Used',
     [ValidatePattern('\A[0-9a-f]{64}\z')][string]$Snapshot,
     [ValidateRange(0,2147483647)][int]$DiskNumber,
+    [string]$OutputTar,
     [switch]$AllowStop,
     [ValidatePattern('\A(?:[01][0-9]|2[0-3]):[0-5][0-9]\z')][string]$ScheduledAt
 )
 $ErrorActionPreference='Stop'
 $diskSelected=$PSBoundParameters.ContainsKey('DiskNumber')
 $project=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+$database=$Action -like 'Db*'
 $worker=Join-Path $PSScriptRoot 'repository.py'
+if ($database) { $worker=Join-Path $PSScriptRoot 'db_archive.py' }
 if ($Config -notmatch '^[a-zA-Z]:\\.+\.json$' -or [IO.Path]::GetFullPath($Config) -ne $Config) {
     throw '設定ファイルにはローカルの絶対パスを指定してください。'
 }
@@ -38,6 +43,10 @@ function Get-VerifiedImage([string]$Id) {
     $verified = Invoke-Worker @('verify','--snapshot',$Id) | ConvertFrom-Json
     if (!$verified.digest -or !$verified.header.source.DiskGuid) { throw '検証記録が不正です。' }
     Write-Host "整合性を確認しました。SHA-256 $($verified.digest)" -ForegroundColor Green
+    $nics=@($verified.header.source.Networks | Where-Object { $_ })
+    if ($nics.Count -eq 1 -and $nics[0].DynamicMacAddressEnabled -eq $false -and $nics[0].MacAddress -match '^[0-9A-F]{12}$') {
+        Write-Host '保存済みの固定仮想NICが1本あります。隔離起動の際に未接続で引き継ぎます。'
+    } else { Write-Warning '単一の固定仮想NICを確認できません。機器認証の条件を確認してください。' }
     $verified
 }
 function Initialize-Backup {
@@ -63,6 +72,7 @@ function Initialize-Backup {
         }
         Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $store 'tool')
     }
+    if ($Action -eq 'TransferImport') { return }
     Invoke-Worker @('init','--repository',$Repository,'--mode',$Mode)
     Write-Warning "復号鍵 $store\repository.key と設定をPC外の安全な場所にも保管してください。"
 }
@@ -80,14 +90,73 @@ function Show-Inventory($Rows) {
     Write-Host ('使用量の合計 {0:N2} GiB（計測できる領域のみ）' -f (($Rows | Measure-Object used_bytes -Sum).Sum/1GB))
 }
 
+function Assert-PrivateTarPath {
+    if ($OutputTar -notmatch '^[a-z]:\\[^:"<>|*?/\x00-\x1f]+\.tar$' -or
+        [IO.Path]::GetFullPath($OutputTar) -cne $OutputTar -or (Test-Path -LiteralPath $OutputTar) -or
+        [IO.DriveInfo]::new($OutputTar.Substring(0,3)).DriveType -ne 'Fixed') {
+        throw 'ローカルの固定ディスク上で未使用の .tar ファイル名を指定してください。'
+    }
+    $dir=Get-Item -LiteralPath (Split-Path $OutputTar -Parent) -Force
+    $who=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $acl=Get-Acl -LiteralPath $dir.FullName
+    $trusted=@('S-1-5-18','S-1-5-32-544',$who)
+    if (!$dir.PSIsContainer -or $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) {
+        throw '書き出し先の所有者を確認してください。'
+    }
+    foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $trusted -and
+            ($rule.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ObjectInherit)) {
+            throw 'TAR の書き出し先は自分・管理者・SYSTEM のみに制限したフォルダーを指定してください。'
+        }
+    }
+    while ($dir) {
+        if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'リンクは使用できません。' }
+        $dir=$dir.Parent
+    }
+}
+function Show-DatabaseCheck([string]$Id) {
+    $options=@('verify','--snapshot',$Id)
+    if ($Action -eq 'DbExport') {
+        Assert-PrivateTarPath
+        $options=@('export','--snapshot',$Id,'--output',$OutputTar)
+    }
+    $record=Invoke-Worker $options | ConvertFrom-Json
+    if ($record.digest -notmatch '^[0-9a-f]{64}$' -or !$record.files.event -or !$record.files.common) {
+        throw 'DB退避の検証結果を確認できません。'
+    }
+    Write-Host ('検証成功    イベント DB {0} ファイル    コモン DB {1} ファイル    合計 {2:N2} MiB' -f $record.files.event,$record.files.common,($record.payload/1MB)) -ForegroundColor Green
+    Write-Host "ファイル一覧と各内容の SHA-256  $($record.digest)"
+    if ($Action -eq 'DbExport') { Write-Host "非暗号化 TAR を保存しました。$OutputTar" }
+}
+
 function Invoke-EdgeBackup {
+    if ($Action -in 'TransferExport','TransferImport') {
+        $params=@('export','--snapshot',$Snapshot)
+        if ($Action -eq 'TransferImport') {
+            Initialize-Backup
+            $params=@('import')
+        }
+        $script:worker=Join-Path $PSScriptRoot 'transfer.py'
+        $result=Invoke-Worker ($params+@('--repository',$Repository)) | ConvertFrom-Json
+        if ($result.snapshot -notmatch '^[0-9a-f]{64}$' -or !$result.digest) { throw '移行結果を確認できません。' }
+        Write-Host "移行用データの照合完了。保存ID $($result.snapshot)" -ForegroundColor Green
+        Write-Host "SHA-256  $($result.digest)"
+        return
+    }
+    if ($Action -eq 'DbSetup') { Invoke-Worker @('setup'); return }
+    if ($Action -in 'DbVerify','DbExport') { Show-DatabaseCheck $Snapshot; return }
     if ($Action -eq 'Init') { Initialize-Backup; return }
-    if ($Action -eq 'List') { Invoke-Worker @('list'); return }
+    if ($Action -in 'List','DbList') { Invoke-Worker @('list'); return }
     if ($Action -eq 'Check') { Invoke-Worker @('check'); return }
     if ($Action -eq 'Verify') { $image=Get-VerifiedImage $Snapshot; Show-Inventory $image.header.partitions; return }
     $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw '管理者として実行してください。' }
     Import-Module (Join-Path $PSScriptRoot 'vm-guard.psm1') -Force
+    if ($Action -in 'PortableCandidates','PortableRestore','PortableBoot') {
+        . (Join-Path $PSScriptRoot 'portable.ps1')
+        Invoke-PortableRecovery
+        return
+    }
     if ($Action -in 'PrepareSwap','CancelSwap','Candidates','Restore','BootTest') {
         . (Join-Path $PSScriptRoot 'recovery.ps1')
         Invoke-Recovery
@@ -108,11 +177,12 @@ function Invoke-EdgeBackup {
         $null=Invoke-Worker @('inspect')
     }
     Invoke-Worker @('preflight') | Out-Host
-    if ($Action -eq 'Preflight') { return }
-    if ($Action -ne 'Backup') { throw '処理を指定してください。' }
+    if ($Action -in 'Preflight','DbPreflight') { return }
+    if ($Action -notin 'Backup','DbBackup') { throw '処理を指定してください。' }
     if (Test-Path -LiteralPath "$store\exchange.json") { throw '交換準備中です。' }
     Test-BackupTime
-    Write-Host "取得中の進捗は $store\progress.json に記録します。完了までウィンドウを閉じないでください。"
+    if ($database) { Write-Host 'DBの関連ファイルを検証しながら取得します。完了までウィンドウを閉じないでください。' }
+    else { Write-Host "取得中の進捗は $store\progress.json に記録します。完了までウィンドウを閉じないでください。" }
     $operation = {
         param($offline)
         $env:EDGEBOX_SOURCE=ConvertTo-Argument $offline
@@ -122,6 +192,12 @@ function Invoke-EdgeBackup {
         $id
     }
     $id=Invoke-BackupWindow -ProjectRoot $project -Target $target -AllowStop:$AllowStop -Operation $operation
+    if ($database) {
+        Show-DatabaseCheck $id
+        $manifest=Get-Content -LiteralPath "$store\$id.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+        Write-Host ('今回の追加保存量 {0:N2} MiB' -f ($manifest.stored/1MB))
+        return
+    }
     $result=Get-VerifiedImage $id
     Show-Inventory $result.header.partitions
     $manifest=Get-Content -LiteralPath "$store\$id.json" -Raw -Encoding UTF8 | ConvertFrom-Json

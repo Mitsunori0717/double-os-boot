@@ -1,15 +1,18 @@
 ﻿#requires -Version 5.1
 <#
 .SYNOPSIS
-    Edge Box の物理バックアップを予約します。既定はプレビューです。
+    Edge Box の物理バックアップまたは DB 限定バックアップを予約します。既定はプレビューです。
 .EXAMPLE
     .\schedule.ps1 -Config C:\Protected\backup.json -Day Sunday -At 02:00 -AllowStop
 .EXAMPLE
     .\schedule.ps1 -Action Register -Config C:\Protected\backup.json -Day Daily -At 01:15
 .EXAMPLE
+    .\schedule.ps1 -Action Register -Config C:\Protected\backup.json -Day Daily -At 02:30 -DatabaseOnly -AllowStop
+.EXAMPLE
     .\schedule.ps1 -Action Protect -Config "$env:LOCALAPPDATA\EdgeBoxBackup\config.json"
 .NOTES
     現在の管理者がサインイン中、AC 電源使用時に開始します。実行中にサインアウトしないでください。
+    予約枠は共通で一つです。-DatabaseOnly で DB 限定を選択します。どちらの方式も停止の許可は -AllowStop で指定します。
     変更は -Action Remove の後で再登録します。実行ファイルや設定は信頼できる人だけが書ける場所に置きます。
 #>
 [CmdletBinding()]
@@ -19,7 +22,8 @@ param(
     [ValidatePattern('\A(?:[01][0-9]|2[0-3]):[0-5][0-9]\z')][string]$At='02:00',
     [ValidateSet('Daily','Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday')]
     [string]$Day='Sunday',
-    [switch]$AllowStop
+    [switch]$AllowStop,
+    [switch]$DatabaseOnly
 )
 $ErrorActionPreference='Stop'
 $taskName='EdgeBox-PhysicalBackup'
@@ -192,11 +196,19 @@ function Get-BackupScheduleTask {
         -not ([string]$task.Actions[0].Arguments).StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
         throw '同名のタスクが別の場所または用途で登録されています。操作を中止しました。'
     }
-    $task
+    # 旧版の物理予約を含め、選択中の方式ではなく実際の起動引数で識別する。
+    $tail=([string]$task.Actions[0].Arguments).Substring($prefix.Length)
+    if ($tail -notmatch '\A(?<Job>Backup|DbBackup) -Config "(?<Path>[^"]+\.json)"(?: -ScheduledAt (?:[01][0-9]|2[0-3]):[0-5][0-9])?(?<Stop> -AllowStop)?\z') {
+        throw '既存タスクのバックアップ方式または引数を確認できません。操作を中止しました。'
+    }
+    $job=$Matches.Job
+    $canStop=[bool]$Matches.Stop
+    Assert-LocalBackupPath $Matches.Path
+    [pscustomobject]@{Task=$task;BackupAction=$job;DatabaseOnly=($job -eq 'DbBackup');AllowStop=$canStop}
 }
 
-function Invoke-BackupPreflight {
-    & $program -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $entry -Action Preflight -Config $Config | Out-Host
+function Invoke-BackupPreflight([string]$PreflightAction) {
+    & $program -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $entry -Action $PreflightAction -Config $Config | Out-Host
     if ($LASTEXITCODE -ne 0) { throw '事前検査に失敗したため、タスクを登録しませんでした。' }
 }
 
@@ -204,7 +216,7 @@ function Register-BackupSchedule([string]$UserId) {
     if (Get-BackupScheduleTask) { throw '登録済みです。変更する場合は -Action Remove で解除してから再登録してください。' }
     Assert-ProtectedBackupFile $entry
     Assert-ProtectedBackupFile $Config
-    Invoke-BackupPreflight
+    Invoke-BackupPreflight -PreflightAction $preflight
 
     $next=[DateTime]::ParseExact($At,'HH:mm',[Globalization.CultureInfo]::InvariantCulture)
     if ($next -le [DateTime]::Now) { $next=$next.AddDays(1) }
@@ -219,12 +231,13 @@ function Register-BackupSchedule([string]$UserId) {
     $settings=New-ScheduledTaskSettingsSet -DisallowDemandStart -DisallowHardTerminate -DontStopIfGoingOnBatteries `
         -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
     $job=New-ScheduledTaskAction -Execute $program -Argument $commandLine -WorkingDirectory $PSScriptRoot
-    $description=$marker+"Edge Box 物理バックアップ  $Day $At  AllowStop=$([bool]$AllowStop)"
+    $kind=if ($DatabaseOnly) { 'DB 限定バックアップ' } else { '物理バックアップ' }
+    $description=$marker+"Edge Box $kind  $Day $At  AllowStop=$([bool]$AllowStop)"
     Register-ScheduledTask -TaskPath '\' -TaskName $taskName -Action $job -Trigger $trigger -Settings $settings `
         -Principal $principal -Description $description | Out-Null
 }
 
-$prefix='-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "'+$entry+'" -Action Backup -Config "'
+$prefix='-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "'+$entry+'" -Action '
 if ($Action -eq 'Protect') {
     Protect-BackupProject -UserId (Get-BackupOperator)
     return
@@ -235,10 +248,13 @@ if ($Action -in 'Preview','Register') {
         Assert-LocalBackupPath $Config
         if ([IO.Path]::GetExtension($Config) -ne '.json') { throw '設定は .json ファイルで指定してください。' }
     }
-    $commandLine=$prefix+$Config+'" -ScheduledAt '+$At
+    $backupAction=if ($DatabaseOnly) { 'DbBackup' } else { 'Backup' }
+    $preflight=if ($DatabaseOnly) { 'DbPreflight' } else { 'Preflight' }
+    $commandLine=$prefix+$backupAction+' -Config "'+$Config+'" -ScheduledAt '+$At
     if ($AllowStop) { $commandLine+=' -AllowStop' }
     if ($Action -eq 'Preview') {
         [pscustomobject]@{TaskName=$taskName;Day=$Day;At=$At;AllowStop=[bool]$AllowStop;Config=$Config;
+            DatabaseOnly=[bool]$DatabaseOnly;BackupAction=$backupAction;PreflightAction=$preflight;
             Preview=$true;Trigger='サインイン中・AC 電源使用時のみ';Arguments=$commandLine}
         return
     }
@@ -252,12 +268,17 @@ if (-not $registered) {
     if ($Action -eq 'Register') { throw '登録結果を確認できませんでした。' }
     [pscustomobject]@{TaskName=$taskName;Registered=$false}
 } elseif ($Action -eq 'Remove') {
-    if ($registered.State -notin 'Ready','Disabled') { throw '実行中または状態不明のタスクは解除できません。' }
+    if ($DatabaseOnly -and -not $registered.DatabaseOnly) { throw '既存の物理バックアップ予約は解除しませんでした。' }
+    if ($registered.Task.State -notin 'Ready','Disabled') { throw '実行中または状態不明のタスクは解除できません。' }
     Unregister-ScheduledTask -TaskName $taskName -TaskPath '\' -Confirm:$false
     if (Get-BackupScheduleTask) { throw '解除を確認できませんでした。' }
     [pscustomobject]@{TaskName=$taskName;Registered=$false}
 } else {
+    if ($Action -eq 'Register' -and $registered.Task.Actions[0].Arguments -cne $commandLine) {
+        throw '登録された引数が指定と異なります。予約内容を確認してください。'
+    }
     $info=Get-ScheduledTaskInfo -TaskPath '\' -TaskName $taskName
-    [pscustomobject]@{TaskName=$taskName;Registered=$true;State=$registered.State;Description=$registered.Description;
+    [pscustomobject]@{TaskName=$taskName;Registered=$true;State=$registered.Task.State;Description=$registered.Task.Description;
+        DatabaseOnly=$registered.DatabaseOnly;BackupAction=$registered.BackupAction;AllowStop=$registered.AllowStop;
         NextRunTime=$info.NextRunTime;LastRunTime=$info.LastRunTime;LastTaskResult=$info.LastTaskResult}
 }

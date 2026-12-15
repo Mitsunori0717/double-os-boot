@@ -21,6 +21,7 @@ try {
                 VMId=[guid]::NewGuid().ToString();VMName='EdgeBox';DiskGuid=[guid]::NewGuid().ToString()
                 SerialNumber='original';UniqueId='old';Size=8GB;LogicalSectorSize=512;Generation=2
                 ProcessorCount=2;MemoryStartup=2GB;DiskNumber=0
+                Networks=@()
                 Controller=[pscustomobject]@{Type='SCSI';ControllerNumber=0;ControllerLocation=0}
             }
             $script:argsSpare=@{Source=$script:src;DiskNumber=0;SerialNumber='replacement';UniqueId='new'}
@@ -34,10 +35,22 @@ try {
             $script:machines=@($script:originalVM)
             $script:attachments=@{}
             $script:cards=@([pscustomobject]@{Name='disconnected'})
+            $script:otherCards=@()
+            $script:trial=$null
+            $script:static='0200001234AB'
             $script:task='Disabled'
             $script:partsList=@([pscustomobject]@{DiskNumber=1;DriveLetter='C'})
             $script:events=@()
             $script:fault=''
+        }
+        function Use-StaticFixture {
+            $script:src.Networks=@([pscustomobject]@{
+                Name='Source';SwitchName='NotCopied';DynamicMacAddressEnabled=$false;MacAddress=$script:static
+            })
+        }
+        function Use-OtherVM {
+            $script:machines+=[pscustomobject]@{Name='Other';Id=[guid]::NewGuid().ToString();State='Off'}
+            $script:otherCards=@([pscustomobject]@{MacAddress='02-00-00-12-34-ab'})
         }
         function Use-RestoredFixture {
             $script:diskItem.PartitionStyle='GPT'
@@ -96,7 +109,28 @@ try {
             $script:events+='create'
             $script:trial
         }
-        function Get-VMNetworkAdapter($VM) { $script:cards }
+        function Get-VMNetworkAdapter($VM) {
+            if ($script:trial -and $VM.Id -eq $script:trial.Id) { $script:cards }
+            else { $script:otherCards }
+        }
+        function Add-VMNetworkAdapter($VM,$Name,$StaticMacAddress,$SwitchName) {
+            Check ($VM.Id -eq $script:trial.Id -and $VM.State -eq 'Off' -and !$script:cards.Count) 'no adapter added to another VM'
+            Check ($StaticMacAddress -ceq $script:static -and !$SwitchName -and $Name -eq 'EdgeBox-Isolated') 'only source address and no switch'
+            $script:cards=@([pscustomobject]@{
+                MacAddress=$StaticMacAddress;DynamicMacAddressEnabled=$false;Connected=$false
+                SwitchName='';SwitchId=[guid]::Empty;MacAddressSpoofing='On'
+            })
+            $script:events+='inherit'
+            if ($script:fault -eq 'switch') { $script:cards[0].SwitchName='external' }
+            if ($script:fault -eq 'wrong-mac') { $script:cards[0].MacAddress='020000009999' }
+            if ($script:fault -eq 'dynamic') { $script:cards[0].DynamicMacAddressEnabled=$true }
+        }
+        function Set-VMNetworkAdapter($VMNetworkAdapter,$MacAddressSpoofing) {
+            Check ($VMNetworkAdapter -eq $script:cards[0] -and $MacAddressSpoofing -ceq 'Off') 'only disabling spoofing'
+            $script:events+='spoofing-off'
+            if ($script:fault -ne 'spoofing') { $VMNetworkAdapter.MacAddressSpoofing='Off' }
+        }
+        function Connect-VMNetworkAdapter { throw 'Spare test failed: must not connect a switch' }
         function Remove-VMNetworkAdapter($VMNetworkAdapter) {
             $script:events+='remove-nic'
             if ($script:fault -ne 'network') { $script:cards=@() }
@@ -105,6 +139,10 @@ try {
             Check ($VM.Id -eq $script:trial.Id) 'only test firmware'
             if ($EnableSecureBoot) { $VM.SecureBoot=$EnableSecureBoot }
             if ($FirstBootDevice -and $script:fault -eq 'attached-after') { $script:diskItem.UniqueId='swapped' }
+            if ($FirstBootDevice -and $script:fault -eq 'late-nic') { $script:cards[0].Connected=$true }
+            if ($FirstBootDevice -and $script:fault -eq 'late-duplicate') { Use-OtherVM }
+            if ($FirstBootDevice -and $script:fault -eq 'late-original') { $script:machines+=$script:originalVM }
+            if ($FirstBootDevice -and $script:fault -eq 'late-enable') { $script:originalVM.AutomaticStartAction='Start' }
         }
         function Get-VMFirmware($VM) { $VM }
         function Add-VMHardDiskDrive($VM,$DiskNumber) {
@@ -114,9 +152,18 @@ try {
             if ($script:fault -eq 'extra') { $script:attachments[$VM.Id]+=[pscustomobject]@{Path='extra.vhdx'} }
         }
         function Start-VM($VM) {
-            Check ($VM.Id -eq $script:trial.Id -and $script:cards.Count -eq 0 -and $VM.SecureBoot -eq 'Off') 'isolated start'
+            Check ($VM.Id -eq $script:trial.Id -and $VM.SecureBoot -eq 'Off') 'isolated start'
+            if ($script:cards.Count) {
+                Check ($script:cards.Count -eq 1 -and $script:cards[0].MacAddress -ceq $script:static -and !$script:cards[0].Connected -and
+                    !$script:cards[0].SwitchName -and $script:cards[0].MacAddressSpoofing -eq 'Off') 'one disconnected source NIC'
+            }
             $script:events+='start'
             if ($script:fault -ne 'no-start') { $VM.State='Running' }
+            if ($script:fault -eq 'post-connected') { $script:cards[0].Connected=$true }
+            if ($script:fault -eq 'post-spoof') { $script:cards[0].MacAddressSpoofing='On' }
+            if ($script:fault -eq 'post-switch') { $script:cards[0].SwitchId=[guid]::NewGuid() }
+            if ($script:fault -eq 'post-duplicate') { Use-OtherVM }
+            if ($script:fault -eq 'post-extra') { $script:cards+=$script:cards[0].PSObject.Copy() }
         }
         function Remove-VM { throw 'Spare test failed: VM removal' }
         function Stop-VM { throw 'Spare test failed: VM stop' }
@@ -169,6 +216,59 @@ try {
         Check ($result.State -eq 'Running' -and $result.VMName -like 'EdgeBox-Isolated-*') 'post-write isolated test'
         Check (($script:events -join ',') -eq 'refresh,create,settings,remove-nic,attach,start') 'safe order'
         Check ($script:originalVM.State -eq 'Off') 'original guest remains off'
+        foreach ($change in @(
+            { $script:machines=@($script:originalVM) },
+            { $script:originalVM.Name='Other'; $script:machines=@($script:originalVM) },
+            { $script:originalVM.Id=[guid]::NewGuid().ToString(); $script:machines=@($script:originalVM) },
+            { $script:task='Ready' }, { $script:partsList[0].DiskNumber=0 },
+            { $script:diskItem.BusType='USB' }, { $script:diskItem.IsBoot=$true },
+            { $script:diskItem.LogicalSectorSize=4096 }, { $script:diskItem.Size=7GB },
+            { $script:diskItem.SerialNumber='original' }, { $script:diskItem.UniqueId='old' },
+            { $script:inventory+=[pscustomobject]@{Number=2;Guid=$script:src.DiskGuid} },
+            { $script:machines+=[pscustomobject]@{Name='EdgeBox-Isolated-other';Id='other'} },
+            { $script:machines+=[pscustomobject]@{Id='other'}; $script:attachments['other']=@([pscustomobject]@{DiskNumber=0}) },
+            { $clone=$script:diskItem.PSObject.Copy(); $clone.Number=5; $clone.UniqueId='two'; $clone.SerialNumber='another'; $script:inventory+=$clone }
+        )) {
+            Reset-Fixture; $script:machines=@(); $script:diskItem.IsOffline=$false; & $change
+            Reject { Prepare-SpareCandidate @argsSpare -NewHost } "new host $change"
+            Check (!$script:events.Count) 'no unsafe new host operation'
+        }
+        Reset-Fixture; $script:machines=@(); $script:diskItem.IsOffline=$false
+        Check (!(Get-SpareCandidate -Source $src -NewHost).Ready) 'new host preview'
+        Check ((Prepare-SpareCandidate @argsSpare -NewHost).Ready -and ($script:events -join ',') -eq 'offline') 'prepare on new host only'
+        foreach ($value in '','000000000000','not-a-mac','FFFFFFFFFFFF','010000000001','0200000000000') {
+            Reset-Fixture; Use-StaticFixture; $script:src.Networks[0].MacAddress=$value
+            Reject { Get-SpareCandidate -Source $src } 'reject invalid static address'
+        }
+        foreach ($isNew in $true,$false) {
+            Reset-Fixture; Use-StaticFixture; Use-RestoredFixture
+            if ($isNew) { $script:machines=@() }
+            $result=Start-SpareBootTest @argsSpare -NewHost:$isNew
+            Check ($result.NetworkAdapters -eq 1 -and ($script:events -join ',') -eq 'refresh,create,settings,remove-nic,inherit,spoofing-off,attach,start') 'isolated static NIC'
+            foreach ($case in 'switch','wrong-mac','dynamic','spoofing','late-nic','late-duplicate','post-connected','post-spoof','post-switch','post-duplicate','post-extra') {
+                Reset-Fixture; Use-StaticFixture; Use-RestoredFixture
+                if ($isNew) { $script:machines=@() }
+                $script:fault=$case
+                Reject { Start-SpareBootTest @argsSpare -NewHost:$isNew } $case
+                Check (('start' -in $script:events) -eq ($case -like 'post-*')) 'refuse before starting or detect drift after'
+            }
+            Reset-Fixture; Use-StaticFixture; Use-RestoredFixture
+            if ($isNew) { $script:machines=@(); $script:fault='late-original' } else { $script:fault='late-enable' }
+            Reject { Start-SpareBootTest @argsSpare -NewHost:$isNew } 'original VM changed'
+            Check ('start' -notin $script:events) 'never start after conflicting source'
+            Reset-Fixture; Use-StaticFixture
+            if ($isNew) { $script:machines=@() }
+            Use-OtherVM
+            Reject { Get-SpareCandidate -Source $src -NewHost:$isNew } 'same MAC belongs to other VM'
+            foreach ($fallback in 'dynamic','multiple') {
+                Reset-Fixture; Use-StaticFixture; Use-RestoredFixture
+                if ($isNew) { $script:machines=@() }
+                if ($fallback -eq 'dynamic') { $script:src.Networks[0].DynamicMacAddressEnabled=$true }
+                else { $script:src.Networks+=$script:src.Networks[0].PSObject.Copy() }
+                $result=Start-SpareBootTest @argsSpare -NewHost:$isNew
+                Check ($result.NetworkAdapters -eq 0 -and 'inherit' -notin $script:events) 'no inferred address'
+            }
+        }
         Write-Output "PASS spare checks=$script:checks (mock only)"
     }
 } finally { Remove-Module $module -Force }
