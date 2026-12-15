@@ -94,6 +94,11 @@ setup/engine/DEPLOY.md
 console/backup/README.md
 console/backup/btrfs_blocks.py
 console/backup/console.ps1
+console/backup/db_archive.py
+console/backup/db_btrfs.py
+console/backup/db_reader.py
+console/backup/portable.ps1
+console/backup/transfer.py
 console/backup/disk_io.py
 console/backup/edge-backup.ps1
 console/backup/ext_blocks.py
@@ -105,11 +110,15 @@ console/backup/spare.psm1
 console/backup/vm-guard.psm1
 console/backup/xfs_blocks.py
 dev/tests/test-backup-console.ps1
+dev/tests/test-backup-portable.ps1
 dev/tests/test-backup-recovery.ps1
 dev/tests/test-backup-schedule.ps1
 dev/tests/test-backup-spare.ps1
 dev/tests/test-backup-vm.ps1
 dev/tests/test_btrfs_blocks.py
+dev/tests/test_db_archive.py
+dev/tests/test_db_btrfs.py
+dev/tests/test_transfer.py
 dev/tests/test_ext_blocks.py
 dev/tests/test_image_stream.py
 dev/tests/test_restic_pipeline.py

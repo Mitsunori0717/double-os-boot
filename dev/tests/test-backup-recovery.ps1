@@ -50,6 +50,7 @@ function Reset-Fixture([switch]$Ready) {
         VMName='EdgeBox'; VMId='vm-A'; State='Running'; HostDir=$store; CpuPlan=@{Mode='full'}
         DiskGuid='gpt-A'; UniqueId='disk-A'; DiskNumber=0; SerialNumber='original'; Size=16384; LogicalSectorSize=512
         Generation=2; Controller=[pscustomobject]@{Type='SCSI';ControllerNumber=1;ControllerLocation=7}
+        Networks=@([pscustomobject]@{DynamicMacAddressEnabled=$false;MacAddress='020000000001'})
     }
     $script:registered=$true
     $script:driveId='original-drive'
@@ -72,7 +73,7 @@ function Reset-Fixture([switch]$Ready) {
         Source=$original.PSObject.Copy(); Snapshot=$sid; Digest=$hash; Auto=$automatic
         Tasks=@('CpuPartition-Boot','EdgeBox-PhysicalBackup'); Phase='ready'; Created=[DateTime]::UtcNow.ToString('o')
     }
-    $script:done=[pscustomobject]@{source=$source; snapshot=$sid; digest=$hash; spare=$spareDisk}
+    $script:done=[pscustomobject]@{source=$source.PSObject.Copy(); snapshot=$sid; digest=$hash; spare=$spareDisk}
     $script:fault=''
     $script:reads=0
     $script:changes=@()
@@ -102,7 +103,9 @@ function Move-Item($LiteralPath,$Destination) {
 function Get-VerifiedImage($Id) {
     Check ($Id -ceq $sid) 'verify exact selected generation'
     if ($script:fault -eq 'verify') { throw 'invalid image' }
-    [pscustomobject]@{digest=$hash;header=@{source=$source}}
+    $script:verified=$true
+    $digest=if ($script:fault -eq 'digest') { 'wrong' } else { $hash }
+    [pscustomobject]@{digest=$digest;header=@{source=$script:source}}
 }
 function Get-BackupTarget($ProjectRoot) {
     if (!$script:registered) { throw 'disk is not attached' }
@@ -229,6 +232,7 @@ function Invoke-Worker($Parameters) {
 }
 function Start-SpareBootTest($Source,$DiskNumber,$SerialNumber,$UniqueId) {
     Check ($Source.VMId -eq 'vm-A' -and $DiskNumber -eq 0 -and $SerialNumber -ceq 'spare' -and $UniqueId -ceq 'disk-B') 'boot restored copy'
+    Check ($script:verified -and $Source -eq $script:source -and $Source.Networks[0].MacAddress -ceq '020000000001') 'only newly verified image supplies adapter'
     $script:changes+='boot'
     if ($script:fault -eq 'boot') { throw 'boot rejected' }
     [pscustomobject]@{VMName='test-isolated'}
@@ -240,6 +244,7 @@ function Start-Process($FilePath,$ArgumentList) {
 function Run-Step($Action,[string[]]$Answers=@(),$Expected='', $Reject='',
                  [string]$Snapshot=$sid,[int]$DiskNumber=0,[switch]$NoDisk) {
     $diskSelected=-not $NoDisk
+    $script:verified=$false
     $script:inputQueue=[Collections.Generic.Queue[string]]::new()
     foreach ($a in $Answers) { $script:inputQueue.Enqueue($a) }
     $script:changes=@()
@@ -383,6 +388,20 @@ try {
     Run-Step Restore @('PREPARE','ERASE spare') 'prepare,write'
     Run-Step CancelSwap -Reject '復元を開始'
     Run-Step BootTest NO -Reject '入力'
+    $script:fault='verify'
+    Run-Step BootTest -Reject 'invalid image'
+    $script:fault='digest'
+    Run-Step BootTest -Reject '保存内容'
+    $script:fault=''
+    $script:source.DiskGuid='other-gpt'
+    Run-Step BootTest -Reject 'DiskGuid'
+    $script:source.DiskGuid='gpt-A'
+    # Neither a changed receipt nor an edited exchange record can choose a MAC.
+    $done.source.Networks=@([pscustomobject]@{DynamicMacAddressEnabled=$false;MacAddress='020000000099'})
+    Save-Fixture $bootFile $done
+    $changed=Get-Content -LiteralPath $swapFile -Raw | ConvertFrom-Json
+    $changed.Source.Networks=@([pscustomobject]@{DynamicMacAddressEnabled=$false;MacAddress='020000000098'})
+    Save-Fixture $swapFile $changed
     $script:fault='boot'
     Run-Step BootTest BOOT boot 'boot rejected'
     $script:fault=''

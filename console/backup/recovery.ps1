@@ -206,6 +206,18 @@ function Undo-SwapHold($Marker) {
     Move-Item -LiteralPath $swapFile -Destination ($swapFile+'.cancelled-'+[guid]::NewGuid().ToString('N'))
     Write-Host '元SSDの接続とVMの状態を確認し、自動起動設定を戻しました。'
 }
+function Get-VerifiedSwapSource($Marker) {
+    # Only the authenticated image header supplies VM settings, including the
+    # static NIC address. Local receipts identify the generation and spare.
+    $image=Get-VerifiedImage $Marker.Snapshot
+    if (!$Marker.Digest -or $Marker.Digest -cne $image.digest) { throw '交換記録と保存内容が一致しません。' }
+    foreach ($key in 'VMId','VMName','DiskGuid','UniqueId','SerialNumber','Size','LogicalSectorSize','Generation') {
+        if (!$Marker.Source.$key -or [string]$image.header.source.$key -cne [string]$Marker.Source.$key) {
+            throw "交換記録と保存内容が一致しません ($key)。"
+        }
+    }
+    $image.header.source
+}
 function Invoke-Recovery {
     $created=$false
     $guard=[Threading.Mutex]::new($true,'Global\EdgeBoxPhysicalBackup',[ref]$created)
@@ -234,9 +246,12 @@ function Invoke-Recovery {
                 $hold.Source.VMId -ne $done.source.VMId -or $hold.Source.UniqueId -ne $done.source.UniqueId) {
                 throw '交換記録と復元の完了記録が一致しません。'
             }
-            Write-Warning "予備SSD $($done.spare.SerialNumber) をLANから隔離した新しいVMで起動します。"
+            $source=Get-VerifiedSwapSource $hold
+            Write-Warning "予備SSD $($done.spare.SerialNumber) を新しい隔離 VM で起動します。起動すると SSD の内容が変わります。"
+            Write-Warning '保存済みの固定仮想 NIC が 1 本なら、未接続のまま引き継ぎます。仮想スイッチや LAN には接続しません。'
+            Write-Warning '元 VM は停止したままにしてください。試験 VM と同時には運用できません。'
             Confirm-BackupStep 'BOOT'
-            $boot=Start-SpareBootTest -Source $done.source -DiskNumber $done.spare.Number -SerialNumber $done.spare.SerialNumber -UniqueId $done.spare.UniqueId
+            $boot=Start-SpareBootTest -Source $source -DiskNumber $done.spare.Number -SerialNumber $done.spare.SerialNumber -UniqueId $done.spare.UniqueId
             $boot | Format-List | Out-Host
             Write-Host 'VMの電源が入りました。起動画面と認証を確認し、試験後はゲストから正常終了してください。'
             Start-Process -FilePath "$env:SystemRoot\System32\vmconnect.exe" -ArgumentList @('localhost',$boot.VMName)
@@ -249,10 +264,7 @@ function Invoke-Recovery {
         if ($Action -ne 'Restore' -or !$diskSelected -or $candidate.Number -ne $DiskNumber) {
             throw '予備SSDのディスク番号を確認してください。'
         }
-        $verified=Get-VerifiedImage $Snapshot
-        if ($hold.Digest -ne $verified.digest -or $verified.header.source.VMId -ne $hold.Source.VMId -or
-            $verified.header.source.UniqueId -ne $hold.Source.UniqueId) { throw '交換記録と保存内容が一致しません。' }
-        $source=$verified.header.source
+        $source=Get-VerifiedSwapSource $hold
         if (!$candidate.Ready) {
             if ($candidate.NeedsDetach) { throw '元 VM のディスク登録が変わりました。' }
             Write-Warning "準備のため次の操作を行います。$($candidate.Reason)"

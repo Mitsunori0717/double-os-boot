@@ -44,6 +44,7 @@ REQUIRED_GROUPS = {
                                       'cpu-partition.ps1', 'cpu-tool.psm1', 'cpu-ui-theme.ps1'),
     'console/backup': ('console.ps1', 'edge-backup.ps1', 'vm-guard.psm1', 'spare.psm1',
                        'schedule.ps1', 'recovery.ps1', 'repository.py', 'disk_io.py',
+                       'db_archive.py', 'db_btrfs.py', 'db_reader.py', 'portable.ps1', 'transfer.py',
                        'image_stream.py', 'ext_blocks.py', 'xfs_blocks.py', 'btrfs_blocks.py', 'README.md'),
     'dev/tests': ('test_package.py',),
 }
