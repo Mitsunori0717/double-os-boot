@@ -108,9 +108,10 @@ function Get-ProjectAccess([string]$Root,[string]$Sid,[switch]$Verify) {
             }
         } else {
             $expected=if ($item.PSIsContainer) { $standard } else { $file }
-            # CPU 計画には管理者のフル制御だけを明示した既存ファイルもある。この ACE は残す。
-            $cpuGrant=($path -eq "$Root\windows-cpu-partition\cpu-partition.json" -and
-                $sddl -ceq $file.Replace('D:AI','D:AI(A;;FA;;;BA)'))
+            # 起動時の CPU 計画保存により SYSTEM と管理者の明示 ACE が残る。このファイルだけ許容する。
+            $cpuGrant=($path -in @("$Root\windows-cpu-partition\cpu-partition.json",
+                                    "$Root\console\windows-cpu-partition\cpu-partition.json") -and
+                ($sddl -creplace '^D:AI(?:\(A;;FA;;;(?:BA|SY)\)){1,2}', 'D:AI') -ceq $file)
             if ($sddl -cne $expected -and -not $cpuGrant) {
                 throw "標準の継承権限と異なります。個別設定は自動変更できません。$path"
             }
