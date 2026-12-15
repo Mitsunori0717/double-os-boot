@@ -46,3 +46,6 @@ console/windows-host/vm-create-safety.psm1
 console/windows-host/shutdown-diagnostics.ps1
 console/windows-host/99-fix-black-screen.ps1
 console/windows-host/fix-black-screen.cmd
+# Edge Box の物理バックアップ
+start.cmd
+console/backup/

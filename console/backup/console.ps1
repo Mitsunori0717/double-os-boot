@@ -1,0 +1,243 @@
+﻿#requires -Version 5.1
+# Edge Box の物理バックアップ。各処理の対象照合と最終確認は共通の CLI に任せる。
+[CmdletBinding()]
+param()
+$ErrorActionPreference = 'Stop'
+$env:EDGEBOX_PROGRESS = '1'
+$program = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+$config = Join-Path $env:LOCALAPPDATA 'EdgeBoxBackup\config.json'
+
+function Invoke-ConsoleAction([string]$Action, [string[]]$Options = @()) {
+    $file = if ($Action -in 'Status','Preview','Register','Remove','Protect') { 'schedule.ps1' } else { 'edge-backup.ps1' }
+    $entry = Join-Path $PSScriptRoot $file
+    & $program -NoProfile -ExecutionPolicy Bypass -File $entry -Action $Action -Config $config @Options
+    if ($LASTEXITCODE -ne 0) { throw "処理を完了できませんでした ($Action / $LASTEXITCODE)。上のメッセージをご確認ください。" }
+}
+
+function Read-ConsoleInput([string]$Prompt) {
+    $value = Read-Host $Prompt
+    if ($null -eq $value) { throw '入力できません。' }
+    return $value.Trim()
+}
+
+function Initialize-ConsoleBackup {
+    if (Test-Path -LiteralPath $config) { throw '設定済みです。変更には「C」を使ってください。' }
+    $defaultRepo = Join-Path $HOME 'EdgeBox-Backups'
+    Write-Host "保存先の初期値  $defaultRepo" -ForegroundColor Cyan
+    Write-Host '存在するフォルダーの中に、新しく作成する保存先フォルダー名を指定します。'
+    Write-Host 'PC本体の故障に備えるには外付けSSDや別の機器を選んでください。'
+    $repo = Read-ConsoleInput '保存先の絶対パス（Enter で初期値）'
+    if (-not $repo) { $repo = $defaultRepo }
+    if ($repo -notmatch '^(?:[a-z]:\\|\\\\[^\\]+\\[^\\]+)' -or $repo -match '["<>|*?\x00-\x1f]' -or
+        $repo -match '^\\\\[?.]\\') { throw 'ドライブ文字または共有名から始まる絶対パスを指定してください。' }
+    Write-Host '  1    使用領域を優先。判定できない区画は全領域を保存'
+    Write-Host '  2    SSDの全領域を保存'
+    $mode = switch (Read-ConsoleInput '保存方式（Enter で中止）') {
+        '1' { 'Used' }
+        '2' { 'Full' }
+    }
+    if (-not $mode) { return }
+    Write-Host "  $mode   $repo" -ForegroundColor Cyan
+    if ((Read-ConsoleInput '初期設定を作成する場合は Y') -eq 'Y') {
+        Invoke-ConsoleAction Init @('-Repository',$repo,'-Mode',$mode)
+    }
+}
+
+function Read-BackupConsent {
+    Write-Host '  1    すでに停止しているときだけ取得'
+    Write-Host '  2    稼働中なら正常停止し、取得後に起動し直す' -ForegroundColor Yellow
+    Write-Host '       停止中は収集が途切れます。Windowsは終了しないでください。' -ForegroundColor Yellow
+    return (Read-ConsoleInput '停止条件（Enter で中止）')
+}
+
+function Invoke-ConsoleBackup {
+    $choice = Read-BackupConsent
+    if ($choice -notin '1','2') { return }
+    $parameters = @()
+    if ($choice -eq '2') { $parameters += '-AllowStop' }
+    if ((Read-ConsoleInput '今すぐ開始する場合は BACKUP') -ne 'BACKUP') { return }
+    Invoke-ConsoleAction Backup $parameters
+}
+
+function Invoke-ConsoleSnapshot([string]$Action) {
+    $entries = @(Invoke-ConsoleAction List)
+    $ids = @()
+    foreach ($line in $entries) {
+        if ($line -match ' ([a-f0-9]{64})$') {
+            $ids += $Matches[1]
+            Write-Host ("  [{0}] {1}" -f $ids.Count,$line) -ForegroundColor Cyan
+        } else { Write-Host $line }
+    }
+    if (!$entries.Count) { Write-Host '一覧に世代がない場合は、先に 4 でバックアップを作成してください。' }
+    $id = Read-ConsoleInput '対象の番号または保存ID（64桁、Enter で中止）'
+    if (-not $id) { return }
+    if ($id -match '^[1-9][0-9]{0,5}$' -and [int]$id -le $ids.Count) {
+        $id = $ids[[int]$id - 1]
+        Write-Host ("選択した世代  "+$id) -ForegroundColor Cyan
+    }
+    if ($id -notmatch '^[a-f0-9]{64}$') { throw '世代IDを省略せず入力してください。' }
+    $parameters = @('-Snapshot',$id.ToLowerInvariant())
+    if ($Action -eq 'PrepareSwap') {
+        Write-Host '元の Edge Box を正常停止し、自動起動を保留して元SSDのVM接続を外します。' -ForegroundColor Yellow
+        Write-Host 'ディスク交換前の中止には「B」を使えます。' -ForegroundColor Yellow
+        if ((Read-ConsoleInput '交換を準備する場合は SWAP') -ne 'SWAP') { return }
+    }
+    if ($Action -eq 'Restore') {
+        Invoke-ConsoleAction Candidates $parameters
+        Write-Host '復元先のSSDは全内容が消えます。予備SSDの容量とシリアル番号を確認してください。' -ForegroundColor Red
+        $disk = Read-ConsoleInput '予備SSDのディスク番号（Enter で中止）'
+        if (-not $disk) { return }
+        if ($disk -notmatch '^(0|[1-9][0-9]{0,8})$') { throw 'ディスク番号が正しくありません。' }
+        if ((Read-ConsoleInput "ディスク $disk への復元確認に進む場合は RESTORE") -ne 'RESTORE') { return }
+        $parameters += @('-DiskNumber',$disk)
+    }
+    Invoke-ConsoleAction $Action $parameters
+}
+
+function Set-ConsoleSchedule {
+    Invoke-ConsoleAction Status
+    Write-Host '  1    新規登録     2    解除     3    配置先の権限を保護     Enter    戻る'
+    $action = Read-ConsoleInput '定期予約'
+    if ($action -eq '2') {
+        if ((Read-ConsoleInput '予約を解除する場合は REMOVE') -eq 'REMOVE') { Invoke-ConsoleAction Remove }
+        return
+    }
+    if ($action -eq '3') {
+        Write-Host 'プロジェクト全体のアクセス権に影響します。他の一般ユーザーからの変更を制限する場合だけ使用します。' -ForegroundColor Yellow
+        Invoke-ConsoleAction Protect
+        return
+    }
+    if ($action -ne '1') { return }
+    Write-Host '現在の管理者がサインイン中で、AC電源使用時のみ開始します。' -ForegroundColor Yellow
+    Write-Host '  1 月    2 火    3 水    4 木    5 金    6 土    7 日    8 毎日'
+    $days = 'Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday','Daily'
+    $selection = Read-ConsoleInput '曜日（Enter で中止）'
+    if ($selection -notmatch '^[1-8]$') { return }
+    $at = Read-ConsoleInput '開始時刻（24時間制 HH:mm、Enter で中止）'
+    if (-not $at) { return }
+    if ($at -notmatch '^([01][0-9]|2[0-3]):[0-5][0-9]$') { throw '時刻は 02:00 の形式で入力してください。' }
+    $choice = Read-BackupConsent
+    if ($choice -notin '1','2') { return }
+    $parameters = @('-Day',$days[[int]$selection-1],'-At',$at)
+    if ($choice -eq '2') { $parameters += '-AllowStop' }
+    Invoke-ConsoleAction Preview $parameters
+    if ((Read-ConsoleInput 'この内容で登録する場合は APPLY') -eq 'APPLY') {
+        Invoke-ConsoleAction Register $parameters
+    }
+}
+
+function Edit-ConsoleSettings {
+    $file = Get-Item -LiteralPath $config
+    if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw '通常の設定ファイルだけ編集できます。'
+    }
+    $original = [IO.File]::ReadAllText($config)
+    $settings = $original | ConvertFrom-Json
+    $fields = @(
+        @('Mode','保存方式  Used / Full'),
+        @('Compression','圧縮  auto / fastest / better / max'),
+        @('Threads','処理スレッド数  1～16',1,16),
+        @('ReserveGiB','確保する空き容量  10～4096 GiB',10,4096),
+        @('MaxMinutes','取得時間の上限  5～1440分',5,1440)
+    )
+    Write-Host "設定ファイル  $config" -ForegroundColor Cyan
+    for ($i=0; $i -lt $fields.Count; $i++) {
+        $key = $fields[$i][0]
+        if ($null -eq $settings.$key) { throw "設定ファイルに $key がありません。" }
+        Write-Host ('  {0}    {1,-18} {2}' -f ($i+1),$key,$settings.$key)
+    }
+    $edit = Read-ConsoleInput '変更する番号（Enter で戻る）'
+    if ($edit -notmatch '^[1-5]$') { return }
+    $field = $fields[[int]$edit-1]
+    $key = $field[0]
+    $value = Read-ConsoleInput ($field[1]+'（Enter で中止）')
+    if (-not $value) { return }
+    if ($key -eq 'Mode') {
+        if ($value -cnotin 'Used','Full') { throw 'Used または Full を指定してください。' }
+    } elseif ($key -eq 'Compression') {
+        if ($value -cnotin 'auto','fastest','better','max') { throw '圧縮方式が正しくありません。' }
+    } else {
+        if ($value -notmatch '^[0-9]{1,4}$' -or [int]$value -lt $field[2] -or [int]$value -gt $field[3]) {
+            throw '指定した値が範囲外です。'
+        }
+        $value = [int]$value
+    }
+    if ((Read-ConsoleInput "$key を $value に変更する場合は SAVE") -ne 'SAVE') { return }
+    $settings.$key = $value
+    $temp = $config + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+    try {
+        [IO.File]::WriteAllText($temp, ($settings | ConvertTo-Json -Depth 32), [Text.UTF8Encoding]::new($false))
+        if ([IO.File]::ReadAllText($config) -cne $original) { throw '編集中に設定が変わりました。やり直してください。' }
+        [IO.File]::Replace($temp, $config, [Management.Automation.Language.NullString]::Value)
+    } finally {
+        if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
+    }
+    Write-Host '設定を保存しました。次回の実行から適用します。' -ForegroundColor Green
+}
+
+function Show-BackupMenu {
+    Write-Host ''
+    Write-Host '  Edge Box    |    物理SSD バックアップ' -ForegroundColor Cyan
+    Write-Host '  ------------------------------------------------------------' -ForegroundColor DarkGray
+    if (Test-Path -LiteralPath $config -PathType Leaf) {
+        Write-Host "  設定  $config" -ForegroundColor Gray
+        $current=Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json
+        Write-Host "  保存  $($current.Repository)    $($current.Mode) / $($current.Compression)" -ForegroundColor Gray
+        Write-Host '  復号鍵 repository.key は設定ファイルと同じ場所にあります。別媒体にも保管してください。' -ForegroundColor Yellow
+    } else {
+        Write-Host '  未設定    初回は「1」で保存先と保存方式を設定してください。' -ForegroundColor Yellow
+    }
+    Write-Host ''
+    Write-Host '  1    初期設定              2    SSDの使用量と形式を調査'
+    Write-Host '  3    事前検査              4    今すぐバックアップ' -ForegroundColor Green
+    Write-Host '  5    世代一覧              6    1世代を検証'
+    Write-Host '  V    保管先の全データを検証'
+    Write-Host ''
+    Write-Host '  復旧    元のSSDと予備SSDを取り違えないようにしてください。' -ForegroundColor Yellow
+    Write-Host '  7    交換準備              8    予備SSDの候補を確認'
+    Write-Host '  9    予備SSDへ復元         A    隔離環境で起動試験' -ForegroundColor Yellow
+    Write-Host '  B    交換前の中止と復帰'
+    Write-Host ''
+    Write-Host '  C    設定を表示・編集      T    定期予約の確認・登録・解除'
+    Write-Host '  Q    終了'
+    Write-Host ''
+}
+
+function Start-BackupMenu {
+    while ($true) {
+        Show-BackupMenu
+        $choice = Read-ConsoleInput 'メニュー'
+        try {
+            switch ($choice) {
+                '1' { Initialize-ConsoleBackup }
+                '2' { Invoke-ConsoleAction Inspect }
+                '3' { Invoke-ConsoleAction Preflight }
+                '4' { Invoke-ConsoleBackup }
+                '5' { Invoke-ConsoleAction List }
+                '6' { Invoke-ConsoleSnapshot Verify }
+                'V' {
+                    Write-Host '保管先の全データを読み戻すため、時間がかかります。' -ForegroundColor Yellow
+                    if ((Read-ConsoleInput '検証する場合は Y') -eq 'Y') { Invoke-ConsoleAction Check }
+                }
+                '7' { Invoke-ConsoleSnapshot PrepareSwap }
+                '8' { Invoke-ConsoleSnapshot Candidates }
+                '9' { Invoke-ConsoleSnapshot Restore }
+                'A' {
+                    Write-Host '復元したSSDを隔離環境で起動します。起動中はSSDに書き込みが発生します。' -ForegroundColor Yellow
+                    if ((Read-ConsoleInput '起動試験に進む場合は TEST') -eq 'TEST') { Invoke-ConsoleAction BootTest }
+                }
+                'B' {
+                    Write-Host '元SSDの識別情報を確認し、元のVMへ接続を戻します。' -ForegroundColor Yellow
+                    if ((Read-ConsoleInput '交換準備を中止する場合は CANCEL') -eq 'CANCEL') { Invoke-ConsoleAction CancelSwap }
+                }
+                'C' { Edit-ConsoleSettings }
+                'T' { Set-ConsoleSchedule }
+                'Q' { return }
+                default { continue }
+            }
+        } catch { Write-Host $_.Exception.Message -ForegroundColor Red }
+        $null = Read-ConsoleInput 'Enter でメニューに戻る'
+    }
+}
+
+Start-BackupMenu

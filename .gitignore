@@ -30,3 +30,9 @@ __pycache__/
 *.zip
 *.exe
 validation-results/
+
+console/backup/*.json
+console/backup/*.key
+console/backup/*.log
+console/backup/*.tmp
+console/backup/*.ebk

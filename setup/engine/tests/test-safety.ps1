@@ -345,7 +345,9 @@ try {
         Copy-Item (Join-Path $project 'console\windows-host\shutdown-diagnostics.ps1') $fixture
         Set-Content (Join-Path $temp 'shutdown-log.txt') @('2026-02-01 01:02:00 Edge Box の停止を確認: 9.5 秒','personal text MUST_NOT_LEAK') -Encoding UTF8
         function New-TestEvent($Record,[int]$Id,[string]$Provider,[int]$Second) {
-            [pscustomobject]@{RecordId=$Record;Id=$Id;ProviderName=$Provider;TimeCreated=([datetime]'2026-02-01').AddSeconds($Second)}
+            $eventRecord=[pscustomobject]@{RecordId=$Record;Id=$Id;ProviderName=$Provider;TimeCreated=([datetime]'2026-02-01').AddSeconds($Second)}
+            $eventRecord | Add-Member ScriptMethod ToXml { '<Event><EventData><Data Name="param1">fixture.exe</Data></EventData></Event>' }
+            $eventRecord
         }
         $kernel='Microsoft-Windows-Kernel-General'
         $events=@(

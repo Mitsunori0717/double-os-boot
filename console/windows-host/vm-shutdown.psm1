@@ -71,7 +71,9 @@ function Wait-EdgeBoxShutdown {
           [string]$ExpectedVmId='',
           [ValidateRange(1,1800)][int]$TimeoutSec=180,
           [scriptblock]$Log={param($m) Write-Host $m},
-          [scriptblock]$AfterRequest={}, [string]$NextAction, [switch]$PassThruId, [switch]$ManualStop)
+          [scriptblock]$AfterRequest={}, [string]$NextAction, [switch]$PassThruId, [switch]$ManualStop,
+          [ref]$RequestIssued)
+    if ($RequestIssued) { $RequestIssued.Value=$false }
     $job=$null; $progress=$null
     try {
         if ($NextAction) { $progress=Start-EdgeBoxShutdownProgress $NextAction }
@@ -99,6 +101,8 @@ function Wait-EdgeBoxShutdown {
             & $Log 'Edge Box へ正常終了を要求します。'
             # 同期 Stop-VM では呼出し自体の待ち時間が上限に含まれなかった。要求時から計測する。
             $job=Stop-VM -VM $vm -AsJob -Confirm:$false -ErrorAction Stop
+            # 直後に VM の状態が変わっても、この処理が要求を発行した事実を呼出し元に残す。
+            if ($RequestIssued) { $RequestIssued.Value=$true }
         }
         & $AfterRequest $vm
         do {

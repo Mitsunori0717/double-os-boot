@@ -1,0 +1,221 @@
+﻿#requires -Version 5.1
+# Use only in-memory tasks and ACLs. No live preflight, permission changes or VM calls.
+$ErrorActionPreference='Stop'
+$source=Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'console\backup\schedule.ps1'
+$script:checks=0
+function Check($ok,$label) {
+    if (-not $ok) { throw "Schedule test failed: $label" }
+    $script:checks++
+}
+function Refuses([scriptblock]$op,$label) {
+    $failed=$false
+    try { & $op | Out-Null } catch { $failed=$true }
+    Check $failed $label
+}
+
+# Exercise the real registration guard against a synthetic ACL. No ACL changes.
+& {
+    $null=. $source -Action Preview
+    function Get-Acl($LiteralPath) {
+        $acl=[Security.AccessControl.FileSecurity]::new()
+        $who=[Security.Principal.SecurityIdentifier]::new('S-1-5-11')
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($who, 'Modify', 'Allow'))
+        $acl
+    }
+    $reason=''
+    try { Assert-ProtectedBackupFile ([IO.Path]::GetFullPath($source)) } catch { $reason=$_.Exception.Message }
+    Check ($reason.Contains('未登録') -and $reason.Contains('schedule.ps1') -and $reason.Contains('再登録')) 'actionable protection error'
+}
+
+# Remove only the environment probes. All argument handling and task logic stay in the script.
+$errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$null,[ref]$errors)
+if ($errors.Count) { throw ($errors|Out-String) }
+$code=$ast.Extent.Text.Replace('$PSScriptRoot','$fixturePath')
+$fixturePath='C:\App Data\Edge Box'
+$probes=@('Get-BackupOperator','Assert-ProtectedBackupFile','Invoke-BackupPreflight','Save-ProjectAccess')
+$functions=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$true))
+foreach ($name in $probes) {
+    $def=@($functions | Where-Object Name -eq $name)
+    if ($def.Count -ne 1) { throw "Missing test seam $name" }
+    $code=$code.Replace($def[0].Extent.Text,'')
+}
+$code=$code.Replace('Set-Acl -LiteralPath','Set-FixtureAcl -LiteralPath')
+if ($code -match 'function Invoke-BackupPreflight|Set-Acl|function Save-ProjectAccess') { throw 'Unexpected live operations' }
+$schedule=[scriptblock]::Create($code)
+$script:operator=$true
+$script:protected=$true
+$script:preflightOK=$true
+$script:preflights=0
+$script:registered=0
+$script:removed=0
+$script:existing=$null
+function Get-BackupOperator { if (-not $script:operator) { throw 'Not admin' }; 'local\operator' }
+function Assert-ProtectedBackupFile($path) { if (-not $script:protected) { throw 'Unprotected' } }
+function Invoke-BackupPreflight { $script:preflights++; if (-not $script:preflightOK) { throw 'Preflight failed' } }
+function Get-ScheduledTask { param($TaskPath) $script:existing | Where-Object { $null -ne $_ } }
+function Get-ScheduledTaskInfo { param($TaskPath,$TaskName) [pscustomobject]@{LastTaskResult=0} }
+function New-ScheduledTaskTrigger {
+    param([switch]$Daily,[switch]$Weekly,[DayOfWeek]$DaysOfWeek,[datetime]$At)
+    [pscustomobject]$PSBoundParameters
+}
+function New-ScheduledTaskPrincipal { param($UserId,$LogonType,$RunLevel) [pscustomobject]$PSBoundParameters }
+function New-ScheduledTaskSettingsSet {
+    param([switch]$DisallowDemandStart,[switch]$DisallowHardTerminate,[switch]$DontStopIfGoingOnBatteries,
+        [switch]$StartWhenAvailable,[switch]$WakeToRun,$MultipleInstances,$ExecutionTimeLimit)
+    [pscustomobject]$PSBoundParameters
+}
+function New-ScheduledTaskAction { param($Execute,$Argument,$WorkingDirectory) [pscustomobject]@{Execute=$Execute;Arguments=$Argument} }
+function Register-ScheduledTask {
+    param($TaskPath,$TaskName,$Action,$Trigger,$Settings,$Principal,$Description,[switch]$Force)
+    if ($Force -or $TaskPath -ne '\') { throw 'Must not overwrite other tasks' }
+    $script:registered++
+    $script:existing=[pscustomobject]@{TaskName=$TaskName;Actions=@($Action);State='Ready';Description=$Description;
+        Trigger=$Trigger;Settings=$Settings;Principal=$Principal}
+}
+function Unregister-ScheduledTask {
+    param($TaskPath,$TaskName,[switch]$Confirm)
+    if ($TaskPath -ne '\' -or $TaskName -ne 'EdgeBox-PhysicalBackup') { throw 'Unexpected task' }
+    $script:removed++;$script:existing=$null
+}
+
+$configFile='C:\Backup data\Edge Box\settings.json'
+$preview=& $schedule
+Check ($preview.Preview -and -not $preview.AllowStop -and $preview.Day -eq 'Sunday' -and $script:registered -eq 0) 'default preview'
+foreach ($path in @('settings.json','\\share\backup\settings.json','C:\a.exe','C:\x" -AllowStop -Config "y.json',
+    'C:\%TEMP%\x.json','C:\a\..\x.json','C:\x:stream.json',"C:\x$([char]10)y.json")) {
+    Refuses { & $schedule -Config $path } "invalid config $path"
+}
+foreach ($bad in @('24:00','03:60','1:30','01:00 -AllowStop')) { Refuses { & $schedule -At $bad } 'invalid time' }
+Refuses { & $schedule -Action Register -At 01:00 } 'missing config'
+Refuses { & $schedule -Action Register -Config $configFile } 'missing time'
+$configured=@{Action='Register';Config=$configFile;At='04:37';Day='Tuesday'}
+$script:operator=$false
+Refuses { & $schedule @configured } 'operator required'
+$script:operator=$true
+$script:protected=$false
+Refuses { & $schedule @configured } 'protected files required'
+$script:protected=$true
+$script:preflightOK=$false
+Refuses { & $schedule @configured } 'preflight required'
+Check ($script:registered -eq 0 -and $script:preflights -eq 1) 'blocked registrations do not mutate'
+$script:preflightOK=$true
+$result=& $schedule @configured
+$t=$script:existing
+Check ($result.Registered -and $script:preflights -eq 2) 'preflight and registration'
+Check ($t.Trigger.Weekly -and $t.Trigger.DaysOfWeek -eq 'Tuesday' -and $t.Trigger.At.DayOfWeek -eq 'Tuesday' -and $t.Trigger.At.ToString('HH:mm') -eq '04:37') 'weekly trigger'
+Check ($t.Actions[0].Arguments.EndsWith('-Action Backup -Config "'+$configFile+'" -ScheduledAt 04:37')) 'quoted config and no implicit stop'
+Check ($t.Principal.LogonType -eq 'Interactive' -and $t.Principal.UserId -eq 'local\operator' -and $t.Principal.RunLevel -eq 'Highest') 'interactive admin only'
+Check ($t.Settings.MultipleInstances -eq 'IgnoreNew' -and $t.Settings.ExecutionTimeLimit -eq [TimeSpan]::Zero) 'non-overlap and no timeout'
+Check ($t.Settings.DisallowHardTerminate -and $t.Settings.DontStopIfGoingOnBatteries -and $t.Settings.DisallowDemandStart -and -not $t.Settings.StartWhenAvailable -and -not $t.Settings.WakeToRun) 'no forced termination or catch-up'
+Refuses { & $schedule @configured } 'no overwrite'
+$t.State='Running'
+Refuses { & $schedule -Action Remove } 'running task kept'
+$t.State='Ready'
+$original=$t.Description
+$t.Description='another task'
+Refuses { & $schedule -Action Remove } 'foreign task kept'
+$t.Description=$original
+Check ((& $schedule -Action Status).Registered -and $script:removed -eq 0) 'status only'
+Check (-not (& $schedule -Action Remove).Registered -and $script:removed -eq 1) 'idle removal'
+$null=& $schedule -Action Register -At 00:00 -Day Daily -Config $configFile -AllowStop
+Check ($script:existing.Trigger.Daily -and $script:existing.Actions[0].Arguments.EndsWith('-ScheduledAt 00:00 -AllowStop')) 'daily with explicit stop'
+
+& {
+    $fixturePath='C:\double-os-boot\console\backup'
+    $root='C:\double-os-boot'
+    $request=@{Action='Protect';Config='C:\Private\EdgeBoxBackup\config.json'}
+    $dirRules='D:AI(A;OICIID;FA;;;BA)(A;OICIID;FA;;;SY)(A;OICIID;0x1200a9;;;BU)(A;ID;0x1301bf;;;AU)(A;OICIIOID;SDGXGWGR;;;AU)'
+    $fileRules='D:AI(A;ID;FA;;;BA)(A;ID;FA;;;SY)(A;ID;0x1200a9;;;BU)(A;ID;0x1301bf;;;AU)'
+    $operatorSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $fx=@{RootRules=$dirRules;FileRules=$fileRules;Owner='BA';Link=$false;Reply='PROTECT';Prompts=0;
+        Saves=0;Writes=0;Saved=$null;Applied=$null;BackupError=$false;Change=$false;Inherit=$true;Messages=@()}
+    function Write-Host($Object) { $fx.Messages+=$Object }
+    function Read-Host($Prompt) { $fx.Prompts++; $fx.Reply }
+    function Get-Item($LiteralPath,[switch]$Force) {
+        if ($LiteralPath -ne $root) { throw 'Unexpected ACL path' }
+        [pscustomobject]@{FullName=$root;PSIsContainer=$true;LinkType=$null;Attributes='Directory'}
+    }
+    function Get-ChildItem($LiteralPath,[switch]$Force) {
+        if ($LiteralPath -ne $root) { throw 'Unexpected traversal' }
+        [pscustomobject]@{FullName="$fixturePath\edge-backup.ps1";PSIsContainer=$false;LinkType=$null;
+            Attributes=if ($fx.Link) {[IO.FileAttributes]::ReparsePoint} else {[IO.FileAttributes]::Archive}}
+        [pscustomobject]@{FullName="$root\windows-cpu-partition\cpu-partition.json";PSIsContainer=$false;
+            LinkType=$null;Attributes=[IO.FileAttributes]::Archive}
+    }
+    function Get-Acl($LiteralPath) {
+        $acl=[Security.AccessControl.DirectorySecurity]::new()
+        if ($LiteralPath -eq $root) {
+            $rules=if ($fx.Applied) { $fx.Applied } else { $fx.RootRules }
+        } else {
+            $rules=$fx.FileRules
+            if ($fx.Applied -and $fx.Inherit) {
+                $rules=$fileRules.Replace(';;;AU)',";;;$operatorSid)")
+            }
+            if ($LiteralPath.EndsWith('cpu-partition.json')) {
+                $rules=$rules.Replace('D:AI','D:AI(A;;FA;;;BA)')
+            }
+        }
+        $acl.SetSecurityDescriptorSddlForm('O:'+$fx.Owner+$rules)
+        $acl
+    }
+    function Save-ProjectAccess($Destination,$Original) {
+        if ($fx.BackupError) { throw 'Write failed' }
+        $fx.Saves++; $fx.Saved=$Original; $fx.Destination=$Destination
+        if ($fx.Change) { $fx.Owner='SY' }
+    }
+    function Set-FixtureAcl($LiteralPath,$AclObject) {
+        if ($LiteralPath -ne $root -or -not $fx.Saved) { throw 'Unexpected write' }
+        $fx.Writes++
+        $fx.Applied=$AclObject.GetSecurityDescriptorSddlForm('Access')
+    }
+    $script:operator=$false
+    Refuses { & $schedule @request } 'protection requires administrator'
+    $script:operator=$true
+    $fixturePath='C:\Other\console\backup'
+    Refuses { & $schedule @request } 'no other installs'
+    $fixturePath="$root\console\backup"
+    Refuses { & $schedule -Action Protect -Config "$root\EdgeBoxBackup\config.json" } 'external config required'
+    $script:protected=$false
+    Refuses { & $schedule @request } 'secure backup destination required'
+    $script:protected=$true
+    $fx.RootRules=$dirRules.Replace('D:AI','D:AI(A;;FA;;;BA)')
+    Refuses { & $schedule @request } 'explicit root grant refused'
+    $fx.RootRules=$dirRules
+    $fx.Owner='BU'
+    Refuses { & $schedule @request } 'unexpected owner refused'
+    $fx.Owner='BA'
+    $fx.FileRules=$fileRules.Replace('D:AI','D:AI(A;;FA;;;AU)')
+    Refuses { & $schedule @request } 'custom child grant refused'
+    $fx.FileRules=$fileRules
+    $fx.Link=$true
+    Refuses { & $schedule @request } 'reparse point refused'
+    $fx.Link=$false
+    Check ($fx.Prompts -eq 0) 'guards before prompt'
+    $fx.Reply='protect'
+    $cancel=& $schedule @request
+    Check (-not $cancel.Protected -and -not $cancel.Backup -and $fx.Prompts -eq 1 -and !$fx.Saves -and !$fx.Writes) 'exact consent required'
+    Check (($fx.Messages -join ' ').Contains($root) -and ($fx.Messages -join ' ').Contains('Authenticated Users')) 'target and effect shown'
+    $fx.Reply='PROTECT'
+    $fx.BackupError=$true
+    Refuses { & $schedule @request } 'no mutation on backup failure'
+    $fx.BackupError=$false
+    $fx.Change=$true
+    Refuses { & $schedule @request } 'ownership changed during prompt'
+    Check (!$fx.Writes) 'no ACL changes on failed guards'
+    $fx.Owner='BA'
+    $fx.Change=$false
+    $done=& $schedule @request
+    Check ($done.Protected -and $done.Path -eq $root -and $fx.Writes -eq 1 -and $done.Backup -eq $fx.Destination) 'one root ACL change'
+    Check ($fx.Saved.Dacl -ceq $dirRules -and $fx.Saved.Path -eq $root -and
+        $done.Backup -like 'C:\Private\EdgeBoxBackup\project-dacl-*.json') 'DACL saved outside root'
+    Check ($fx.Applied.StartsWith('D:P') -and -not $fx.Applied.Contains(';;;AU)') -and
+        $fx.Applied.Contains("(A;OICI;0x1301bf;;;$operatorSid)") -and $fx.Applied.Contains('(A;OICI;0x1200a9;;;BU)') -and
+        $fx.Applied.Contains('(A;OICI;FA;;;BA)') -and $fx.Applied.Contains('(A;OICI;FA;;;SY)')) 'only requested access'
+    Refuses { & $schedule @request } 'protected root is never rewritten'
+    $fx.Applied=$null
+    $fx.Inherit=$false
+    Refuses { & $schedule @request } 'incomplete propagation reported'
+    Check ($fx.Writes -eq 2 -and $script:registered -eq 2 -and $script:removed -eq 1) 'no recursive ACL edits or task side effects'
+}
+Write-Output "PASS schedule checks=$script:checks (mock tasks and permissions only)"

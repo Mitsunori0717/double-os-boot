@@ -73,7 +73,7 @@ foreach ($e in $remove) {
 $token = Join-Path $Root 'update-token.txt'
 if (Test-Path -LiteralPath $token) { $targets.Add($token) }
 # 前の版で最上位にあった開発用のフォルダー・ファイル (今は dev\ にまとめてある)
-foreach ($old in @('docs','installer','storage-recovery','tests','tools','ui-preview','windows-app-manager','CHANGELOG.md','VALIDATION.md','release.json','package-files.txt','setup-all.cmd','start.cmd','deploy')) {
+foreach ($old in @('docs','installer','storage-recovery','tests','tools','ui-preview','windows-app-manager','CHANGELOG.md','VALIDATION.md','release.json','package-files.txt','setup-all.cmd','deploy')) {
     $p = Join-Path $Root $old
     if (Test-Path -LiteralPath $p) { $targets.Add($p) }
 }
