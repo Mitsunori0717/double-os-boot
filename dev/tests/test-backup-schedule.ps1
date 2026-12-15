@@ -128,7 +128,7 @@ Check ($script:existing.Trigger.Daily -and $script:existing.Actions[0].Arguments
     $dirRules='D:AI(A;OICIID;FA;;;BA)(A;OICIID;FA;;;SY)(A;OICIID;0x1200a9;;;BU)(A;ID;0x1301bf;;;AU)(A;OICIIOID;SDGXGWGR;;;AU)'
     $fileRules='D:AI(A;ID;FA;;;BA)(A;ID;FA;;;SY)(A;ID;0x1200a9;;;BU)(A;ID;0x1301bf;;;AU)'
     $operatorSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    $fx=@{RootRules=$dirRules;FileRules=$fileRules;Owner='BA';Link=$false;Reply='PROTECT';Prompts=0;
+    $fx=@{RootRules=$dirRules;FileRules=$fileRules;CpuGrant='(A;;FA;;;BA)';Owner='BA';Link=$false;Reply='PROTECT';Prompts=0;
         Saves=0;Writes=0;Saved=$null;Applied=$null;BackupError=$false;Change=$false;Inherit=$true;Messages=@()}
     function Write-Host($Object) { $fx.Messages+=$Object }
     function Read-Host($Prompt) { $fx.Prompts++; $fx.Reply }
@@ -153,7 +153,7 @@ Check ($script:existing.Trigger.Daily -and $script:existing.Actions[0].Arguments
                 $rules=$fileRules.Replace(';;;AU)',";;;$operatorSid)")
             }
             if ($LiteralPath.EndsWith('cpu-partition.json')) {
-                $rules=$rules.Replace('D:AI','D:AI(A;;FA;;;BA)')
+                $rules=$rules.Replace('D:AI','D:AI'+$fx.CpuGrant)
             }
         }
         $acl.SetSecurityDescriptorSddlForm('O:'+$fx.Owner+$rules)
@@ -188,6 +188,9 @@ Check ($script:existing.Trigger.Daily -and $script:existing.Actions[0].Arguments
     $fx.FileRules=$fileRules.Replace('D:AI','D:AI(A;;FA;;;AU)')
     Refuses { & $schedule @request } 'custom child grant refused'
     $fx.FileRules=$fileRules
+    $fx.CpuGrant='(A;;FA;;;AU)(A;;FA;;;BA)'
+    Refuses { & $schedule @request } 'CPU configuration cannot allow untrusted writes'
+    $fx.CpuGrant='(A;;FA;;;BA)'
     $fx.Link=$true
     Refuses { & $schedule @request } 'reparse point refused'
     $fx.Link=$false
@@ -196,6 +199,7 @@ Check ($script:existing.Trigger.Daily -and $script:existing.Actions[0].Arguments
     $cancel=& $schedule @request
     Check (-not $cancel.Protected -and -not $cancel.Backup -and $fx.Prompts -eq 1 -and !$fx.Saves -and !$fx.Writes) 'exact consent required'
     Check (($fx.Messages -join ' ').Contains($root) -and ($fx.Messages -join ' ').Contains('Authenticated Users')) 'target and effect shown'
+    $fx.CpuGrant='(A;;FA;;;SY)(A;;FA;;;BA)'
     $fx.Reply='PROTECT'
     $fx.BackupError=$true
     Refuses { & $schedule @request } 'no mutation on backup failure'
