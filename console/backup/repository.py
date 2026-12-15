@@ -1,0 +1,290 @@
+"""Edge Box encrypted restic repository, binary streams never cross a PS pipeline."""
+import argparse
+import base64
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+
+BASE = Path(__file__).resolve().parent
+sys.path.insert(0, str(BASE))
+from disk_io import PhysicalDisk, require, MiB
+from image_stream import plan, pack, consume
+
+TAG = 'edgebox-physical-v1'
+IMAGE = 'edgebox.ebk'
+BINARY = 'restic_0.20.0_windows_amd64.exe'
+BINARY_HASH = '2683eb2b061f11568b9132ac0242f183ba4b3a0ed7630f1186a57e889c82a0e2'
+GIB = 1024 * MiB
+
+
+def save(path, obj):
+    path = Path(path)
+    tmp = path.with_suffix('.' + uuid.uuid4().hex + '.tmp')
+    with tmp.open('x', encoding='utf-8') as f:
+        json.dump(obj, f, ensure_ascii=False, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    # Brief Windows sharing violations (a reader opening the status file) are transient.
+    for attempt in range(11):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 10:
+                raise
+            time.sleep(0.1)
+
+
+def show_progress(fields):
+    # stdout carries the image or a machine-readable result. Use only the interactive console.
+    if os.name != 'nt' or os.environ.get('EDGEBOX_PROGRESS') != '1':
+        return
+    stage = fields['stage']
+    labels = {'reading': '取得', 'checking': '検証', 'restoring': '書き込み', 'comparing': '読み戻し照合'}
+    if stage not in labels:
+        return
+    done, total = fields['position'], fields['total']
+    unit = '位置'
+    if stage == 'reading':
+        done = fields['read_bytes']
+        total -= sum(p['omitted'] for p in fields['partitions'])
+        unit = '読取量'
+    try:
+        with open('CONOUT$', 'w', encoding='utf-8') as out:
+            print(f"  {labels[stage]}中    {unit}  {done/GIB:,.1f} / {total/GIB:,.1f} GiB", file=out)
+    except (OSError, ValueError):
+        pass
+
+
+def read_json(path):
+    return path.read_text(encoding='utf-8-sig')
+
+
+def environment(key):
+    return json.loads(base64.b64decode(os.environ['EDGEBOX_' + key], validate=True))
+
+
+def snapshot_id(value):
+    require(re.fullmatch('[0-9a-f]{64}', value or ''), 'Specify a complete snapshot ID')
+    return value
+
+
+class Repository:
+    def __init__(self, config, init=None):
+        self.path = Path(config).resolve()
+        self.home = self.path.parent
+        self.status = self.home / 'progress.json'
+        self.key = self.home / 'repository.key'
+        self.exe = self.home / 'tool' / BINARY
+        require(hashlib.sha256(self.exe.read_bytes()).hexdigest() == BINARY_HASH,
+                'restic executable does not match the verified release')
+        if init:
+            target, mode = init
+            self.cfg = dict(Repository=target, Mode=mode, Threads=4, Compression='auto',
+                            ReserveGiB=40, MaxMinutes=90)
+        else:
+            self.cfg = json.loads(read_json(self.path))
+        cfg = self.cfg
+        require(cfg['Mode'] in ('Full', 'Used') and
+                cfg['Compression'] in ('auto', 'fastest', 'better', 'max'), 'Invalid mode')
+        for key, lo, hi in [('Threads', 1, 16), ('ReserveGiB', 10, 4096), ('MaxMinutes', 5, 1440)]:
+            require(type(cfg[key]) is int and lo <= cfg[key] <= hi, 'Invalid ' + key)
+        self.repo = Path(cfg['Repository'])
+        require(self.repo.is_absolute() and self.repo != Path(self.repo.anchor)
+                and '..' not in self.repo.parts and not str(self.repo).startswith(('\\\\.', '\\\\?'))
+                and not self.home.is_relative_to(self.repo.resolve())
+                and not self.repo.resolve().is_relative_to(self.home),
+                'Choose an independent absolute backup directory')
+        self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith('RESTIC_')}
+        self.env.update(RESTIC_REPOSITORY=str(self.repo), RESTIC_PASSWORD_FILE=str(self.key),
+                        RESTIC_CACHE_DIR=str(self.home / 'cache'), GOMAXPROCS=str(cfg['Threads']),
+                        RESTIC_COMPRESSION=cfg['Compression'])
+        if init:
+            require(not self.path.exists() and not self.key.exists() and not self.repo.exists()
+                    and self.repo.parent.is_dir(), 'Use a new repository, key and settings path')
+            with self.key.open('x', encoding='ascii') as f:
+                f.write(secrets.token_urlsafe(48) + '\n')
+                f.flush()
+                os.fsync(f.fileno())
+            self.run('init', '--repository-version', '2')
+            cfg['RepositoryId'] = self.identity()
+            save(self.path, cfg)
+        else:
+            require(self.key.is_file() and self.repo.is_dir(), 'Key or repository is missing')
+
+    def report(self, fields):
+        save(self.status, dict(fields, utc=datetime.now(timezone.utc).isoformat()))
+        show_progress(fields)
+
+    def run(self, *args):
+        result = subprocess.run([self.exe, *args], env=self.env, stdout=subprocess.PIPE)
+        require(result.returncode == 0, 'restic failed: ' + args[0] + ' (' + str(result.returncode) + ')')
+        return result.stdout
+
+    def identity(self):
+        cfg = json.loads(self.run('cat', 'config'))
+        require(cfg['version'] == 2, 'Expected a restic v2 repository')
+        return snapshot_id(cfg['id'])
+
+    def check(self):
+        require(self.identity() == self.cfg['RepositoryId'], 'Unexpected repository ID')
+
+    def preflight(self, size):
+        self.check()
+        # Include a conservative pack/index allowance and preserve a Windows free-space reserve.
+        required = size + size // 20 + self.cfg['ReserveGiB'] * GIB
+        available = shutil.disk_usage(self.repo).free
+        require(available >= required, f'Insufficient free space: {available} < {required}')
+        probe = self.repo / ('.edge-' + uuid.uuid4().hex)
+        with probe.open('xb') as f:
+            f.write(b'Edge Box')
+            f.flush()
+            os.fsync(f.fileno())
+        require(probe.read_bytes() == b'Edge Box', 'Repository unavailable')
+        probe.unlink()
+        return available
+
+    def capture(self):
+        child = [sys.executable, '-I', '-B', str(Path(__file__).resolve()), 'emit',
+                 '--config', str(self.path)]
+        receipt = self.home / ('captured-' + uuid.uuid4().hex + '.json')
+        self.env['EDGEBOX_RECEIPT'] = str(receipt)
+        self.env['EDGEBOX_DEADLINE'] = str(time.monotonic() + 60 * self.cfg['MaxMinutes'])
+        # stdin-from-command checks the reader exit code before publishing the snapshot.
+        result = self.run('backup', '--json', '--tag', TAG, '--stdin-filename', IMAGE,
+                          '--stdin-from-command', '--', *child)
+        summary = json.loads(result.splitlines()[-1])
+        sid = snapshot_id(summary['snapshot_id'])
+        captured = json.loads(read_json(receipt))
+        require(summary['message_type'] == 'summary' and captured['stage'] == 'captured',
+                'Reader did not finish')
+        manifest = dict(captured, snapshot=sid, stored=summary['data_added_packed'],
+                        stream=summary['total_bytes_processed'], mode=self.cfg['Mode'],
+                        verified=False, utc=datetime.now(timezone.utc).isoformat())
+        save(self.home / (sid + '.json'), manifest)
+        receipt.unlink()
+        self.report(dict(stage='pending-verification', snapshot=sid))
+        return sid
+
+    @contextmanager
+    def dump(self, sid):
+        p = subprocess.Popen([self.exe, 'dump', snapshot_id(sid), '/' + IMAGE],
+                             stdout=subprocess.PIPE, env=self.env)
+        try:
+            yield p.stdout
+        finally:
+            p.stdout.close()
+            try:
+                status = p.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+                raise
+        require(status == 0, 'restic dump failed')
+
+    def verify(self, sid):
+        with self.dump(sid) as stream:
+            result = consume(stream, report=self.report)
+        path = self.home / (sid + '.json')
+        if path.exists():
+            manifest = json.loads(read_json(path))
+            require(manifest['digest'] == result['digest'] and manifest['snapshot'] == sid,
+                    'Receipt mismatch')
+            manifest.update(verified=True, verifiedUtc=datetime.now(timezone.utc).isoformat())
+            save(path, manifest)
+        self.report(dict(stage='verified', snapshot=sid, digest=result['digest']))
+        return result
+
+    def restore(self, sid, spare):
+        # Revalidate the complete immutable snapshot before allowing the first write.
+        expected = self.verify(sid)
+        source = expected['header']['source']
+        require(spare['IsOffline'] is True and spare['Size'] == source['Size']
+                and spare['LogicalSectorSize'] == source['LogicalSectorSize']
+                and spare['SerialNumber'].strip().lower() != source['SerialNumber'].strip().lower()
+                and spare['UniqueId'].strip().lower() != source['UniqueId'].strip().lower()
+                and spare['UniqueId'].strip() and spare['SerialNumber'].strip()
+                and os.environ.get('EDGEBOX_WRITE_CONFIRM') == sid + ':' + spare['SerialNumber'],
+                'Spare disk has not been confirmed')
+        with PhysicalDisk(spare, destination=True) as disk:
+            with self.dump(sid) as stream:
+                consume(stream, destination=disk, expected=expected, report=self.report)
+            disk.flush()
+            with self.dump(sid) as stream:
+                consume(stream, destination=disk, compare=True, expected=expected, report=self.report)
+        self.report(dict(stage='restored', snapshot=sid, digest=expected['digest']))
+        save(self.home / 'restored.json', dict(source=source, spare=spare,
+                                               snapshot=sid, digest=expected['digest']))
+
+    def snapshots(self):
+        records = json.loads(self.run('snapshots', '--json', '--tag', TAG))
+        for entry in sorted(records, key=lambda s:s['time'], reverse=True):
+            sid = snapshot_id(entry['id'])
+            path = self.home / (sid + '.json')
+            details = json.loads(read_json(path)) if path.exists() else {}
+            print(entry['time'], sid)
+            print('  mode:', details.get('mode', '-'), 'added bytes:', details.get('stored', '-'),
+                  'verified:', bool(details.get('verified')))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('action', choices=('init', 'inspect', 'preflight', 'capture', 'emit',
+                                       'list', 'verify', 'restore', 'check'))
+    ap.add_argument('--config', required=True)
+    ap.add_argument('--repository')
+    ap.add_argument('--snapshot')
+    ap.add_argument('--mode', default='Used', choices=('Used', 'Full'))
+    opts = ap.parse_args()
+    a = opts.action
+    if a == 'inspect':
+        target = environment('SOURCE')
+        with PhysicalDisk(target, shared=True) as disk:
+            rows, _ = plan(disk.read, target, 'Inspect')
+        print(json.dumps(rows))
+        return
+    store = Repository(opts.config, (opts.repository, opts.mode) if a == 'init' else None)
+    if a == 'init':
+        print('Repository initialized:', store.repo)
+    elif a == 'emit':
+        source = environment('SOURCE')
+        require(source['State'] == 'Off', 'An offline VM is required')
+        def report(fields):
+            store.report(fields)
+            if fields['stage'] == 'captured':
+                save(os.environ['EDGEBOX_RECEIPT'], fields)
+        with PhysicalDisk(source) as disk:
+            pack(sys.stdout.buffer, disk.read, source, store.cfg['Mode'], report,
+                 float(os.environ['EDGEBOX_DEADLINE']))
+    elif a == 'preflight':
+        print('Free bytes:', store.preflight(environment('SOURCE')['Size']))
+    elif a == 'capture':
+        print(store.capture())
+    else:
+        store.check()
+        if a == 'list':
+            store.snapshots()
+        elif a == 'check':
+            print(store.run('check', '--read-data').decode('utf-8'))
+        elif a == 'verify':
+            print(json.dumps(store.verify(opts.snapshot)))
+        elif a == 'restore':
+            store.restore(opts.snapshot, environment('SPARE'))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as exc:
+        print(f'{type(exc).__name__}: {exc}', file=sys.stderr)
+        sys.exit(1)

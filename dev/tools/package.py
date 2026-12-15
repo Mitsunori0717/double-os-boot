@@ -12,7 +12,7 @@ import zipfile
 MANIFEST = 'package-manifest.json'
 SPEC = 'dev/package-files.txt'
 REQUIRED = {
-    'README.md', 'dev/release.json', 'dev/package-files.txt',
+    'README.md', 'dev/release.json', 'dev/package-files.txt', 'start.cmd',
     'dev/tests/run-all.ps1', 'dev/tools/package.py',
 }
 REQUIRED_GROUPS = {
@@ -42,6 +42,9 @@ REQUIRED_GROUPS = {
                              'tests/test-start-safety.ps1'),
     'console/windows-cpu-partition': ('cpu-console.ps1', 'cpu-monitor.ps1', 'cpu-apps.ps1',
                                       'cpu-partition.ps1', 'cpu-tool.psm1', 'cpu-ui-theme.ps1'),
+    'console/backup': ('console.ps1', 'edge-backup.ps1', 'vm-guard.psm1', 'spare.psm1',
+                       'schedule.ps1', 'recovery.ps1', 'repository.py', 'disk_io.py',
+                       'image_stream.py', 'ext_blocks.py', 'xfs_blocks.py', 'btrfs_blocks.py', 'README.md'),
     'dev/tests': ('test_package.py',),
 }
 REQUIRED.update(f'{folder}/{name}' for folder, names in REQUIRED_GROUPS.items() for name in names)

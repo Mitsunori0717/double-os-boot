@@ -11,7 +11,12 @@ try {
     [void][IO.Directory]::CreateDirectory($hostDir)
     Copy-Item (Join-Path $root 'windows-host/cpu-boot.psm1') $hostDir
     Import-Module (Join-Path $hostDir 'cpu-boot.psm1') -Force
-    Copy-Item (Join-Path $root 'windows-cpu-partition/cpu-tool.psm1') $cpu
+    # Use a private name even for Enter-EdgeBoxCpuPlanLock. A live backup holds the production lock.
+    $moduleText = [IO.File]::ReadAllText((Join-Path $root 'windows-cpu-partition/cpu-tool.psm1'))
+    $production = 'Global\EdgeBoxCpuPartitionFull'
+    Check ($moduleText.Contains($production)) 'review the CPU mutex fixture when the production name changes'
+    $privateName = 'Local\EdgeBoxCpuPlanFixture_' + [guid]::NewGuid().ToString('N')
+    [IO.File]::WriteAllText((Join-Path $cpu 'cpu-tool.psm1'), $moduleText.Replace($production, $privateName), [Text.Encoding]::UTF8)
     $cpuModule = Import-Module (Join-Path $cpu 'cpu-tool.psm1') -PassThru -Force
     # The plan lock is shared by the SYSTEM boot task and elevated sign-in processes. A lock made
     # with the default SYSTEM permissions cannot be opened by administrators, so both get full control.
