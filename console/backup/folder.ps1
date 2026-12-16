@@ -72,25 +72,33 @@ function Open-RecoveryFolder([string]$Folder) {
     Write-Host ('  作成時の検証日時 {0}    方式 {1}    元 SSD {2:N0} バイト' -f $info.verifiedLocalTime,$info.mode,$info.size)
     Write-Host "  保存 ID  $($info.snapshot)"
     Write-Host '  ここまでは記録の表示のみです。コピー後の内容は下の操作時に全量検証します。'
-    Write-Host '  新 PC では 04 で同容量・同一論理セクターの未初期化 SSD と VM を用意してください。'
+    Write-Host '  新 PC の 04 で、同容量以上で論理セクターが同じ未初期化 SSD と VM を用意してください。'
     Write-Host '  VM の起動と自動起動設定は復元後に行います。元 PC と同時に運用しないでください。' -ForegroundColor Yellow
     Write-Host '  各操作の前に再検証します。復旧フォルダーは接続したままにしてください。'
     while ($true) {
         Write-Host ''
+        Write-Host '  G    大容量 SSD を使い切るための WSL 2 環境を事前確認'
         Write-Host '  1    データの全量検証のみ（VM の構築前も利用可）'
         Write-Host '  2    構築済みの VM と復元先 SSD を確認' -ForegroundColor Green
-        Write-Host '  3    SSD に復元し、書き込んだ内容を読み戻して照合' -ForegroundColor Yellow
+        Write-Host '  3    SSD へ復元・照合（大容量なら KEEP / GROW を選択、拡張再開もここから）' -ForegroundColor Yellow
         Write-Host '  4    復元済みの VM を LAN から切り離したまま起動'
         Write-Host '  5    正常終了後に SSD をバックアップ対象に登録し、LAN 接続を戻す'
         Write-Host '  Q    閉じる'
         $choice = Read-ConsoleInput '操作'
         if ($choice -eq 'Q') { return }
+        if ($choice -eq 'G') {
+            try {
+                . (Join-Path $PSScriptRoot 'growth.ps1')
+                Test-PreparedGrowth
+            } catch { Write-Host $_.Exception.Message -ForegroundColor Red }
+            continue
+        }
         if ($choice -notin '1','2','3','4','5') { continue }
         try {
             $action = @{'1'='Verify';'2'='PreparedCandidates';'3'='PreparedRestore';'4'='PreparedBoot';'5'='PreparedReconnect'}[$choice]
             $options = @('-Snapshot',$info.snapshot)
             if ($choice -eq '3') {
-                Write-Warning '対象 SSD が上書きされます。先に「2」で機器とディスク番号を確認してください。'
+                Write-Warning '新規復元は SSD を上書きします。先に「2」で機器とディスク番号を確認してください。'
                 $disk = Read-ConsoleInput '確認済みのディスク番号（Enter で中止）'
                 if (!$disk) { continue }
                 if ($disk -notmatch '^(0|[1-9][0-9]{0,5})$') { throw 'ディスク番号が正しくありません。' }

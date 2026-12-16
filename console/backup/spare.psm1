@@ -111,8 +111,15 @@ function Get-SpareInventory {
         if (-not $id -or -not $serial -or $null -eq $disk.Number -or $disk.Number -eq $os[0].DiskNumber -or
             $disk.IsBoot -ne $false -or $disk.IsSystem -ne $false -or $disk.IsOffline -isnot [bool] -or
             $disk.IsReadOnly -ne $false -or $disk.IsClustered -ne $false -or $disk.Number -in $owned -or
-            $disk.BusType -notin 'NVMe','SATA','ATA','SAS' -or $disk.Size -ne $Source.Size -or
+            $disk.BusType -notin 'NVMe','SATA','ATA','SAS' -or
             $disk.LogicalSectorSize -ne $Source.LogicalSectorSize) { continue }
+        # Only the disk explicitly bound during step 04 may use the larger-GPT
+        # writer. Keep the original size constraint for all other paths.
+        if ($disk.Size -ne $Source.Size) {
+            if (!$Prepared -or !$NewHost -or $disk.Number -ne $Prepared.DiskNumber -or
+                $id -cne $Prepared.UniqueId -or [int64]$disk.Size -lt ([int64]$Source.Size + 16KB + $Source.LogicalSectorSize) -or
+                [int64]$disk.Size % $Source.LogicalSectorSize -ne 0) { continue }
+        }
         if (@($all | Where-Object { $_.Number -eq $disk.Number -or ([string]$_.UniqueId).Trim() -eq $id -or
             ([string]$_.SerialNumber).Trim() -eq $serial }).Count -ne 1) { continue }
         $ssd=@($physical | Where-Object { ([string]$_.SerialNumber).Trim() -eq $serial })
@@ -150,7 +157,7 @@ function Get-PreparedSpare {
     $entry=Get-SpareInventory -Source $Source -NewHost -Prepared $Prepared -Restored:$Restored -BeforeRefresh:$BeforeRefresh
     if (!$entry -or !$entry.Candidate.Ready -or $entry.Candidate.Number -ne $Prepared.DiskNumber -or
         $entry.Candidate.UniqueId -cne $Prepared.UniqueId) {
-        throw '構築時と同じ専用 SSD を確認できません。書き込み前は同一容量・同一論理セクターの未初期化（RAW）内蔵 SSD をオフラインで使用してください。'
+        throw '構築時と同じ専用 SSD を確認できません。書き込み前は元と同じ容量以上・同一論理セクターの未初期化（RAW）内蔵 SSD をオフラインで使用してください。'
     }
     $entry.Candidate
 }

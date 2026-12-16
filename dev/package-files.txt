@@ -111,6 +111,9 @@ console/backup/disk_io.py
 console/backup/edge-backup.ps1
 console/backup/ext_blocks.py
 console/backup/gpt_expand.py
+console/backup/growth.ps1
+console/backup/growth_host.py
+console/backup/growth_linux.py
 console/backup/image_stream.py
 console/backup/recovery.ps1
 console/backup/repository.py
@@ -135,6 +138,7 @@ dev/tests/test_db_btrfs.py
 dev/tests/test_transfer.py
 dev/tests/test_ext_blocks.py
 dev/tests/test_gpt_expand.py
+dev/tests/test_growth_host.py
 dev/tests/test_image_stream.py
 dev/tests/test_restic_pipeline.py
 dev/tests/test_xfs_blocks.py

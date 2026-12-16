@@ -253,26 +253,43 @@ class Repository:
         self.report(dict(stage='verified', snapshot=sid, digest=result['digest']))
         return result
 
-    def restore(self, sid, spare):
+    def restore(self, sid, spare, *, larger=None):
         # Revalidate the complete immutable snapshot before allowing the first write.
         expected = self.verify(sid)
         source = expected['header']['source']
-        require(spare['IsOffline'] is True and spare['Size'] == source['Size']
+        extra = spare['Size'] - source['Size']
+        require(type(spare['Size']) is int and type(source['Size']) is int and
+                ((larger is None and extra == 0) or
+                 ('FolderImage' in self.cfg and ((larger == 'keep' and extra >= 16384 + source['LogicalSectorSize'])
+                                                 or (larger == 'grow' and extra >= 16 * GIB)))),
+                'Disk size or explicit recovery folder layout choice does not match')
+        require(spare['IsOffline'] is True
                 and spare['LogicalSectorSize'] == source['LogicalSectorSize']
                 and spare['SerialNumber'].strip().lower() != source['SerialNumber'].strip().lower()
                 and spare['UniqueId'].strip().lower() != source['UniqueId'].strip().lower()
                 and spare['UniqueId'].strip() and spare['SerialNumber'].strip()
                 and os.environ.get('EDGEBOX_WRITE_CONFIRM') == sid + ':' + spare['SerialNumber'],
                 'Spare disk has not been confirmed')
+        growth = None
         with PhysicalDisk(spare, destination=True) as disk:
-            with self.dump(sid) as stream:
-                consume(stream, destination=disk, expected=expected, report=self.report)
-            disk.flush()
-            with self.dump(sid) as stream:
-                consume(stream, destination=disk, compare=True, expected=expected, report=self.report)
+            if larger:
+                from gpt_expand import restore_larger
+                growth = restore_larger(disk, expected, lambda: self.dump(sid), self.report,
+                                        grow_data=larger == 'grow')
+                if larger == 'grow':
+                    require(growth and growth['verified'] is True and growth['targetSize'] == disk.size,
+                            'Expanded GPT not verified')
+            else:
+                with self.dump(sid) as stream:
+                    consume(stream, destination=disk, expected=expected, report=self.report)
+                disk.flush()
+                with self.dump(sid) as stream:
+                    consume(stream, destination=disk, compare=True, expected=expected, report=self.report)
         self.report(dict(stage='restored', snapshot=sid, digest=expected['digest']))
-        save(self.home / 'restored.json', dict(source=source, spare=spare,
-                                               snapshot=sid, digest=expected['digest']))
+        receipt = dict(source=source, spare=spare, snapshot=sid, digest=expected['digest'])
+        if larger:
+            receipt.update(larger=larger, growth=growth)
+        save(self.home / 'restored.json', receipt)
 
     def snapshots(self, tag=TAG):
         records = json.loads(self.run('snapshots', '--json', '--tag', tag))
@@ -298,6 +315,7 @@ def main():
     ap.add_argument('--config', required=True)
     ap.add_argument('--repository')
     ap.add_argument('--snapshot')
+    ap.add_argument('--larger', choices=('keep', 'grow'))
     ap.add_argument('--mode', default='Used', choices=('Used', 'Full'))
     opts = ap.parse_args()
     a = opts.action
@@ -350,7 +368,7 @@ def main():
         elif a == 'verify':
             print(json.dumps(store.verify(opts.snapshot)))
         elif a == 'restore':
-            store.restore(opts.snapshot, environment('SPARE'))
+            store.restore(opts.snapshot, environment('SPARE'), larger=opts.larger)
 
 
 if __name__ == '__main__':

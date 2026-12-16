@@ -1,17 +1,20 @@
 """In-memory GPT relocation. No physical disk or VM is accessed."""
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 import struct
 import sys
 import unittest
 from unittest.mock import patch
+from uuid import UUID
 from zlib import crc32
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parents[1] / 'console' / 'backup'), str(HERE)]
 from disk_io import MiB, gpt
-from gpt_expand import make_plan, restore_larger
-from image_stream import consume
+from gpt_expand import make_plan, plan_growth, restore_larger
+from image_stream import BIOS, EFI, LINUX, SWAP, consume
+from test_btrfs_blocks import DEVICE, FS, seal
 from test_image_stream import MemoryDisk
 
 
@@ -220,6 +223,152 @@ class LargerRestoreTest(unittest.TestCase):
             if pos == self.dest.size - 1:
                 self.assertEqual(dest.flushes, 2)
                 self.assertEqual(dest.data[:1024], self.source.data[:1024])
+
+
+def growth_source(sector=512, gap=0):
+    d = fixture(sector)
+    d.size = 16 * MiB + MiB // 2 + gap
+    d.info['Size'] = d.size
+    d.last = d.size // sector - 1
+    d.data = bytearray(d.size)
+    d.data[450] = 0xEE
+    d.data[510:512] = b'\x55\xaa'
+    struct.pack_into('<II', d.data, 454, 1, d.last)
+    for i in range(8):
+        d.entry(i, {0: EFI, 3: BIOS}.get(i, LINUX), (i + 1) * MiB, MiB)
+    d.entry(8, LINUX, 9 * MiB, 2 * MiB)
+    d.entry(9, SWAP, 11 * MiB, 5 * MiB)
+    for i, name in ((8, 'VAR_FIELD'), (9, 'swap')):
+        struct.pack_into('<Q72s', d.entries, i * 128 + 48, 1 << 62, name.encode('utf-16-le'))
+    d.publish(1)
+    d.publish(d.last)
+    sb = bytearray(4096)
+    struct.pack_into('<16sQQ8sQ', sb, 32, FS, 65536, 1, b'_BHRfS_M', 47)
+    struct.pack_into('<QQQQI', sb, 112, 2 * MiB, 4096, 6, 1, 4096)
+    struct.pack_into('<QQQ', sb, 201, 1, 2 * MiB, MiB)
+    sb[267:299] = DEVICE + FS
+    sb[299:308] = b'VAR_FIELD'
+    d.data[9 * MiB + 65536:9 * MiB + 65536 + 4096] = seal(sb)
+    struct.pack_into('<III16s', d.data, 11 * MiB + 1024, 1, 5 * MiB // 4096 - 1,
+                     0, UUID(int=37654).bytes)
+    d.data[11 * MiB + 4086:11 * MiB + 4096] = b'SWAPSPACE2'
+    d.data[16 * MiB - 512:16 * MiB] = b'\x81' * 512
+    return d
+
+
+class DataGrowthTest(unittest.TestCase):
+    target_size = 24 * MiB + MiB // 4
+
+    def restore(self, source, spare, mode='Full'):
+        image, _, _ = source.capture(mode)
+        expected = consume(BytesIO(image))
+        return restore_larger(spare, expected, lambda: BytesIO(image), grow_data=True)
+
+    def test_growth_preserves_uuids_attributes_contents_and_filesystem(self):
+        for sector, mode in ((512, 'Full'), (4096, 'Used')):
+            with self.subTest(sector=sector, mode=mode):
+                src = growth_source(sector)
+                dst = Spare(self.target_size, sector)
+                dst.data[-MiB] = 0xff
+                plan = plan_growth(src.read, consume(BytesIO(src.capture(mode)[0])), dst.size)
+                result = self.restore(src, dst, mode)
+                self.assertTrue(result.pop('verified'))
+                self.assertEqual(result.pop('swapSha256'),
+                                 sha256(src.data[11 * MiB:16 * MiB]).hexdigest())
+                self.assertEqual(result, plan)
+                self.assertEqual(result, dict(dataNumber=9, dataGuid=str(UUID(int=9)),
+                                              dataOffset=9 * MiB, oldDataSize=2 * MiB,
+                                              dataSize=10 * MiB, fsUuid=str(UUID(bytes=FS)),
+                                              fsSize=2 * MiB, deviceId=1, targetSize=dst.size,
+                                              swapNumber=10, swapGuid=str(UUID(int=10)),
+                                              oldSwapOffset=11 * MiB, swapOffset=19 * MiB,
+                                              swapSize=5 * MiB))
+                before = gpt(src.read, src.info)
+                after = gpt(dst.read, dict(src.info, Size=dst.size))
+                self.assertEqual(before[:8], after[:8])
+                self.assertEqual(after[8:], [(9 * MiB, 10 * MiB, 9, LINUX),
+                                              (19 * MiB, 5 * MiB, 10, SWAP)])
+                a = bytearray(src.entries)
+                struct.pack_into('<Q', a, 8 * 128 + 40, 19 * MiB // sector - 1)
+                struct.pack_into('<QQ', a, 9 * 128 + 32, 19 * MiB // sector, 24 * MiB // sector - 1)
+                self.assertEqual(dst.data[2 * sector:2 * sector + len(a)], a)
+                self.assertEqual(dst.data[MiB:11 * MiB], src.data[MiB:11 * MiB])
+                self.assertFalse(any(dst.data[11 * MiB:19 * MiB]))
+                self.assertEqual(dst.data[19 * MiB:24 * MiB], src.data[11 * MiB:16 * MiB])
+                second = dst.writes.index((dst.size - len(a) - sector, len(a) + sector))
+                self.assertEqual(dst.writes[second + 1], (2 * sector, len(a)))
+
+    def test_unsafe_growth_rejected_before_first_write(self):
+        for bad in ('overlap', 'label', 'types', 'partitions', 'checksum', 'gap'):
+            with self.subTest(bad=bad):
+                src = growth_source()
+                dst = Spare(21 * MiB if bad == 'overlap' else self.target_size, 512)
+                if bad in ('label', 'checksum'):
+                    pos = 9 * MiB + 65536
+                    src.data[pos + 299] ^= 1
+                    if bad == 'label':
+                        src.data[pos:pos + 4096] = seal(src.data[pos:pos + 4096])
+                elif bad == 'types':
+                    src.entry(9, LINUX, 11 * MiB, 5 * MiB)
+                elif bad == 'partitions':
+                    src.entries[:128] = bytes(128)
+                elif bad == 'gap':
+                    src.entry(9, SWAP, 12 * MiB, 4 * MiB)
+                src.publish(1)
+                src.publish(src.last)
+                with self.assertRaises(ValueError):
+                    self.restore(src, dst)
+                self.assertEqual(dst.writes, [])
+
+    def test_previous_size_only_relocation_can_leave_an_unallocated_gap(self):
+        src = growth_source(gap=2 * MiB)
+        src.data[17 * MiB:17 * MiB + 512] = b'\xef' * 512
+        dst = Spare(self.target_size, 512)
+        result = self.restore(src, dst)
+        self.assertEqual(result['swapOffset'], 19 * MiB)
+        self.assertFalse(any(dst.data[11 * MiB:19 * MiB]))
+        self.assertEqual(dst.data[19 * MiB:24 * MiB], src.data[11 * MiB:16 * MiB])
+        self.assertEqual(src.data[17 * MiB], 0xef)
+
+    def test_missing_swap_signature_leaves_destination_untouched(self):
+        src = growth_source()
+        src.data[11 * MiB + 4086] ^= 1
+        dst = Spare(self.target_size, 512)
+        before = sha256(dst.data).digest()
+        with self.assertRaisesRegex(ValueError, 'Linux swap signature'):
+            self.restore(src, dst)
+        self.assertEqual(dst.writes, [])
+        self.assertEqual(sha256(dst.data).digest(), before)
+
+    def test_preflight_rejects_damaged_image_without_writes(self):
+        src = growth_source()
+        dst = Spare(self.target_size, 512)
+        image = src.capture('Full')[0]
+        expected = consume(BytesIO(image))
+        with self.assertRaises(ValueError):
+            restore_larger(dst, expected, lambda: BytesIO(image[:-1]), grow_data=True)
+        self.assertEqual(dst.writes, [])
+
+    def test_reject_corrupt_swap_gpt_or_erase(self):
+        for stop, pos in [(2, 19 * MiB), (3, self.target_size - 1), (4, 1024),
+                          (5, 12 * MiB), (5, 23 * MiB)]:
+            with self.subTest(stop=stop, pos=pos):
+                src = growth_source()
+                dst = Spare(self.target_size, 512)
+
+                def corrupt():
+                    dst.flushes += 1
+                    if dst.flushes == stop:
+                        dst.data[pos] ^= 1
+
+                dst.flush = corrupt
+                with self.assertRaises(ValueError):
+                    self.restore(src, dst)
+                self.assertEqual(dst.flushes, stop)
+                if stop < 5:
+                    self.assertEqual(src.data[11 * MiB:16 * MiB], dst.data[11 * MiB:16 * MiB])
+                if stop < 4:
+                    self.assertEqual(src.data[:MiB], dst.data[:MiB])
 
 
 if __name__ == '__main__':

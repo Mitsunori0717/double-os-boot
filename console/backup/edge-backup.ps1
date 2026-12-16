@@ -197,6 +197,13 @@ function Invoke-EdgeBackup {
     Import-Module (Join-Path $PSScriptRoot 'vm-guard.psm1') -Force
     if ($Action -in 'PreparedCandidates','PreparedRestore','PreparedBoot','PreparedReconnect') {
         . (Join-Path $PSScriptRoot 'portable.ps1')
+        $localConfig=Get-Content -LiteralPath $Config -Raw -Encoding UTF8 | ConvertFrom-Json
+        if (!$localConfig.FolderImage -or $localConfig.RepositoryId -cnotmatch '\A[0-9a-f]{64}\z' -or
+            $store -ne (Join-Path $env:LOCALAPPDATA ('EdgeBoxFolderRestore\'+$localConfig.RepositoryId)) -or
+            ($Snapshot -and $localConfig.FolderImage.snapshot -cne $Snapshot)) {
+            throw '構築済み VM への復元は、復旧フォルダーを開いて実行してください。'
+        }
+        . (Join-Path $PSScriptRoot 'growth.ps1')
         . (Join-Path $PSScriptRoot 'prepared.ps1')
         Invoke-PreparedRecovery
         return

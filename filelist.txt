@@ -26,6 +26,9 @@ console/backup/edge-backup.ps1
 console/backup/ext_blocks.py
 console/backup/folder.ps1
 console/backup/gpt_expand.py
+console/backup/growth.ps1
+console/backup/growth_host.py
+console/backup/growth_linux.py
 console/backup/image_stream.py
 console/backup/portable.ps1
 console/backup/prepared.ps1
@@ -91,6 +94,7 @@ dev/tests/test_db_btrfs.py
 dev/tests/test_deploy_lists.py
 dev/tests/test_ext_blocks.py
 dev/tests/test_gpt_expand.py
+dev/tests/test_growth_host.py
 dev/tests/test_image_stream.py
 dev/tests/test_package.py
 dev/tests/test_restic_pipeline.py
