@@ -1,7 +1,7 @@
 """Edge Box encrypted restic repository, binary streams never cross a PS pipeline."""
 import argparse
 import base64
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -261,7 +261,8 @@ class Repository:
         require(type(spare['Size']) is int and type(source['Size']) is int and
                 ((larger is None and extra == 0) or
                  ('FolderImage' in self.cfg and ((larger == 'keep' and extra >= 16384 + source['LogicalSectorSize'])
-                                                 or (larger == 'grow' and extra >= 16 * GIB)))),
+                                                 or (larger == 'grow' and extra >= 16 * GIB)
+                                                 or larger == 'fit'))),
                 'Disk size or explicit recovery folder layout choice does not match')
         require(spare['IsOffline'] is True
                 and spare['LogicalSectorSize'] == source['LogicalSectorSize']
@@ -271,8 +272,20 @@ class Repository:
                 and os.environ.get('EDGEBOX_WRITE_CONFIRM') == sid + ':' + spare['SerialNumber'],
                 'Spare disk has not been confirmed')
         growth = None
-        with PhysicalDisk(spare, destination=True) as disk:
-            if larger:
+        with ExitStack() as context:
+            if larger == 'fit':
+                from fit_host import check_cache, scratch
+                from fit_cache import FitReader
+                from fit_image import restore_fit
+                cache = context.enter_context(FitReader(*scratch(self.home)))
+                info = check_cache(cache, sid, expected['digest'], spare)
+            disk = context.enter_context(PhysicalDisk(spare, destination=True))
+            if larger == 'fit':
+                growth = restore_fit(disk, expected, lambda: self.dump(sid), info, cache.read, self.report)
+                require(growth and growth['verified'] is True and growth['targetSize'] == disk.size,
+                        'Fitted disk not verified')
+                growth['fitVerified'] = True
+            elif larger:
                 from gpt_expand import restore_larger
                 growth = restore_larger(disk, expected, lambda: self.dump(sid), self.report,
                                         grow_data=larger == 'grow')
@@ -311,11 +324,12 @@ class Repository:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('action', choices=('init', 'inspect', 'preflight', 'capture', 'emit',
-                                       'list', 'verify', 'restore', 'check'))
+                                       'list', 'verify', 'restore', 'check', 'fit-prepare'))
     ap.add_argument('--config', required=True)
     ap.add_argument('--repository')
     ap.add_argument('--snapshot')
-    ap.add_argument('--larger', choices=('keep', 'grow'))
+    ap.add_argument('--larger', choices=('keep', 'grow', 'fit'))
+    ap.add_argument('--distro')
     ap.add_argument('--mode', default='Used', choices=('Used', 'Full'))
     opts = ap.parse_args()
     a = opts.action
@@ -326,7 +340,7 @@ def main():
         print(json.dumps(rows))
         return
     store = Repository(opts.config, (opts.repository, opts.mode) if a == 'init' else None)
-    require('FolderImage' not in store.cfg or a in ('verify', 'restore'), 'Recovery folders are read-only')
+    require('FolderImage' not in store.cfg or a in ('verify', 'restore', 'fit-prepare'), 'Recovery folders are read-only')
     if a == 'init':
         print('Repository initialized:', store.repo)
     elif a == 'emit':
@@ -367,6 +381,10 @@ def main():
             print(store.run('check', '--read-data').decode('utf-8'))
         elif a == 'verify':
             print(json.dumps(store.verify(opts.snapshot)))
+        elif a == 'fit-prepare':
+            from fit_host import prepare
+            require('FolderImage' in store.cfg and opts.distro, 'Select a recovery folder and Linux environment')
+            print(json.dumps(prepare(store, opts.snapshot, environment('SPARE'), opts.distro)))
         elif a == 'restore':
             store.restore(opts.snapshot, environment('SPARE'), larger=opts.larger)
 

@@ -18,6 +18,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 $diskSelected=$PSBoundParameters.ContainsKey('DiskNumber')
+$script:FitCachePath=$null
 $project=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $database=$Action -like 'Db*'
 $worker=Join-Path $PSScriptRoot 'repository.py'
@@ -263,6 +264,11 @@ try {
     [Console]::Error.WriteLine(($_.Exception.Message+" ["+$_.InvocationInfo.ScriptLineNumber+"]"))
     exit 1
 } finally {
+    $env:EDGEBOX_FIT_TOKEN=$null
+    if ($script:FitCachePath) {
+        try { [IO.File]::Delete($script:FitCachePath) }
+        catch { Write-Warning "暗号化済みの作業用ファイルが残っています。$script:FitCachePath" }
+    }
     $env:EDGEBOX_CAPTURE_ID=$null
     $env:EDGEBOX_SOURCE=$null
     $env:EDGEBOX_SPARE=$null

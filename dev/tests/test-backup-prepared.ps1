@@ -95,13 +95,21 @@ function Set-LargerFixture($Choice) {
     $script:layout=$Choice.ToLowerInvariant()
     $script:answers.Clear()
     foreach ($answer in $Choice,'PREPARE','ERASE spare-serial','SOURCEOFF','BOOT') { $script:answers.Enqueue($answer) }
-    if ($Choice -ceq 'GROW') {
+    if ($Choice -cin 'GROW','FIT') {
         $script:geometry=[pscustomobject]@{
             verified=$true;dataNumber=9;dataOffset=1GB;oldDataSize=5GB;dataSize=21GB;dataGuid=[guid]::NewGuid().ToString()
             fsUuid=[guid]::NewGuid().ToString();fsSize=5GB;deviceId=1;swapNumber=10;oldSwapOffset=6GB;swapOffset=22GB
             swapSize=1GB;swapGuid=[guid]::NewGuid().ToString();swapSha256='ef'*32;targetSize=24GB
         }
     }
+}
+function Set-FitFixture([int64]$Size) {
+    Set-LargerFixture 'FIT'
+    $script:ssd.Size=$Size
+    $script:geometry.targetSize=$Size
+    $script:geometry.swapOffset=[int64]([math]::Floor(($Size-16KB-512)/1MB)*1MB)-1GB
+    $script:geometry.dataSize=$script:geometry.swapOffset-1GB
+    $script:geometry | Add-Member -NotePropertyName 'fitVerified' -NotePropertyValue $true
 }
 function Import-Module($Name,$Scope,[switch]$DisableNameChecking,[switch]$Force) {
     Check ((Split-Path $Name -Leaf) -in 'spare.psm1','cpu-tool.psm1') 'fake modules only'
@@ -128,8 +136,9 @@ function Get-PortableHost($Source,[switch]$Quiet) {
 function Get-VerifiedImage($Id) {
     Check ($Id -ceq ('ab'*32)) 'snapshot verified'
     if ($script:fault -eq 'badimage') { throw 'invalid image' }
-    $rows=@([pscustomobject]@{number=9;offset=1GB;size=5GB;filesystem='btrfs'},
+    $rows=@([pscustomobject]@{number=9;offset=1GB;size=5GB;filesystem='btrfs';used_bytes=512MB;total_bytes=5GB},
             [pscustomobject]@{number=10;offset=6GB;size=1GB;filesystem='swap'})
+    if ($script:fault -eq 'short-fs') { $rows[0].total_bytes=4GB }
     [pscustomobject]@{digest='cd'*32;header=@{source=$script:sourceVM;partitions=$rows}}
 }
 function Get-VM {
@@ -168,8 +177,8 @@ function Get-Partition($DriveLetter,$DiskNumber) {
     [pscustomobject]@{DiskNumber=1;DriveLetter='C'}
     if (!$DriveLetter -and $script:ssd.NumberOfPartitions) {
         if ($script:geometry) {
-            $offset=if ($script:fault -eq 'bad-offset') { 23GB } else { 22GB }
-            [pscustomobject]@{DiskNumber=0;PartitionNumber=9;Guid=$script:geometry.dataGuid;Offset=1GB;Size=21GB}
+            $offset=if ($script:fault -eq 'bad-offset') { $script:geometry.swapOffset+1MB } else { $script:geometry.swapOffset }
+            [pscustomobject]@{DiskNumber=0;PartitionNumber=9;Guid=$script:geometry.dataGuid;Offset=1GB;Size=$script:geometry.dataSize}
             [pscustomobject]@{DiskNumber=0;PartitionNumber=10;Guid=$script:geometry.swapGuid;Offset=$offset;Size=1GB}
         } else { [pscustomobject]@{DiskNumber=0;DriveLetter=[char]0;AccessPaths=@()} }
     }
@@ -231,6 +240,15 @@ function Update-Disk($UniqueId) {
 function Test-PreparedGrowth {
     Check ($script:layout -ceq 'grow') 'growth dependency preflight only for grow'
     if ($script:fault -eq 'dependency') { throw 'growth dependency missing' }
+}
+function Invoke-FitPreparation($Plan,$Image) {
+    Check ($Plan.Larger -ceq 'fit' -and $script:layout -ceq 'fit' -and $script:answers.Count -eq 2) 'FIT after both explicit confirmations'
+    Check ($Image.header.source.Size -eq 8GB -and $Plan.Spare.Size -eq $script:ssd.Size) 'trial geometry'
+    Check (!$script:events.Count -and $script:localVM.AutomaticStartAction -eq 'StartIfRunning' -and
+        $script:adapter.Connected -and $script:driveNow.Id -eq 'drive1' -and ![IO.File]::Exists($record)) 'trial precedes every VM change'
+    $script:events+='fit'
+    if ($script:fault -eq 'fit-failed') { throw 'filesystem does not fit' }
+    if ($script:fault -eq 'fit-change') { $script:ssd.SerialNumber='substituted' }
 }
 function Invoke-PreparedGrowth($Plan,$Image,$Receipt) {
     Check ($Plan.Larger -ceq 'grow' -and $Receipt.growth.verified -and (Read-Phase) -eq 'growing') 'verified layout before growing'
@@ -396,6 +414,19 @@ try {
     Invoke-PreparedRecovery
     Check (!$events.Count -and $answers.Count -eq 5) 'inspect larger SSD without prompts or writes'
     $ssd.Size=7GB
+    Invoke-PreparedRecovery
+    Check (!$events.Count -and $answers.Count -eq 5) 'smaller candidate with no trial or writes'
+    $ssd.Size=2GB
+    Reject { Invoke-PreparedRecovery } '固定領域'
+    $ssd.Size=2GB+512MB+16KB+512
+    Reject { Invoke-PreparedRecovery } '使用量'
+    $ssd.Size=2GB+513MB+16KB+512
+    Invoke-PreparedRecovery
+    Check (!$events.Count -and $answers.Count -eq 5) 'preflight allows a trial just above used bytes, without guaranteeing shrinkability'
+    $fault='short-fs'
+    Reject { Invoke-PreparedRecovery } '固定領域'
+    $fault=''
+    $ssd.Size=7GB+1
     Reject { Invoke-PreparedRecovery } '専用 SSD'
     $ssd.Size=24GB
     $ssd.LogicalSectorSize=4096
@@ -407,9 +438,13 @@ try {
     $localVM.Name='Other'
     $driveNow=$null
     Reject { Get-SpareCandidate -Source $sourceVM -NewHost } '同一バイト数'
+    $ssd.Size=7GB
+    Reject { Get-SpareCandidate -Source $sourceVM -NewHost } '同一バイト数'
     $localVM.Name='EdgeBox'
     $localVM.Id=$sourceVM.VMId
     $localVM.AutomaticStartAction='Nothing'
+    Reject { Get-SpareCandidate -Source $sourceVM } '同一バイト数'
+    $ssd.Size=24GB
     Reject { Get-SpareCandidate -Source $sourceVM } '同一バイト数'
     Set-LargerFixture 'NO'
     Reject { Invoke-PreparedRecovery } '選択されなかった'
@@ -485,6 +520,60 @@ try {
     Invoke-PreparedRecovery
     $published=Get-Content -LiteralPath $identityFile -Encoding UTF8 -Raw | ConvertFrom-Json
     Check ($published.Size -eq 24GB -and $localVM.State -eq 'Off') 'register actual larger size without starting'
+    Set-LargerFixture 'KEEP'
+    $ssd.Size=8GB+512
+    Reject { Invoke-PreparedRecovery } '選択されなかった'
+    Check (!$events.Count) 'no KEEP when GPT copies overlap'
+    Set-LargerFixture 'KEEP'
+    $ssd.Size=6GB
+    Reject { Invoke-PreparedRecovery } '選択されなかった'
+    Check (!$events.Count) 'no KEEP on a smaller disk'
+    Set-FitFixture 6GB
+    $answers.Clear()
+    $answers.Enqueue('FIT')
+    $answers.Enqueue('PREPARE')
+    $answers.Enqueue('NO')
+    Reject { Invoke-PreparedRecovery } '入力'
+    Check (!$events.Count -and ![IO.File]::Exists($record)) 'no trial before ERASE'
+    foreach ($case in 'fit-failed','fit-change') {
+        Set-FitFixture 6GB
+        $fault=$case
+        $errorText=if ($case -eq 'fit-failed') { 'does not fit' } else { 'SerialNumber' }
+        Reject { Invoke-PreparedRecovery } $errorText
+        Check (($events -join ',') -ceq 'fit' -and ![IO.File]::Exists($record) -and ![IO.File]::Exists($done) -and
+            $localVM.AutomaticStartAction -eq 'StartIfRunning' -and $adapter.Connected -and $driveNow.Id -eq 'drive1') 'trial failed without touching the target'
+    }
+    Set-FitFixture 6GB
+    $geometry.fitVerified=$false
+    Reject { Invoke-PreparedRecovery } 'FIT の検証'
+    Check (!$driveNow -and 'reattach' -notin $events) 'unverified filesystem remains detached'
+    Set-FitFixture 6GB
+    $fault='bad-offset'
+    Reject { Invoke-PreparedRecovery } 'GPT'
+    Check (!$driveNow -and 'reattach' -notin $events) 'FIT checks Windows GPT before reattachment'
+    foreach ($capacity in 6GB,8GB,(8GB+512),(8GB+4MB),24GB) {
+        Set-FitFixture $capacity
+        Invoke-PreparedRecovery
+        Check (($events -join ',') -ceq 'fit,hold,disconnect,detach,write,update,reattach,firmware' -and
+            (Read-Phase) -ceq 'ready') "verified FIT without a second Linux step for $capacity"
+        $Action='PreparedBoot'
+        Invoke-PreparedRecovery
+        Check ((Read-Phase) -ceq 'heartbeat' -and !$adapter.Connected) "isolated FIT startup for $capacity"
+        if ($capacity -eq 6GB) {
+            $localVM.State='Off'
+            $Action='PreparedReconnect'
+            $answers.Enqueue('SOURCEOFF')
+            $answers.Enqueue('CONNECT')
+            Invoke-PreparedRecovery
+            $published=Get-Content -LiteralPath $identityFile -Encoding UTF8 -Raw | ConvertFrom-Json
+            Check ($published.Size -eq $capacity -and $localVM.State -eq 'Off') 'smaller SSD registered at its actual size'
+        }
+    }
+    Set-FitFixture 6GB
+    $sourceVM.LogicalSectorSize=4096
+    $ssd.LogicalSectorSize=4096
+    Invoke-PreparedRecovery
+    Check ((Read-Phase) -ceq 'ready') 'FIT matches a pair of 4 KiB logical sector devices'
     "Prepared recovery tests passed ($checks assertions)."
 } finally {
     $env:EDGEBOX_SPARE=$oldSpare

@@ -145,45 +145,100 @@ function Get-PreparedRegistration($Source,[ValidateSet('Original','Held','Isolat
     $restored=$Stage -in 'Written','Refreshed','Attached','Running','Stopped','Reconnected'
     $spare=Get-PreparedSpare -Source $Source -Prepared $identity -Restored:$restored -BeforeRefresh:($Stage -eq 'Written')
     if ($Plan) { Assert-PortableDisk $Plan.Spare $spare }
-    if ($Plan -and $Plan.Larger -ceq 'grow' -and $Stage -in 'Attached','Stopped','Reconnected') {
+    if ($Plan -and $Plan.Larger -cin 'grow','fit' -and $Stage -in 'Attached','Stopped','Reconnected') {
         Assert-PreparedGrowthDisk $spare $Plan.Growth
     }
     Assert-PreparedIdentity $spare
     [pscustomobject]@{VM=$vm;Disk=$spare;Local=$identity;Drive=$d;Adapter=$nic}
 }
 
-function Select-PreparedLayout($Image,$Disk) {
+function Get-PreparedLayouts($Image,$Disk) {
     $source=$Image.header.source
     $extra=[int64]$Disk.Size-[int64]$source.Size
-    if ($extra -lt 0 -or $Disk.LogicalSectorSize -ne $source.LogicalSectorSize) {
+    if ($Disk.LogicalSectorSize -ne $source.LogicalSectorSize -or [int64]$Disk.Size -le 0 -or
+        [int64]$Disk.Size % $source.LogicalSectorSize -ne 0) {
         throw 'SSD の容量または論理セクターサイズを確認してください。'
     }
-    if (!$extra) { return $null }
-    Write-Host ('元の SSD {0:N2} GiB    復元先 {1:N2} GiB    差 {2:N2} GiB' -f ($source.Size/1GB),($Disk.Size/1GB),($extra/1GB))
-    Write-Host 'KEEP    元と同じ領域に復元します。余りは未割り当てのまま残します。'
-    Write-Host 'GROW    スワップ領域を移動し、9 番の VAR_FIELD（Btrfs）を Linux で拡張します。元より 16 GiB 以上大きい SSD が必要です。'
-    $choice=Read-Host 'KEEP または GROW と入力してください。それ以外は中止します'
-    if ($choice -ceq 'KEEP') { return 'keep' }
-    if ($choice -cne 'GROW') { throw '復元先の領域が選択されなかったため中止しました。' }
     $data=@($Image.header.partitions | Where-Object number -eq 9)
     $swap=@($Image.header.partitions | Where-Object number -eq 10)
-    if ($extra -lt 16GB -or $data.Count -ne 1 -or $data[0].filesystem -ne 'btrfs' -or $data[0].reason -or
-        $swap.Count -ne 1 -or $swap[0].filesystem -ne 'swap') {
-        throw '拡張には 16 GiB 以上の追加容量と、9 番の Btrfs、10 番のスワップ領域が必要です。余りを未割り当てにする場合は KEEP を選んでください。'
+    $tail=16KB+[int64]$source.LogicalSectorSize
+    $result=[pscustomobject]@{Same=($extra -eq 0);Keep=($extra -ge $tail);Fit=$false;Grow=$false
+        OldDataSize=0;DataSize=0;Used=$null}
+    if ($data.Count -eq 1 -and $data[0].filesystem -eq 'btrfs' -and $data[0].size -gt 0 -and $data[0].offset -gt 0 -and
+        $swap.Count -eq 1 -and $swap[0].filesystem -eq 'swap' -and $swap[0].size -gt 0) {
+        # Mirror the Python plan's MiB alignment. The WSL trial is authoritative.
+        $end=[int64]$Disk.Size-$tail
+        $swapStart=$end-($end % 1MB)-[int64]$swap[0].size
+        $result.DataSize=$swapStart-[int64]$data[0].offset
+        $result.OldDataSize=[int64]$data[0].size
+        $result.Used=$data[0].used_bytes
+        $validTail=($data[0].total_bytes -eq $result.OldDataSize -and !$swap[0].omitted -and
+            [int64]$data[0].offset + $result.OldDataSize -eq $swap[0].offset)
+        $result.Fit=($validTail -and $result.Used -gt 0 -and $result.Used -le $result.OldDataSize -and
+            $result.DataSize -gt $result.Used -and (!$result.Same -or $result.DataSize -gt $result.OldDataSize))
+        $result.Grow=($validTail -and $extra -ge 16GB -and $swapStart -ge $source.Size -and !$data[0].reason -and
+            $result.DataSize -gt $result.OldDataSize)
     }
-    $null=Test-PreparedGrowth
-    'grow'
+    $result
+}
+
+function Show-PreparedLayouts($Layouts,$Image,$Disk) {
+    Write-Host ('元の SSD {0:N2} GiB    復元先 {1:N2} GiB' -f ($Image.header.source.Size/1GB),($Disk.Size/1GB))
+    if ($Layouts.Same) { Write-Host '同容量です。通常は元の領域構成で復元します。' }
+    if ($Layouts.Fit) {
+        Write-Host ('FIT    1～8 番を保ち、スワップを末尾に配置します。9 番の VAR_FIELD は {0:N2} GiB → 約 {1:N2} GiB' -f
+            ($Layouts.OldDataSize/1GB),($Layouts.DataSize/1GB)) -ForegroundColor Cyan
+        if ($Layouts.DataSize -lt $Layouts.OldDataSize) {
+            if ($null -ne $Layouts.Used) {
+                Write-Host ('9 番の使用量は約 {0:N2} GiB です。使用量だけでは縮小できるか判断できません。' -f ($Layouts.Used/1GB))
+            }
+            Write-Host 'データの配置や管理領域によって縮小できない場合があります。'
+        }
+        Write-Host 'FIT では一時コピーで事前に調整・検証します。失敗した場合、VM と復元先 SSD は変更しません。'
+    }
+    if ($Layouts.Keep) { Write-Host 'KEEP   元と同じ領域に復元します。余りは未割り当てのまま残します。' }
+    if ($Layouts.Grow) { Write-Host 'GROW   復元先に書き込んだ後、Linux で 9 番の Btrfs を拡張します。' }
+    if (!$Layouts.Same -and !$Layouts.Fit -and !$Layouts.Keep) {
+        if ($Layouts.DataSize -gt 0 -and $Layouts.DataSize -le $Layouts.Used) {
+            throw ('9 番に確保できる約 {0:N2} GiB では足りません。使用量は約 {1:N2} GiB で、管理領域などの空きも必要です。' -f
+                ($Layouts.DataSize/1GB),($Layouts.Used/1GB))
+        }
+        throw '固定領域とスワップを除いたデータ領域を確保できないか、9 番と 10 番の構成を確認できません。'
+    }
+}
+
+function Select-PreparedLayout($Layouts) {
+    if ($Layouts.Same) {
+        if (!$Layouts.Fit) { return $null }
+        $choice=Read-Host '元のまま復元する場合は PREPARE、末尾の空きを活用する場合は FIT と入力'
+        if ($choice -ceq 'PREPARE') { return $null }
+        if ($choice -ceq 'FIT') { return 'fit' }
+        throw '入力が一致しないため中止しました。'
+    }
+    $choices=@('FIT','KEEP','GROW' | Where-Object { $Layouts.$_ })
+    $choice=Read-Host "復元方法を入力してください（$($choices -join ' / ')）"
+    if ($choice -cnotin $choices) {
+        if ($choice -ceq 'GROW') { throw 'GROW は追加容量 16 GiB 以上で、領域の移動と拡張が可能な場合だけ使用できます。' }
+        throw '利用できる復元方法が選択されなかったため中止しました。'
+    }
+    if ($choice -ceq 'GROW') { $null=Test-PreparedGrowth }
+    $choice.ToLowerInvariant()
 }
 
 function Assert-PreparedGrowth($Plan,$Image,$Growth) {
     $data=@($Image.header.partitions | Where-Object number -eq 9)
     $swap=@($Image.header.partitions | Where-Object number -eq 10)
+    $layouts=Get-PreparedLayouts $Image $Plan.Spare
+    if ($Plan.Larger -ceq 'fit') {
+        if (!$layouts.Fit -or $Growth.fitVerified -isnot [bool] -or !$Growth.fitVerified -or
+            $Growth.dataSize -ne $layouts.DataSize) { throw 'FIT の検証記録または領域サイズが一致しません。' }
+    } elseif (!$layouts.Grow -or $Growth.fitVerified -or $Growth.dataSize -le $Growth.oldDataSize -or
+        $Growth.swapOffset -lt $Image.header.source.Size) { throw 'GROW の拡張記録を照合できません。' }
     if ($Growth.verified -isnot [bool] -or !$Growth.verified -or $Growth.dataNumber -ne 9 -or $Growth.swapNumber -ne 10 -or
         $data.Count -ne 1 -or $data[0].filesystem -ne 'btrfs' -or $swap.Count -ne 1 -or $swap[0].filesystem -ne 'swap' -or
-        $Growth.targetSize -ne $Plan.Spare.Size -or [int64]$Growth.targetSize - [int64]$Image.header.source.Size -lt 16GB -or
+        $Growth.targetSize -ne $Plan.Spare.Size -or
         $Growth.dataOffset -ne $data[0].offset -or $Growth.oldDataSize -ne $data[0].size -or
         $Growth.oldSwapOffset -ne $swap[0].offset -or $Growth.swapSize -ne $swap[0].size -or
-        $Growth.dataSize -le $Growth.oldDataSize -or $Growth.swapOffset -lt $Image.header.source.Size -or
         [int64]$Growth.dataOffset + $Growth.dataSize -ne $Growth.swapOffset -or
         [int64]$Growth.swapOffset + $Growth.swapSize + 16KB + $Plan.Spare.LogicalSectorSize -gt $Growth.targetSize -or
         $Growth.deviceId -lt 1 -or $Growth.fsSize -ne $Growth.oldDataSize -or
@@ -211,18 +266,15 @@ function Assert-PreparedGrowthDisk($Disk,$Growth) {
 
 function Read-PreparedReceipt($Plan,$Image) {
     $done=Read-PortableReceipt $Plan $Image
-    $extra=[int64]$Plan.Spare.Size-[int64]$Image.header.source.Size
-    if ($extra -lt 0 -or $Plan.Spare.LogicalSectorSize -ne $Image.header.source.LogicalSectorSize) {
-        throw '復元先の容量または論理セクターサイズが不正です。'
-    }
-    if ($extra -gt 0) {
-        if ($Plan.Larger -cnotin 'keep','grow' -or $done.larger -cne $Plan.Larger -or
+    $layouts=Get-PreparedLayouts $Image $Plan.Spare
+    if (!$layouts.Same -or $Plan.Larger) {
+        if ($Plan.Larger -cnotin 'keep','grow','fit' -or !$layouts.($Plan.Larger) -or $done.larger -cne $Plan.Larger -or
             !$done.PSObject.Properties['growth'] -or
             ($Plan.Larger -ceq 'keep' -and $null -ne $done.growth) -or
-            ($Plan.Larger -ceq 'grow' -and $done.growth -isnot [pscustomobject])) {
-            throw '大容量 SSD の復元方法が確認時の計画と一致しません。'
+            ($Plan.Larger -cin 'grow','fit' -and $done.growth -isnot [pscustomobject])) {
+            throw 'SSD の復元方法が確認時の計画と一致しません。'
         }
-        if ($Plan.Larger -ceq 'grow') {
+        if ($Plan.Larger -cin 'grow','fit') {
             Assert-PreparedGrowth $Plan $Image $done.growth
             if ($Plan.Phase -notin 'writing','growing' -and ($Plan.GrowthComplete -isnot [bool] -or !$Plan.GrowthComplete)) {
                 throw 'Linux での Btrfs 拡張完了を確認できません。'
@@ -234,15 +286,23 @@ function Read-PreparedReceipt($Plan,$Image) {
     $done
 }
 
-function Invoke-PreparedWrite($Plan,$Image) {
+function Invoke-PreparedWrite($Plan,$Image,$Layouts) {
     $source=$Image.header.source
     Write-Warning '現地 VM の自動起動を保留し、仮想 NIC を切断し、SSD の接続登録だけを外します。自動では LAN に戻しません。'
-    Confirm-PortableStep 'PREPARE'
+    $Plan.Larger=Select-PreparedLayout $Layouts
+    if (!$Layouts.Same -or !$Layouts.Fit -or $Plan.Larger) { Confirm-PortableStep 'PREPARE' }
     Write-Warning "ディスク $($Plan.Spare.Number) $($Plan.Spare.FriendlyName) $($Plan.Spare.Size) バイトを上書きします。元に戻せません。"
     Confirm-PortableStep ('ERASE '+$Plan.Spare.SerialNumber)
     if (Test-Path -LiteralPath $receiptFile) { throw '以前の復元記録があるため上書きしません。' }
     $current=Get-PreparedRegistration $source Original $Plan
     if ((Get-PortableHost $current.VM -Quiet) -cne $Plan.Computer) { throw '復元先の PC が変わりました。' }
+    if ($Plan.Larger -ceq 'fit') {
+        # Trial on a private copy before disabling autostart or detaching anything.
+        $null=Invoke-FitPreparation -Plan $Plan -Image $Image
+        if (Test-Path -LiteralPath $receiptFile) { throw '調整中に別の復元記録が作成されました。' }
+        $current=Get-PreparedRegistration $source Original $Plan
+        if ((Get-PortableHost $current.VM -Quiet) -cne $Plan.Computer) { throw '復元先の PC が変わりました。' }
+    }
     Save-PreparedPlan $Plan 'holding' -Create
     Set-VM -VM $current.VM -AutomaticStartAction Nothing -ErrorAction Stop
     $current=Get-PreparedRegistration $source Held $Plan
@@ -266,7 +326,8 @@ function Invoke-PreparedWrite($Plan,$Image) {
         $env:EDGEBOX_WRITE_CONFIRM=$previousConfirmation
     }
     $receipt=Read-PreparedReceipt $Plan $Image
-    if ($Plan.Larger -ceq 'grow') { $Plan.Growth=$receipt.growth }
+    if ($Plan.Larger -cin 'grow','fit') { $Plan.Growth=$receipt.growth }
+    if ($Plan.Larger -ceq 'fit') { $Plan.GrowthComplete=$true }
     Save-PreparedPlan $Plan 'readback'
     $null=Get-PreparedRegistration $source Written $Plan
     Update-Disk -UniqueId $Plan.Spare.UniqueId -ErrorAction Stop
@@ -277,6 +338,10 @@ function Invoke-PreparedWrite($Plan,$Image) {
 function Complete-PreparedWrite($Plan,$Image,[switch]$Resume) {
     $source=$Image.header.source
     $current=Get-PreparedRegistration $source Refreshed $Plan
+    if ($Plan.Larger -ceq 'fit') {
+        $receipt=Read-PreparedReceipt $Plan $Image
+        Assert-PreparedGrowthDisk $current.Disk $receipt.growth
+    }
     if ($Plan.Larger -ceq 'grow') {
         $receipt=Read-PreparedReceipt $Plan $Image
         Assert-PreparedGrowthDisk $current.Disk $receipt.growth
@@ -434,24 +499,13 @@ function Invoke-PreparedRecovery {
         $computer=Get-PortableHost $current.VM
         Write-Host "構築済み VM  $($current.Local.VMName)  $($current.Local.VMId)   外部スイッチ  $($current.Local.SwitchName)"
         $current.Disk | Format-List Number,FriendlyName,SerialNumber,Size,LogicalSectorSize,IsOffline | Out-Host
-        if ($current.Disk.Size -gt $image.header.source.Size) {
-            Write-Host '元より大きな SSD です。KEEP は余りを未割り当てにします。'
-            $part9=@($image.header.partitions | Where-Object number -eq 9)
-            $part10=@($image.header.partitions | Where-Object number -eq 10)
-            if ($part9.Count -eq 1 -and $part10.Count -eq 1 -and $part9[0].filesystem -eq 'btrfs' -and !$part9[0].reason -and
-                $part10[0].filesystem -eq 'swap' -and ([int64]$current.Disk.Size - [int64]$image.header.source.Size) -ge 16GB) {
-                $end=[math]::Floor(([int64]$current.Disk.Size - 16KB - $current.Disk.LogicalSectorSize)/1MB)*1MB
-                $estimate=$end - $part10[0].size - $part9[0].offset
-                Write-Host ('GROW    検査合格時のデータ領域の見込み  {0:N2} GB → {1:N2} GB' -f
-                    ($part9[0].size/1e9),($estimate/1e9)) -ForegroundColor Cyan
-            } else { Write-Host 'この容量・構成で選べるのは KEEP のみです。' }
-        }
+        $layouts=Get-PreparedLayouts $image $current.Disk
+        Show-PreparedLayouts $layouts $image $current.Disk
         if ($Action -eq 'PreparedCandidates') { return }
         if (!$diskSelected -or $DiskNumber -ne $current.Disk.Number) { throw '確認した専用 SSD の番号を指定してください。' }
-        $layout=Select-PreparedLayout $image $current.Disk
-        $plan=[ordered]@{Version=1;Phase='';Computer=$computer;Snapshot=$selected;Digest=$image.digest;Larger=$layout
+        $plan=[ordered]@{Version=1;Phase='';Computer=$computer;Snapshot=$selected;Digest=$image.digest;Larger=$null
             Spare=$current.Disk;Local=$current.Local;RestoredDriveId='';BootAddress='';Growth=$null;GrowthComplete=$false;Created=[datetime]::UtcNow.ToString('o')}
-        Invoke-PreparedWrite $plan $image
+        Invoke-PreparedWrite $plan $image $layouts
     } catch {
         if ([IO.File]::Exists($planFile)) {
             Write-Warning "自動では接続・起動設定を戻しません。手順 04 や自動起動を再実行する前に VM・LAN・SSD と記録を確認してください。$planFile"

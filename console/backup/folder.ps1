@@ -72,15 +72,15 @@ function Open-RecoveryFolder([string]$Folder) {
     Write-Host ('  作成時の検証日時 {0}    方式 {1}    元 SSD {2:N0} バイト' -f $info.verifiedLocalTime,$info.mode,$info.size)
     Write-Host "  保存 ID  $($info.snapshot)"
     Write-Host '  ここまでは記録の表示のみです。コピー後の内容は下の操作時に全量検証します。'
-    Write-Host '  新 PC の 04 で、同容量以上で論理セクターが同じ未初期化 SSD と VM を用意してください。'
+    Write-Host '  新 PC の 04 で、論理セクターが同じ未初期化 SSD と VM を用意してください。'
     Write-Host '  VM の起動と自動起動設定は復元後に行います。元 PC と同時に運用しないでください。' -ForegroundColor Yellow
     Write-Host '  各操作の前に再検証します。復旧フォルダーは接続したままにしてください。'
     while ($true) {
         Write-Host ''
-        Write-Host '  G    大容量 SSD を使い切るための WSL 2 環境を事前確認'
+        Write-Host '  G    容量調整用の WSL 2 環境を確認（FIT・GROW）'
         Write-Host '  1    データの全量検証のみ（VM の構築前も利用可）'
         Write-Host '  2    構築済みの VM と復元先 SSD を確認' -ForegroundColor Green
-        Write-Host '  3    SSD へ復元・照合（大容量なら KEEP / GROW を選択、拡張再開もここから）' -ForegroundColor Yellow
+        Write-Host '  3    SSD へ復元・照合（FIT で縮小・拡張、KEEP / GROW と拡張再開にも対応）' -ForegroundColor Yellow
         Write-Host '  4    復元済みの VM を LAN から切り離したまま起動'
         Write-Host '  5    正常終了後に SSD をバックアップ対象に登録し、LAN 接続を戻す'
         Write-Host '  Q    閉じる'
