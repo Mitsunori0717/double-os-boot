@@ -20,6 +20,7 @@ console/backup/db_reader.py
 console/backup/disk_io.py
 console/backup/edge-backup.ps1
 console/backup/ext_blocks.py
+console/backup/gpt_expand.py
 console/backup/image_stream.py
 console/backup/portable.ps1
 console/backup/recovery.ps1
@@ -76,6 +77,7 @@ dev/tests/test_db_archive.py
 dev/tests/test_db_btrfs.py
 dev/tests/test_deploy_lists.py
 dev/tests/test_ext_blocks.py
+dev/tests/test_gpt_expand.py
 dev/tests/test_image_stream.py
 dev/tests/test_package.py
 dev/tests/test_restic_pipeline.py
