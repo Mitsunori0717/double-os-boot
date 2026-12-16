@@ -130,7 +130,7 @@ function Get-PreparedRegistration($Source,[ValidateSet('Original','Held','Isolat
         # A newly created dynamic adapter can receive its first address at first boot.
         if (!$identity.Dynamic -or $Stage -notin 'Running','Stopped','Reconnected') { $keys+='Address' }
         elseif ($Stage -ne 'Running' -and $identity.Address -and $identity.Address -ne '000000000000' -and
-            $Plan.BootAddress -and $identity.Address -ne $Plan.BootAddress) { throw '隔離起動後に現地 NIC のアドレスが変わりました。' }
+            $Plan.BootAddress -and $Plan.BootAddress -ne '000000000000' -and $identity.Address -ne $Plan.BootAddress) { throw '隔離起動後に現地 NIC のアドレスが変わりました。' }
         if ($Stage -eq 'Original') { $keys+='Auto' }
         if ($Stage -in 'Original','Held','Reconnected') { $keys+=@('SwitchId','SwitchName') }
         if ($attached) { $keys+=@('ControllerNumber','ControllerLocation') }
@@ -145,8 +145,93 @@ function Get-PreparedRegistration($Source,[ValidateSet('Original','Held','Isolat
     $restored=$Stage -in 'Written','Refreshed','Attached','Running','Stopped','Reconnected'
     $spare=Get-PreparedSpare -Source $Source -Prepared $identity -Restored:$restored -BeforeRefresh:($Stage -eq 'Written')
     if ($Plan) { Assert-PortableDisk $Plan.Spare $spare }
+    if ($Plan -and $Plan.Larger -ceq 'grow' -and $Stage -in 'Attached','Stopped','Reconnected') {
+        Assert-PreparedGrowthDisk $spare $Plan.Growth
+    }
     Assert-PreparedIdentity $spare
     [pscustomobject]@{VM=$vm;Disk=$spare;Local=$identity;Drive=$d;Adapter=$nic}
+}
+
+function Select-PreparedLayout($Image,$Disk) {
+    $source=$Image.header.source
+    $extra=[int64]$Disk.Size-[int64]$source.Size
+    if ($extra -lt 0 -or $Disk.LogicalSectorSize -ne $source.LogicalSectorSize) {
+        throw 'SSD の容量または論理セクターサイズを確認してください。'
+    }
+    if (!$extra) { return $null }
+    Write-Host ('元の SSD {0:N2} GiB    復元先 {1:N2} GiB    差 {2:N2} GiB' -f ($source.Size/1GB),($Disk.Size/1GB),($extra/1GB))
+    Write-Host 'KEEP    元と同じ領域に復元します。余りは未割り当てのまま残します。'
+    Write-Host 'GROW    スワップ領域を移動し、9 番の VAR_FIELD（Btrfs）を Linux で拡張します。元より 16 GiB 以上大きい SSD が必要です。'
+    $choice=Read-Host 'KEEP または GROW と入力してください。それ以外は中止します'
+    if ($choice -ceq 'KEEP') { return 'keep' }
+    if ($choice -cne 'GROW') { throw '復元先の領域が選択されなかったため中止しました。' }
+    $data=@($Image.header.partitions | Where-Object number -eq 9)
+    $swap=@($Image.header.partitions | Where-Object number -eq 10)
+    if ($extra -lt 16GB -or $data.Count -ne 1 -or $data[0].filesystem -ne 'btrfs' -or $data[0].reason -or
+        $swap.Count -ne 1 -or $swap[0].filesystem -ne 'swap') {
+        throw '拡張には 16 GiB 以上の追加容量と、9 番の Btrfs、10 番のスワップ領域が必要です。余りを未割り当てにする場合は KEEP を選んでください。'
+    }
+    $null=Test-PreparedGrowth
+    'grow'
+}
+
+function Assert-PreparedGrowth($Plan,$Image,$Growth) {
+    $data=@($Image.header.partitions | Where-Object number -eq 9)
+    $swap=@($Image.header.partitions | Where-Object number -eq 10)
+    if ($Growth.verified -isnot [bool] -or !$Growth.verified -or $Growth.dataNumber -ne 9 -or $Growth.swapNumber -ne 10 -or
+        $data.Count -ne 1 -or $data[0].filesystem -ne 'btrfs' -or $swap.Count -ne 1 -or $swap[0].filesystem -ne 'swap' -or
+        $Growth.targetSize -ne $Plan.Spare.Size -or [int64]$Growth.targetSize - [int64]$Image.header.source.Size -lt 16GB -or
+        $Growth.dataOffset -ne $data[0].offset -or $Growth.oldDataSize -ne $data[0].size -or
+        $Growth.oldSwapOffset -ne $swap[0].offset -or $Growth.swapSize -ne $swap[0].size -or
+        $Growth.dataSize -le $Growth.oldDataSize -or $Growth.swapOffset -lt $Image.header.source.Size -or
+        [int64]$Growth.dataOffset + $Growth.dataSize -ne $Growth.swapOffset -or
+        [int64]$Growth.swapOffset + $Growth.swapSize + 16KB + $Plan.Spare.LogicalSectorSize -gt $Growth.targetSize -or
+        $Growth.deviceId -lt 1 -or $Growth.fsSize -ne $Growth.oldDataSize -or
+        !$Growth.dataGuid -or !$Growth.swapGuid -or !$Growth.fsUuid -or [guid]$Growth.dataGuid -eq [guid]::Empty -or
+        [guid]$Growth.swapGuid -eq [guid]::Empty -or [guid]$Growth.dataGuid -eq [guid]$Growth.swapGuid -or
+        [guid]$Growth.fsUuid -eq [guid]::Empty -or $Growth.swapSha256 -cnotmatch '\A[0-9a-f]{64}\z') {
+        throw 'VAR_FIELD とスワップ領域の移動・拡張記録を照合できません。'
+    }
+    if ($Plan.Phase -cne 'writing' -and
+        ($Growth | ConvertTo-Json -Compress) -cne ($Plan.Growth | ConvertTo-Json -Compress)) {
+        throw '読み戻し後に拡張記録が変わりました。'
+    }
+}
+
+function Assert-PreparedGrowthDisk($Disk,$Growth) {
+    $parts=@(Get-Partition -DiskNumber $Disk.Number -ErrorAction Stop)
+    foreach ($prefix in 'data','swap') {
+        $part=@($parts | Where-Object { $_.DiskNumber -eq $Disk.Number -and $_.PartitionNumber -eq $Growth.($prefix+'Number') })
+        if ($part.Count -ne 1 -or [guid]$part[0].Guid -ne [guid]$Growth.($prefix+'Guid') -or
+            $part[0].Offset -ne $Growth.($prefix+'Offset') -or $part[0].Size -ne $Growth.($prefix+'Size')) {
+            throw '復元した SSD の GPT と拡張記録が一致しません。'
+        }
+    }
+}
+
+function Read-PreparedReceipt($Plan,$Image) {
+    $done=Read-PortableReceipt $Plan $Image
+    $extra=[int64]$Plan.Spare.Size-[int64]$Image.header.source.Size
+    if ($extra -lt 0 -or $Plan.Spare.LogicalSectorSize -ne $Image.header.source.LogicalSectorSize) {
+        throw '復元先の容量または論理セクターサイズが不正です。'
+    }
+    if ($extra -gt 0) {
+        if ($Plan.Larger -cnotin 'keep','grow' -or $done.larger -cne $Plan.Larger -or
+            !$done.PSObject.Properties['growth'] -or
+            ($Plan.Larger -ceq 'keep' -and $null -ne $done.growth) -or
+            ($Plan.Larger -ceq 'grow' -and $done.growth -isnot [pscustomobject])) {
+            throw '大容量 SSD の復元方法が確認時の計画と一致しません。'
+        }
+        if ($Plan.Larger -ceq 'grow') {
+            Assert-PreparedGrowth $Plan $Image $done.growth
+            if ($Plan.Phase -notin 'writing','growing' -and ($Plan.GrowthComplete -isnot [bool] -or !$Plan.GrowthComplete)) {
+                throw 'Linux での Btrfs 拡張完了を確認できません。'
+            }
+        }
+    } elseif ($Plan.Larger -or $done.larger -or $null -ne $done.growth) {
+        throw '同一容量の SSD に拡張記録があります。'
+    }
+    $done
 }
 
 function Invoke-PreparedWrite($Plan,$Image) {
@@ -173,16 +258,53 @@ function Invoke-PreparedWrite($Plan,$Image) {
         $env:EDGEBOX_SPARE=ConvertTo-Argument $current.Disk
         $env:EDGEBOX_WRITE_CONFIRM=$Plan.Snapshot+':'+$current.Disk.SerialNumber
         Write-Host '全量検証、SSD への書き込み、読み戻し照合を行います。ウィンドウを閉じないでください。'
-        Invoke-Worker @('restore','--snapshot',$Plan.Snapshot)
+        $options=@('restore','--snapshot',$Plan.Snapshot)
+        if ($Plan.Larger) { $options+=@('--larger',$Plan.Larger) }
+        Invoke-Worker $options
     } finally {
         $env:EDGEBOX_SPARE=$previousSpare
         $env:EDGEBOX_WRITE_CONFIRM=$previousConfirmation
     }
-    $null=Read-PortableReceipt $Plan $Image
+    $receipt=Read-PreparedReceipt $Plan $Image
+    if ($Plan.Larger -ceq 'grow') { $Plan.Growth=$receipt.growth }
     Save-PreparedPlan $Plan 'readback'
     $null=Get-PreparedRegistration $source Written $Plan
     Update-Disk -UniqueId $Plan.Spare.UniqueId -ErrorAction Stop
+    if ($Plan.Larger -ceq 'grow') { Save-PreparedPlan $Plan 'growing' }
+    Complete-PreparedWrite $Plan $Image
+}
+
+function Complete-PreparedWrite($Plan,$Image,[switch]$Resume) {
+    $source=$Image.header.source
     $current=Get-PreparedRegistration $source Refreshed $Plan
+    if ($Plan.Larger -ceq 'grow') {
+        $receipt=Read-PreparedReceipt $Plan $Image
+        Assert-PreparedGrowthDisk $current.Disk $receipt.growth
+        if ((Get-PortableHost $current.VM -Quiet) -cne $Plan.Computer) { throw '復元先の PC が変わりました。' }
+        if ($Resume) {
+            Write-Host "検証済みの SSD  ディスク $($current.Disk.Number)  $($current.Disk.SerialNumber)"
+            Write-Host 'SSD 全体を再度上書きせず、Linux での VAR_FIELD 拡張処理から再開します。'
+            if ($Action -eq 'PreparedCandidates') { return }
+            if (!$diskSelected -or $DiskNumber -ne $current.Disk.Number) { throw '確認した専用 SSD の番号を指定してください。' }
+            $null=Test-PreparedGrowth
+            Confirm-PortableStep 'RESUME'
+            $receipt=Read-PreparedReceipt $Plan $Image
+            $current=Get-PreparedRegistration $source Refreshed $Plan
+            Assert-PreparedGrowthDisk $current.Disk $receipt.growth
+            if ((Get-PortableHost $current.VM -Quiet) -cne $Plan.Computer) { throw '復元先の PC が変わりました。' }
+        }
+        try {
+            $null=Invoke-PreparedGrowth -Plan $Plan -Image $Image -Receipt $receipt
+        } catch {
+            Write-Warning '拡張処理を完了できません。VM の停止と SSD の切り離しを確認後、同じ復元操作で拡張を再開できます。'
+            throw
+        }
+        $current=Get-PreparedRegistration $source Refreshed $Plan
+        $receipt=Read-PreparedReceipt $Plan $Image
+        Assert-PreparedGrowthDisk $current.Disk $receipt.growth
+        $Plan.GrowthComplete=$true
+        Save-PreparedPlan $Plan 'expanded'
+    }
     $connection=@{VM=$current.VM;DiskNumber=$current.Disk.Number;ControllerType='SCSI'
         ControllerNumber=$Plan.Local.ControllerNumber;ControllerLocation=$Plan.Local.ControllerLocation}
     Add-VMHardDiskDrive @connection -ErrorAction Stop
@@ -196,14 +318,14 @@ function Invoke-PreparedWrite($Plan,$Image) {
 
 function Start-PreparedGuest($Plan,$Image) {
     $source=$Image.header.source
-    $null=Read-PortableReceipt $Plan $Image
+    $null=Read-PreparedReceipt $Plan $Image
     $current=Get-PreparedRegistration $source Attached $Plan
     if ((Get-PortableHost $current.VM) -cne $Plan.Computer) { throw '復元した PC と一致しません。' }
     Write-Host "対象  $($Plan.Computer)  VM $($Plan.Local.VMName)  SSD $($Plan.Spare.SerialNumber)"
     Write-Warning '起動すると復元した SSD が更新されます。元の PC は停止したままにしてください。現地の仮想 NIC を未接続のまま使用します。'
     Confirm-PortableStep 'SOURCEOFF'
     Confirm-PortableStep 'BOOT'
-    $null=Read-PortableReceipt $Plan $Image
+    $null=Read-PreparedReceipt $Plan $Image
     $current=Get-PreparedRegistration $source Attached $Plan
     Set-VMFirmware -VM $current.VM -FirstBootDevice $current.Drive -ErrorAction Stop
     $current=Get-PreparedRegistration $source Attached $Plan
@@ -225,7 +347,7 @@ function Start-PreparedGuest($Plan,$Image) {
 
 function Connect-PreparedGuest($Plan,$Image) {
     $source=$Image.header.source
-    $null=Read-PortableReceipt $Plan $Image
+    $null=Read-PreparedReceipt $Plan $Image
     $current=Get-PreparedRegistration $source Stopped $Plan
     if ((Get-PortableHost $current.VM) -cne $Plan.Computer) { throw '復元した PC と一致しません。' }
     $switch=Get-PreparedSwitch $Plan.Local
@@ -235,7 +357,7 @@ function Connect-PreparedGuest($Plan,$Image) {
     Write-Host '既存のディスク登録は上書きしません。ここでは VM の起動、自動起動や定期バックアップの設定は行いません。'
     Confirm-PortableStep 'SOURCEOFF'
     Confirm-PortableStep 'CONNECT'
-    $null=Read-PortableReceipt $Plan $Image
+    $null=Read-PreparedReceipt $Plan $Image
     $current=Get-PreparedRegistration $source Stopped $Plan
     if ((Get-PortableHost $current.VM -Quiet) -cne $Plan.Computer) { throw '復元先の PC が変わりました。' }
     $null=Get-PreparedSwitch $Plan.Local
@@ -271,6 +393,7 @@ function Invoke-PreparedRecovery {
             if (Test-Path -LiteralPath (Join-Path $store $other)) { throw '別の復元手順が進行中です。' }
         }
         $selected=$Snapshot
+        $resumeGrowth=$false
         if ($Action -in 'PreparedBoot','PreparedReconnect') {
             if (!(Test-Path -LiteralPath $planFile -PathType Leaf)) { throw '構築済み VM への復元記録がありません。' }
             $plan=Get-Content -Raw -LiteralPath $planFile -Encoding UTF8 | ConvertFrom-Json
@@ -282,7 +405,12 @@ function Invoke-PreparedRecovery {
             }
             $selected=$plan.Snapshot
         } elseif ($Action -in 'PreparedCandidates','PreparedRestore') {
-            if ((Test-Path -LiteralPath $planFile) -or (Test-Path -LiteralPath $receiptFile)) {
+            if (Test-Path -LiteralPath $planFile -PathType Leaf) {
+                $plan=Get-Content -Raw -LiteralPath $planFile -Encoding UTF8 | ConvertFrom-Json
+                $resumeGrowth=($plan.Version -eq 1 -and $plan.Phase -ceq 'growing' -and $plan.Larger -ceq 'grow' -and
+                    !$plan.RestoredDriveId -and !$plan.GrowthComplete -and $plan.Computer -and $selected -ceq $plan.Snapshot)
+            }
+            if (!$resumeGrowth -and ((Test-Path -LiteralPath $planFile) -or (Test-Path -LiteralPath $receiptFile))) {
                 throw "前回の復元記録が存在します。再度上書きせず、状態を確認してください。$store"
             }
         } else { throw '構築済み VM の復元操作を指定してください。' }
@@ -298,14 +426,31 @@ function Invoke-PreparedRecovery {
             else { Connect-PreparedGuest $plan $image }
             return
         }
+        if ($resumeGrowth) {
+            Complete-PreparedWrite $plan $image -Resume
+            return
+        }
         $current=Get-PreparedRegistration $image.header.source Original
         $computer=Get-PortableHost $current.VM
         Write-Host "構築済み VM  $($current.Local.VMName)  $($current.Local.VMId)   外部スイッチ  $($current.Local.SwitchName)"
         $current.Disk | Format-List Number,FriendlyName,SerialNumber,Size,LogicalSectorSize,IsOffline | Out-Host
+        if ($current.Disk.Size -gt $image.header.source.Size) {
+            Write-Host '元より大きな SSD です。KEEP は余りを未割り当てにします。'
+            $part9=@($image.header.partitions | Where-Object number -eq 9)
+            $part10=@($image.header.partitions | Where-Object number -eq 10)
+            if ($part9.Count -eq 1 -and $part10.Count -eq 1 -and $part9[0].filesystem -eq 'btrfs' -and !$part9[0].reason -and
+                $part10[0].filesystem -eq 'swap' -and ([int64]$current.Disk.Size - [int64]$image.header.source.Size) -ge 16GB) {
+                $end=[math]::Floor(([int64]$current.Disk.Size - 16KB - $current.Disk.LogicalSectorSize)/1MB)*1MB
+                $estimate=$end - $part10[0].size - $part9[0].offset
+                Write-Host ('GROW    検査合格時のデータ領域の見込み  {0:N2} GB → {1:N2} GB' -f
+                    ($part9[0].size/1e9),($estimate/1e9)) -ForegroundColor Cyan
+            } else { Write-Host 'この容量・構成で選べるのは KEEP のみです。' }
+        }
         if ($Action -eq 'PreparedCandidates') { return }
         if (!$diskSelected -or $DiskNumber -ne $current.Disk.Number) { throw '確認した専用 SSD の番号を指定してください。' }
-        $plan=[ordered]@{Version=1;Phase='';Computer=$computer;Snapshot=$selected;Digest=$image.digest
-            Spare=$current.Disk;Local=$current.Local;RestoredDriveId='';BootAddress='';Created=[datetime]::UtcNow.ToString('o')}
+        $layout=Select-PreparedLayout $image $current.Disk
+        $plan=[ordered]@{Version=1;Phase='';Computer=$computer;Snapshot=$selected;Digest=$image.digest;Larger=$layout
+            Spare=$current.Disk;Local=$current.Local;RestoredDriveId='';BootAddress='';Growth=$null;GrowthComplete=$false;Created=[datetime]::UtcNow.ToString('o')}
         Invoke-PreparedWrite $plan $image
     } catch {
         if ([IO.File]::Exists($planFile)) {

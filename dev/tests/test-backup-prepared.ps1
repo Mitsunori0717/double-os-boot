@@ -60,6 +60,8 @@ function Reset-Fixture {
     $script:Action='PreparedRestore'
     $script:events=@()
     $script:fault=''
+    $script:layout=$null
+    $script:geometry=$null
     $script:taskState='Disabled'
     $script:answers=[Collections.Queue]::new()
     foreach ($answer in 'PREPARE','ERASE spare-serial','SOURCEOFF','BOOT') { $script:answers.Enqueue($answer) }
@@ -87,6 +89,20 @@ function Reset-Fixture {
     $env:EDGEBOX_SPARE='before'
     $env:EDGEBOX_WRITE_CONFIRM='prior'
 }
+function Set-LargerFixture($Choice) {
+    Reset-Fixture
+    $script:ssd.Size=24GB
+    $script:layout=$Choice.ToLowerInvariant()
+    $script:answers.Clear()
+    foreach ($answer in $Choice,'PREPARE','ERASE spare-serial','SOURCEOFF','BOOT') { $script:answers.Enqueue($answer) }
+    if ($Choice -ceq 'GROW') {
+        $script:geometry=[pscustomobject]@{
+            verified=$true;dataNumber=9;dataOffset=1GB;oldDataSize=5GB;dataSize=21GB;dataGuid=[guid]::NewGuid().ToString()
+            fsUuid=[guid]::NewGuid().ToString();fsSize=5GB;deviceId=1;swapNumber=10;oldSwapOffset=6GB;swapOffset=22GB
+            swapSize=1GB;swapGuid=[guid]::NewGuid().ToString();swapSha256='ef'*32;targetSize=24GB
+        }
+    }
+}
 function Import-Module($Name,$Scope,[switch]$DisableNameChecking,[switch]$Force) {
     Check ((Split-Path $Name -Leaf) -in 'spare.psm1','cpu-tool.psm1') 'fake modules only'
 }
@@ -112,7 +128,9 @@ function Get-PortableHost($Source,[switch]$Quiet) {
 function Get-VerifiedImage($Id) {
     Check ($Id -ceq ('ab'*32)) 'snapshot verified'
     if ($script:fault -eq 'badimage') { throw 'invalid image' }
-    [pscustomobject]@{digest='cd'*32;header=@{source=$script:sourceVM}}
+    $rows=@([pscustomobject]@{number=9;offset=1GB;size=5GB;filesystem='btrfs'},
+            [pscustomobject]@{number=10;offset=6GB;size=1GB;filesystem='swap'})
+    [pscustomobject]@{digest='cd'*32;header=@{source=$script:sourceVM;partitions=$rows}}
 }
 function Get-VM {
     $script:localVM
@@ -143,12 +161,18 @@ function Get-Disk {
 function Get-PhysicalDisk { $script:ssd }
 function Get-EdgeBoxHostDisk($DiskNumber,$ExpectedUniqueId,$ExpectedSize,$ExpectedSerialNumber) {
     Check ($DiskNumber -eq 0 -and $ExpectedUniqueId -ceq 'localssd' -and $ExpectedSerialNumber -ceq 'spare-serial' -and
-        $ExpectedSize -eq 8GB -and $script:project -ceq $script:root) 'normal backup resolves the test SSD'
+        $ExpectedSize -eq $script:ssd.Size -and $script:project -ceq $script:root) 'normal backup resolves the test SSD'
     $script:ssd
 }
-function Get-Partition($DriveLetter) {
+function Get-Partition($DriveLetter,$DiskNumber) {
     [pscustomobject]@{DiskNumber=1;DriveLetter='C'}
-    if (!$DriveLetter -and $script:ssd.NumberOfPartitions) { [pscustomobject]@{DiskNumber=0;DriveLetter=[char]0;AccessPaths=@()} }
+    if (!$DriveLetter -and $script:ssd.NumberOfPartitions) {
+        if ($script:geometry) {
+            $offset=if ($script:fault -eq 'bad-offset') { 23GB } else { 22GB }
+            [pscustomobject]@{DiskNumber=0;PartitionNumber=9;Guid=$script:geometry.dataGuid;Offset=1GB;Size=21GB}
+            [pscustomobject]@{DiskNumber=0;PartitionNumber=10;Guid=$script:geometry.swapGuid;Offset=$offset;Size=1GB}
+        } else { [pscustomobject]@{DiskNumber=0;DriveLetter=[char]0;AccessPaths=@()} }
+    }
 }
 function Set-VM($VM,$AutomaticStartAction) {
     Check ($VM.Id -eq $script:localVM.Id -and $AutomaticStartAction -eq 'Nothing' -and (Read-Phase) -eq 'holding') 'hold before changes'
@@ -178,12 +202,21 @@ function Remove-VMHardDiskDrive($VMHardDiskDrive) {
 }
 function ConvertTo-Argument($Value) { ConvertTo-Json -InputObject $Value -Compress }
 function Invoke-Worker($Parameters) {
-    Check (($Parameters -join ' ') -eq ('restore --snapshot '+('ab'*32))) 'only restore verified image'
+    $expected='restore --snapshot '+('ab'*32)
+    if ($script:layout) { $expected+=' --larger '+$script:layout }
+    Check (($Parameters -join ' ') -ceq $expected) 'only restore verified image with selected layout'
+    $intent=Get-Content -LiteralPath $record -Encoding UTF8 -Raw | ConvertFrom-Json
+    Check ($intent.Larger -ceq $script:layout) 'layout saved before write'
     Check (!$script:driveNow -and !$script:adapter.Connected -and $script:localVM.State -eq 'Off' -and (Read-Phase) -eq 'writing') 'offline isolated write only'
     Check ($env:EDGEBOX_WRITE_CONFIRM -ceq (('ab'*32)+':spare-serial')) 'specific write confirmation'
     $script:events+='write'
     if ($script:fault -eq 'write') { throw 'write failure' }
     $receipt=[pscustomobject]@{snapshot='ab'*32;digest='cd'*32;source=$script:sourceVM;spare=($env:EDGEBOX_SPARE | ConvertFrom-Json)}
+    if ($script:layout) {
+        $receipt | Add-Member -NotePropertyName 'larger' -NotePropertyValue $script:layout
+        $receipt | Add-Member -NotePropertyName 'growth' -NotePropertyValue $script:geometry
+        if ($script:fault -eq 'wrong-layout') { $receipt.larger='grow' }
+    }
     if ($script:fault -eq 'receipt') { $receipt.digest='ee'*32 }
     Save-TestJson $done $receipt
 }
@@ -191,9 +224,20 @@ function Update-Disk($UniqueId) {
     Check ($UniqueId -eq 'localssd' -and (Read-Phase) -eq 'readback') 'refresh after readback'
     $script:ssd.PartitionStyle='GPT'
     $script:ssd.Guid=$script:sourceVM.DiskGuid
-    $script:ssd.NumberOfPartitions=1
+    $script:ssd.NumberOfPartitions=if ($script:geometry) { 2 } else { 1 }
     if ($script:fault -eq 'gpt') { $script:ssd.Guid=[guid]::NewGuid().ToString() }
     $script:events+='update'
+}
+function Test-PreparedGrowth {
+    Check ($script:layout -ceq 'grow') 'growth dependency preflight only for grow'
+    if ($script:fault -eq 'dependency') { throw 'growth dependency missing' }
+}
+function Invoke-PreparedGrowth($Plan,$Image,$Receipt) {
+    Check ($Plan.Larger -ceq 'grow' -and $Receipt.growth.verified -and (Read-Phase) -eq 'growing') 'verified layout before growing'
+    Check (!$script:driveNow -and $script:localVM.State -eq 'Off' -and !$script:adapter.Connected) 'isolated and detached'
+    Check ($Image.digest -eq $Plan.Digest -and $Image.header.source.Size -eq 8GB -and $Plan.Spare.Size -eq 24GB) 'distinct geometries'
+    $script:events+='growth'
+    if ($script:fault -eq 'linux') { throw 'growth failed' }
 }
 function Add-VMHardDiskDrive($VM,$DiskNumber,$ControllerNumber,$ControllerLocation,$ControllerType) {
     Check ($VM.Id -eq $script:localVM.Id -and $DiskNumber -eq 0 -and $ControllerNumber -eq 0 -and $ControllerLocation -eq 1 -and $ControllerType -eq 'SCSI') 'preserve SCSI slot'
@@ -347,6 +391,100 @@ try {
     Assert-PreparedIdentity $ssd -Register
     Check ([IO.File]::ReadAllText($identityFile) -ceq $unchanged) 'matching local registration never replaced'
     Reject { Invoke-PreparedRecovery } '応答'
+    Set-LargerFixture 'KEEP'
+    $Action='PreparedCandidates'
+    Invoke-PreparedRecovery
+    Check (!$events.Count -and $answers.Count -eq 5) 'inspect larger SSD without prompts or writes'
+    $ssd.Size=7GB
+    Reject { Invoke-PreparedRecovery } '専用 SSD'
+    $ssd.Size=24GB
+    $ssd.LogicalSectorSize=4096
+    Reject { Invoke-PreparedRecovery } '専用 SSD'
+    $ssd.LogicalSectorSize=512
+    $ssd.PartitionStyle='GPT'
+    Reject { Invoke-PreparedRecovery } '専用 SSD'
+    $ssd.PartitionStyle='RAW'
+    $localVM.Name='Other'
+    $driveNow=$null
+    Reject { Get-SpareCandidate -Source $sourceVM -NewHost } '同一バイト数'
+    $localVM.Name='EdgeBox'
+    $localVM.Id=$sourceVM.VMId
+    $localVM.AutomaticStartAction='Nothing'
+    Reject { Get-SpareCandidate -Source $sourceVM } '同一バイト数'
+    Set-LargerFixture 'NO'
+    Reject { Invoke-PreparedRecovery } '選択されなかった'
+    Set-LargerFixture 'GROW'
+    $ssd.Size=23GB
+    Reject { Invoke-PreparedRecovery } '16 GiB'
+    Check (!$events.Count) 'growth minimum before changes'
+    Set-LargerFixture 'GROW'
+    $fault='dependency'
+    Reject { Invoke-PreparedRecovery } 'dependency'
+    Check (!$events.Count -and ![IO.File]::Exists($record)) 'missing dependency before hold'
+    Set-LargerFixture 'KEEP'
+    $fault='wrong-layout'
+    Reject { Invoke-PreparedRecovery } '復元方法'
+    Check (!$driveNow -and 'growth' -notin $events) 'wrong receipt remains detached'
+    Set-LargerFixture 'KEEP'
+    Invoke-PreparedRecovery
+    Check ((Read-Phase) -ceq 'ready' -and 'growth' -notin $events) 'keep layout without Linux guest'
+    $Action='PreparedBoot'
+    Invoke-PreparedRecovery
+    Check ((Read-Phase) -ceq 'heartbeat') 'keep isolated boot'
+    Set-LargerFixture 'GROW'
+    $geometry.verified=$false
+    Reject { Invoke-PreparedRecovery } '拡張記録'
+    Check ('growth' -notin $events -and !$driveNow) 'no growth on invalid receipt'
+    Set-LargerFixture 'GROW'
+    $fault='bad-offset'
+    Reject { Invoke-PreparedRecovery } 'GPT'
+    Check ('growth' -notin $events -and !$driveNow) 'compare partition offsets before growth'
+    Set-LargerFixture 'GROW'
+    $fault='linux'
+    Reject { Invoke-PreparedRecovery } 'growth failed'
+    Check (!$driveNow -and (Read-Phase) -ceq 'growing' -and $events[-1] -eq 'growth') 'hold on interrupted Linux stage'
+    $Action='PreparedBoot'
+    Reject { Invoke-PreparedRecovery } '未完了'
+    $Action='PreparedCandidates'
+    Invoke-PreparedRecovery
+    $Action='PreparedRestore'
+    $fault=''
+    $validReceipt=Get-Content -LiteralPath $done -Raw -Encoding UTF8 | ConvertFrom-Json
+    $badReceipt=Get-Content -LiteralPath $done -Raw -Encoding UTF8 | ConvertFrom-Json
+    $badReceipt.growth.fsUuid=[guid]::NewGuid().ToString()
+    Save-TestJson $done $badReceipt
+    Reject { Invoke-PreparedRecovery } '拡張記録'
+    Save-TestJson $done $validReceipt
+    $DiskNumber=1
+    Reject { Invoke-PreparedRecovery } '番号'
+    $DiskNumber=0
+    $answers.Clear()
+    $answers.Enqueue('NO')
+    Reject { Invoke-PreparedRecovery } '入力'
+    $answers.Enqueue('RESUME')
+    $answers.Enqueue('SOURCEOFF')
+    $answers.Enqueue('BOOT')
+    Invoke-PreparedRecovery
+    Check ((Read-Phase) -ceq 'ready' -and ($events -join ',') -ceq 'hold,disconnect,detach,write,update,growth,growth,reattach,firmware') 'resume without rewriting SSD'
+    $Action='PreparedBoot'
+    $fault='bad-offset'
+    Reject { Invoke-PreparedRecovery } 'GPT'
+    $fault=''
+    $savedPlan=Get-Content -LiteralPath $record -Raw -Encoding UTF8 | ConvertFrom-Json
+    $savedPlan.GrowthComplete=$false
+    Save-TestJson $record $savedPlan
+    Reject { Invoke-PreparedRecovery } '拡張完了'
+    $savedPlan.GrowthComplete=$true
+    Save-TestJson $record $savedPlan
+    Invoke-PreparedRecovery
+    Check ((Read-Phase) -ceq 'heartbeat' -and !$adapter.Connected) 'isolated boot after verified growth'
+    $localVM.State='Off'
+    $Action='PreparedReconnect'
+    $answers.Enqueue('SOURCEOFF')
+    $answers.Enqueue('CONNECT')
+    Invoke-PreparedRecovery
+    $published=Get-Content -LiteralPath $identityFile -Encoding UTF8 -Raw | ConvertFrom-Json
+    Check ($published.Size -eq 24GB -and $localVM.State -eq 'Off') 'register actual larger size without starting'
     "Prepared recovery tests passed ($checks assertions)."
 } finally {
     $env:EDGEBOX_SPARE=$oldSpare
