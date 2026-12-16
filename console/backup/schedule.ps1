@@ -7,6 +7,8 @@
 .EXAMPLE
     .\schedule.ps1 -Action Register -Config C:\Protected\backup.json -Day Daily -At 01:15
 .EXAMPLE
+    .\schedule.ps1 -Action Preview -Config C:\Protected\backup.json -Day Monthly -At 02:00 -AllowStop
+.EXAMPLE
     .\schedule.ps1 -Action Register -Config C:\Protected\backup.json -Day Daily -At 02:30 -DatabaseOnly -AllowStop
 .EXAMPLE
     .\schedule.ps1 -Action Protect -Config "$env:LOCALAPPDATA\EdgeBoxBackup\config.json"
@@ -20,7 +22,7 @@ param(
     [ValidateSet('Preview','Register','Status','Remove','Protect')][string]$Action='Preview',
     [string]$Config='',
     [ValidatePattern('\A(?:[01][0-9]|2[0-3]):[0-5][0-9]\z')][string]$At='02:00',
-    [ValidateSet('Daily','Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday')]
+    [ValidateSet('Daily','Monthly','Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday')]
     [string]$Day='Sunday',
     [switch]$AllowStop,
     [switch]$DatabaseOnly
@@ -198,18 +200,50 @@ function Get-BackupScheduleTask {
     }
     # 旧版の物理予約を含め、選択中の方式ではなく実際の起動引数で識別する。
     $tail=([string]$task.Actions[0].Arguments).Substring($prefix.Length)
-    if ($tail -notmatch '\A(?<Job>Backup|DbBackup) -Config "(?<Path>[^"]+\.json)"(?: -ScheduledAt (?:[01][0-9]|2[0-3]):[0-5][0-9])?(?<Stop> -AllowStop)?\z') {
+    if ($tail -notmatch '\A(?<Job>Backup|DbBackup) -Config "(?<Path>[^"]+\.json)"(?: -ScheduledAt (?:[01][0-9]|2[0-3]):[0-5][0-9](?<Monthly> -Monthly)?)?(?<Stop> -AllowStop)?\z') {
         throw '既存タスクのバックアップ方式または引数を確認できません。操作を中止しました。'
     }
     $job=$Matches.Job
     $canStop=[bool]$Matches.Stop
+    $monthly=[bool]$Matches.Monthly
     Assert-LocalBackupPath $Matches.Path
-    [pscustomobject]@{Task=$task;BackupAction=$job;DatabaseOnly=($job -eq 'DbBackup');AllowStop=$canStop}
+    [pscustomobject]@{Task=$task;BackupAction=$job;DatabaseOnly=($job -eq 'DbBackup');AllowStop=$canStop;Monthly=$monthly}
 }
 
 function Invoke-BackupPreflight([string]$PreflightAction) {
     & $program -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $entry -Action $PreflightAction -Config $Config | Out-Host
     if ($LASTEXITCODE -ne 0) { throw '事前検査に失敗したため、タスクを登録しませんでした。' }
+}
+
+function Get-NextMonthlyStart([datetime]$Now,[string]$Time) {
+    $clock=[DateTime]::ParseExact($Time,'HH:mm',[Globalization.CultureInfo]::InvariantCulture).TimeOfDay
+    $first=$Now.Date.AddDays(1-$Now.Day).Add($clock)
+    if ($first -le $Now) { $first=$first.AddMonths(1) }
+    $first
+}
+
+function New-MonthlyBackupXml($Definition,[datetime]$Start) {
+    # 月単位のトリガーを XML で表し、実行ユーザー・動作・安全設定は他の予約と共用する。
+    [xml]$doc=Export-ScheduledTask -InputObject $Definition
+    # 統合スケジューリングエンジンは月単位のトリガーに対応していない。
+    if ($doc.Task.Settings.UseUnifiedSchedulingEngine) { $doc.Task.Settings.UseUnifiedSchedulingEngine='false' }
+    $triggers=$doc.DocumentElement['Triggers']
+    if (!$triggers -or $triggers.HasChildNodes -or $Start.Day -ne 1) { throw '月ごとの予約の作成に失敗しました。' }
+    $boundary=$Start.ToString('yyyy-MM-ddTHH:mm:ss',[Globalization.CultureInfo]::InvariantCulture)
+    $triggers.InnerXml=@"
+<CalendarTrigger xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <StartBoundary>$boundary</StartBoundary>
+  <Enabled>true</Enabled>
+  <ScheduleByMonth>
+    <DaysOfMonth><Day>1</Day></DaysOfMonth>
+    <Months>
+      <January/><February/><March/><April/><May/><June/>
+      <July/><August/><September/><October/><November/><December/>
+    </Months>
+  </ScheduleByMonth>
+</CalendarTrigger>
+"@
+    $doc.OuterXml
 }
 
 function Register-BackupSchedule([string]$UserId) {
@@ -218,6 +252,20 @@ function Register-BackupSchedule([string]$UserId) {
     Assert-ProtectedBackupFile $Config
     Invoke-BackupPreflight -PreflightAction $preflight
 
+    $principal=New-ScheduledTaskPrincipal -UserId $UserId -LogonType Interactive -RunLevel Highest
+    # 欠席時の追い掛け実行、手動の即時起動、重複、実行時間や電源切り替えによる打ち切りを避ける。
+    $settings=New-ScheduledTaskSettingsSet -DisallowDemandStart -DisallowHardTerminate -DontStopIfGoingOnBatteries `
+        -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
+    $job=New-ScheduledTaskAction -Execute $program -Argument $commandLine -WorkingDirectory $PSScriptRoot
+    $kind=if ($DatabaseOnly) { 'DB 限定バックアップ' } else { '物理バックアップ' }
+    $description=$marker+"Edge Box $kind  $Day $At  AllowStop=$([bool]$AllowStop)"
+    if ($Day -eq 'Monthly') {
+        $next=Get-NextMonthlyStart ([DateTime]::Now) $At
+        $definition=New-ScheduledTask -Action $job -Settings $settings -Principal $principal -Description $description
+        $xml=New-MonthlyBackupXml $definition $next
+        Register-ScheduledTask -TaskPath '\' -TaskName $taskName -Xml $xml | Out-Null
+        return
+    }
     $next=[DateTime]::ParseExact($At,'HH:mm',[Globalization.CultureInfo]::InvariantCulture)
     if ($next -le [DateTime]::Now) { $next=$next.AddDays(1) }
     if ($Day -eq 'Daily') {
@@ -226,13 +274,6 @@ function Register-BackupSchedule([string]$UserId) {
         while ($next.DayOfWeek -ne $Day) { $next=$next.AddDays(1) }
         $trigger=New-ScheduledTaskTrigger -Weekly -DaysOfWeek $Day -At $next
     }
-    $principal=New-ScheduledTaskPrincipal -UserId $UserId -LogonType Interactive -RunLevel Highest
-    # 欠席時の追い掛け実行、手動の即時起動、重複、実行時間や電源切り替えによる打ち切りを避ける。
-    $settings=New-ScheduledTaskSettingsSet -DisallowDemandStart -DisallowHardTerminate -DontStopIfGoingOnBatteries `
-        -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
-    $job=New-ScheduledTaskAction -Execute $program -Argument $commandLine -WorkingDirectory $PSScriptRoot
-    $kind=if ($DatabaseOnly) { 'DB 限定バックアップ' } else { '物理バックアップ' }
-    $description=$marker+"Edge Box $kind  $Day $At  AllowStop=$([bool]$AllowStop)"
     Register-ScheduledTask -TaskPath '\' -TaskName $taskName -Action $job -Trigger $trigger -Settings $settings `
         -Principal $principal -Description $description | Out-Null
 }
@@ -251,11 +292,14 @@ if ($Action -in 'Preview','Register') {
     $backupAction=if ($DatabaseOnly) { 'DbBackup' } else { 'Backup' }
     $preflight=if ($DatabaseOnly) { 'DbPreflight' } else { 'Preflight' }
     $commandLine=$prefix+$backupAction+' -Config "'+$Config+'" -ScheduledAt '+$At
+    if ($Day -eq 'Monthly') { $commandLine+=' -Monthly' }
     if ($AllowStop) { $commandLine+=' -AllowStop' }
     if ($Action -eq 'Preview') {
+        $triggerText='サインイン中・AC 電源使用時のみ'
+        if ($Day -eq 'Monthly') { $triggerText="毎月1日 $At（Windowsの現地時刻） $triggerText" }
         [pscustomobject]@{TaskName=$taskName;Day=$Day;At=$At;AllowStop=[bool]$AllowStop;Config=$Config;
             DatabaseOnly=[bool]$DatabaseOnly;BackupAction=$backupAction;PreflightAction=$preflight;
-            Preview=$true;Trigger='サインイン中・AC 電源使用時のみ';Arguments=$commandLine}
+            Preview=$true;Trigger=$triggerText;Arguments=$commandLine}
         return
     }
     if (-not $Config -or -not $PSBoundParameters.ContainsKey('At')) { throw '登録には -Config と -At HH:mm を指定してください。' }
@@ -279,6 +323,6 @@ if (-not $registered) {
     }
     $info=Get-ScheduledTaskInfo -TaskPath '\' -TaskName $taskName
     [pscustomobject]@{TaskName=$taskName;Registered=$true;State=$registered.Task.State;Description=$registered.Task.Description;
-        DatabaseOnly=$registered.DatabaseOnly;BackupAction=$registered.BackupAction;AllowStop=$registered.AllowStop;
+        DatabaseOnly=$registered.DatabaseOnly;BackupAction=$registered.BackupAction;AllowStop=$registered.AllowStop;Monthly=$registered.Monthly;
         NextRunTime=$info.NextRunTime;LastRunTime=$info.LastRunTime;LastTaskResult=$info.LastTaskResult}
 }

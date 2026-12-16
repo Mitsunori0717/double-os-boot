@@ -12,7 +12,8 @@ param(
     [ValidateRange(0,2147483647)][int]$DiskNumber,
     [string]$OutputTar,
     [switch]$AllowStop,
-    [ValidatePattern('\A(?:[01][0-9]|2[0-3]):[0-5][0-9]\z')][string]$ScheduledAt
+    [ValidatePattern('\A(?:[01][0-9]|2[0-3]):[0-5][0-9]\z')][string]$ScheduledAt,
+    [switch]$Monthly
 )
 $ErrorActionPreference='Stop'
 $diskSelected=$PSBoundParameters.ContainsKey('DiskNumber')
@@ -76,10 +77,13 @@ function Initialize-Backup {
     Invoke-Worker @('init','--repository',$Repository,'--mode',$Mode)
     Write-Warning "復号鍵 $store\repository.key と設定をPC外の安全な場所にも保管してください。"
 }
-function Test-BackupTime {
+function Test-BackupTime([datetime]$Now=[DateTime]::Now) {
+    if ($Monthly -and (-not $ScheduledAt -or $Now.Day -ne 1)) {
+        throw '月ごとのバックアップは毎月1日の指定時刻にのみ開始できます。'
+    }
     if ($ScheduledAt) {
-        $due=[DateTime]::ParseExact($ScheduledAt,'HH:mm',[Globalization.CultureInfo]::InvariantCulture)
-        $delay=([DateTime]::Now-$due).TotalMinutes
+        $due=[DateTime]::ParseExact($ScheduledAt,'HH:mm',[Globalization.CultureInfo]::InvariantCulture).TimeOfDay
+        $delay=($Now.TimeOfDay-$due).TotalMinutes
         if ($delay -lt 0 -or $delay -ge 5) { throw '予定時刻から5分以上経過したため中止しました。' }
     }
 }

@@ -72,9 +72,29 @@ function New-ScheduledTaskSettingsSet {
     [pscustomobject]$PSBoundParameters
 }
 function New-ScheduledTaskAction { param($Execute,$Argument,$WorkingDirectory) [pscustomobject]@{Execute=$Execute;Arguments=$Argument} }
+function New-ScheduledTask {
+    param($Action,$Settings,$Principal,$Description)
+    [pscustomobject]$PSBoundParameters
+}
+function Export-ScheduledTask {
+    param($InputObject)
+    $script:template=$InputObject
+    [xml]$fixture='<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><RegistrationInfo/><Triggers/><Settings><UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine></Settings><Actions><Exec/></Actions></Task>'
+    $fixture.Task.RegistrationInfo=$InputObject.Description
+    $fixture.Task.Actions.Exec=$InputObject.Action.Arguments
+    $fixture.OuterXml
+}
 function Register-ScheduledTask {
-    param($TaskPath,$TaskName,$Action,$Trigger,$Settings,$Principal,$Description,[switch]$Force)
+    param($TaskPath,$TaskName,$Action,$Trigger,$Settings,$Principal,$Description,[switch]$Force,[xml]$Xml)
     if ($Force -or $TaskPath -ne '\') { throw 'Must not overwrite other tasks' }
+    if ($Xml) {
+        Check ($Xml.Task.Settings.UseUnifiedSchedulingEngine -ceq 'false') 'engine supports monthly triggers'
+        $Trigger=$Xml.Task.Triggers.CalendarTrigger
+        $Settings=$script:template.Settings
+        $Principal=$script:template.Principal
+        $Description=$Xml.Task.RegistrationInfo
+        $Action=[pscustomobject]@{Execute=$script:template.Action.Execute;Arguments=$Xml.Task.Actions.Exec}
+    }
     $script:registered++
     if ($script:unexpectedMode) { $Action.Arguments=$Action.Arguments.Replace('DbBackup','Backup') }
     $script:existing=[pscustomobject]@{TaskName=$TaskName;Actions=@($Action);State='Ready';Description=$Description;
@@ -89,6 +109,9 @@ function Unregister-ScheduledTask {
 $configFile='C:\Backup data\Edge Box\settings.json'
 $preview=& $schedule
 Check ($preview.Preview -and -not $preview.AllowStop -and $preview.Day -eq 'Sunday' -and $script:registered -eq 0) 'default preview'
+$monthlyPreview=& $schedule -Day Monthly -At 02:00 -Config $configFile
+Check ($monthlyPreview.Preview -and $monthlyPreview.Trigger.Contains('毎月1日 02:00') -and
+    $monthlyPreview.Arguments.EndsWith('-ScheduledAt 02:00 -Monthly') -and !$script:preflights -and !$script:registered) 'monthly preview has no side effects'
 Check (!$preview.DatabaseOnly -and $preview.BackupAction -ceq 'Backup' -and $preview.PreflightAction -ceq 'Preflight') 'physical by default'
 $dbPreview=& $schedule -DatabaseOnly -Config $configFile -At 02:37
 Check ($dbPreview.Preview -and $dbPreview.DatabaseOnly -and !$dbPreview.AllowStop -and $dbPreview.BackupAction -ceq 'DbBackup' -and
@@ -273,6 +296,45 @@ Check (!(& $schedule -Action Remove).Registered) 'remove database task without s
 $db=& $schedule @configured -DatabaseOnly
 Check ($db.DatabaseOnly -and !$db.AllowStop -and $script:existing.Actions[0].Arguments.EndsWith('-ScheduledAt 04:37')) 'database registration without stop'
 Check (!(& $schedule -Action Remove -DatabaseOnly).Registered) 'remove database task with switch'
+& {
+    $null=. $source -Action Preview
+    Check ((Get-NextMonthlyStart ([datetime]'2026-12-01T01:59:59') '02:00') -eq [datetime]'2026-12-01T02:00:00') 'before first run'
+    Check ((Get-NextMonthlyStart ([datetime]'2026-12-01T02:00:00') '02:00') -eq [datetime]'2027-01-01T02:00:00') 'no immediate catch up'
+    Check ((Get-NextMonthlyStart ([datetime]'2028-02-29T23:00:00') '00:00') -eq [datetime]'2028-03-01T00:00:00') 'leap day'
+}
+& {
+    $entry=Join-Path (Split-Path $source -Parent) 'edge-backup.ps1'
+    $worker=[Management.Automation.Language.Parser]::ParseFile($entry,[ref]$null,[ref]$null)
+    $guard=$worker.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-BackupTime'},$true)
+    . ([scriptblock]::Create($guard.Extent.Text))
+    $Monthly=$true
+    $ScheduledAt='02:00'
+    Test-BackupTime ([datetime]'2027-01-01T02:04:59')
+    Refuses { Test-BackupTime ([datetime]'2027-01-01T01:59:59') } 'early monthly start'
+    Refuses { Test-BackupTime ([datetime]'2027-01-01T02:05:00') } 'late monthly start'
+    Refuses { Test-BackupTime ([datetime]'2027-01-02T02:00:00') } 'monthly on wrong day'
+    $Monthly=$false
+    Test-BackupTime ([datetime]'2027-01-02T02:00:00')
+}
+$monthlyRequest=@{Action='Register';Config=$configFile;At='02:00';Day='Monthly'}
+$script:preflightOK=$false
+Refuses { & $schedule @monthlyRequest -AllowStop } 'monthly preflight required'
+Check (!$script:existing) 'monthly preflight failure did not register'
+$script:preflightOK=$true
+foreach ($onlyDb in @($false,$true)) {
+    $res=& $schedule @monthlyRequest -DatabaseOnly:$onlyDb -AllowStop:(!$onlyDb)
+    $task=$script:existing
+    $cal=$task.Trigger
+    Check ($res.Registered -and $res.Monthly -and $res.DatabaseOnly -eq $onlyDb -and $res.AllowStop -ne $onlyDb) 'monthly mode and explicit stop'
+    Check ($cal.StartBoundary -match '^\d{4}-\d{2}-01T02:00:00$' -and $cal.Enabled -eq 'true' -and
+        $cal.ScheduleByMonth.DaysOfMonth.Day -eq '1' -and !$cal.ScheduleByDay -and !$cal.ScheduleByWeek) 'local monthly trigger'
+    $months=$cal.ScheduleByMonth.Months.ChildNodes | ForEach-Object {$_.LocalName}
+    Check (($months -join ',') -eq 'January,February,March,April,May,June,July,August,September,October,November,December') 'every month'
+    Check ($task.Settings.DisallowDemandStart -and $task.Settings.DisallowHardTerminate -and
+        $task.Principal.LogonType -eq 'Interactive' -and $task.Principal.RunLevel -eq 'Highest') 'monthly safety settings'
+    Refuses { & $schedule @configured } 'cannot overwrite monthly task'
+    Check (!(& $schedule -Action Remove).Registered) 'remove monthly task'
+}
 $script:unexpectedMode=$true
 Refuses { & $schedule @configured -DatabaseOnly } 'readback must match requested backup mode'
 Check (!(& $schedule -Action Status).DatabaseOnly -and $script:existing) 'mismatch is visible and not silently deleted'
