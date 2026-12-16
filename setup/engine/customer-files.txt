@@ -3,7 +3,7 @@
 # ここに無いファイルは initial-setup-files.txt か dev-files.txt のどちらかに必ず載せる
 # (tests/test_deploy_lists.py が確認します)。
 #
-# --- クリックする入口 (01〜08) ---
+# --- クリックする入口 (01〜09) ---
 console/01-core-split.cmd
 console/02-edgebox-show.cmd
 console/03-edgebox-hide.cmd
@@ -12,6 +12,7 @@ console/05-shutdown-all.cmd
 console/06-edgebox-monitor.cmd
 console/07-edgebox-native-boot.cmd
 console/08-fix-black-screen.cmd
+console/09-edgebox-backup.cmd
 console/README.md
 #
 # --- CPU割り当て コンソール (CORE SPLIT) ---

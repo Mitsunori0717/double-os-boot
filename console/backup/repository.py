@@ -108,9 +108,18 @@ class Repository:
                 and not self.home.is_relative_to(self.repo.resolve())
                 and not self.repo.resolve().is_relative_to(self.home),
                 'Choose an independent absolute backup directory')
+        # A recovery folder only references its bundled code. Never copy it to
+        # the normal backup account or point normal backups at the portable set.
+        if 'FolderImage' in cfg:
+            require(self.repo.name == 'Physical' and self.home == Path(os.environ['LOCALAPPDATA']) /
+                    'EdgeBoxFolderRestore' / snapshot_id(cfg['RepositoryId']), 'Invalid recovery workspace')
+            self.key = self.repo.parent / 'RecoveryCode.txt'
         self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith('RESTIC_')}
+        # restic already namespaces its cache by repository ID. Avoid a second
+        # 64-character component in Windows paths for folder restores.
+        cache_root = self.home.parent if 'FolderImage' in cfg else self.home
         self.env.update(RESTIC_REPOSITORY=str(self.repo), RESTIC_PASSWORD_FILE=str(self.key),
-                        RESTIC_CACHE_DIR=str(self.home / 'cache'), GOMAXPROCS=str(cfg['Threads']),
+                        RESTIC_CACHE_DIR=str(cache_root / 'cache'), GOMAXPROCS=str(cfg['Threads']),
                         RESTIC_COMPRESSION=cfg['Compression'])
         if init:
             require(not self.path.exists() and not self.key.exists() and not self.repo.exists()
@@ -228,6 +237,12 @@ class Repository:
     def verify(self, sid):
         with self.dump(sid) as stream:
             result = consume(stream, report=self.report)
+        if 'FolderImage' in self.cfg:
+            expected = self.cfg['FolderImage']
+            require(sid == expected['snapshot'] and result['digest'] == expected['digest']
+                    and result['header']['source']['Size'] == expected['size']
+                    and result['header']['mode'] == self.cfg['Mode'], 'Recovery folder receipt mismatch')
+            self.check()
         path = self.home / (sid + '.json')
         if path.exists():
             manifest = json.loads(read_json(path))
@@ -293,6 +308,7 @@ def main():
         print(json.dumps(rows))
         return
     store = Repository(opts.config, (opts.repository, opts.mode) if a == 'init' else None)
+    require('FolderImage' not in store.cfg or a in ('verify', 'restore'), 'Recovery folders are read-only')
     if a == 'init':
         print('Repository initialized:', store.repo)
     elif a == 'emit':

@@ -3,7 +3,8 @@
 param(
     [ValidateSet('Init','Inspect','Preflight','Backup','List','Verify','Check','PrepareSwap','CancelSwap','Candidates','Restore','BootTest',
         'DbSetup','DbPreflight','DbBackup','DbList','DbVerify','DbExport',
-        'TransferExport','TransferImport','PortableCandidates','PortableRestore','PortableBoot')]
+        'TransferExport','TransferImport','PortableCandidates','PortableRestore','PortableBoot',
+        'PreparedCandidates','PreparedRestore','PreparedBoot','PreparedReconnect')]
     [string]$Action='Inspect',
     [string]$Config=(Join-Path $env:LOCALAPPDATA 'EdgeBoxBackup\config.json'),
     [string]$Repository=(Join-Path $HOME 'EdgeBox-Backups'),
@@ -77,7 +78,13 @@ function Get-VerifiedImage([string]$Id) {
     if (!$verified.digest -or !$verified.header.source.DiskGuid) { throw '検証記録が不正です。' }
     Write-Host "整合性を確認しました。SHA-256 $($verified.digest)" -ForegroundColor Green
     $nics=@($verified.header.source.Networks | Where-Object { $_ })
-    if ($nics.Count -eq 1 -and $nics[0].DynamicMacAddressEnabled -eq $false -and $nics[0].MacAddress -match '^[0-9A-F]{12}$') {
+    if ($Action -eq 'PreparedReconnect') {
+        Write-Host '元の PC を停止したまま、隔離試験後の新しい VM と接続先を確認します。'
+    } elseif ($Action -like 'Prepared*') {
+        Write-Host '新しい PC で構築した VM の仮想 NIC を使います。復元・起動試験では LAN に接続しません。'
+    } elseif ($Action -eq 'Verify') {
+        Write-Host ('保存時の論理セクターサイズ  {0} バイト' -f $verified.header.source.LogicalSectorSize)
+    } elseif ($nics.Count -eq 1 -and $nics[0].DynamicMacAddressEnabled -eq $false -and $nics[0].MacAddress -match '^[0-9A-F]{12}$') {
         Write-Host '保存済みの固定仮想NICが1本あります。隔離起動の際に未接続で引き継ぎます。'
     } else { Write-Warning '単一の固定仮想NICを確認できません。機器認証の条件を確認してください。' }
     $verified
@@ -188,6 +195,12 @@ function Invoke-EdgeBackup {
     $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw '管理者として実行してください。' }
     Import-Module (Join-Path $PSScriptRoot 'vm-guard.psm1') -Force
+    if ($Action -in 'PreparedCandidates','PreparedRestore','PreparedBoot','PreparedReconnect') {
+        . (Join-Path $PSScriptRoot 'portable.ps1')
+        . (Join-Path $PSScriptRoot 'prepared.ps1')
+        Invoke-PreparedRecovery
+        return
+    }
     if ($Action -in 'PortableCandidates','PortableRestore','PortableBoot') {
         . (Join-Path $PSScriptRoot 'portable.ps1')
         Invoke-PortableRecovery

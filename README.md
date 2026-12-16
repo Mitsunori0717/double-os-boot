@@ -4,14 +4,16 @@ Windows と Edge Box (FsBP) で CPU のコアを分けて動かす仕組み「CO
 
 ## 物理SSDのバックアップと復元
 
-[start.cmd](start.cmd) を開くと、Edge Box を使いながら使用量を調査できます。取得時には正常停止し、取得前に稼働中だった場合は自動で起動し直します。復元は空の予備SSDに限定します。**D** でイベントDBとコモンDBの関連ファイルを退避し、**P** で別PC向けの暗号化コピーを作成して故障復旧に備えられます。[初期設定・交換・復元と起動試験](console/backup/README.md)を参照してください。
+[start.cmd](start.cmd) を開くと、Edge Box を使いながら使用量を調査できます。取得時には正常停止し、取得前に稼働中だった場合は自動で起動し直します。復元は空の予備SSDに限定します。**D** でイベントDBとコモンDBの関連ファイルを退避できます。
+
+新しい PC へ移すには、CORE SPLIT の **BACKUP → R → 1** で復旧フォルダーを作り、丸ごとコピーします。新 PC ではセットアップ **04** で空の SSD と VM を準備し、起動前にフォルダーの **restore.cmd** をダブルクリックします。最初に開くのは確認画面です。[初期設定・交換・復元と起動試験](console/backup/README.md)を参照してください。
 
 ## フォルダーの構成
 
 | フォルダー | 中身 | お客様 PC |
 |---|---|---|
 | [setup](setup/README.md) (初期設定) | `00-check-all.cmd` (全体診断) と `01`〜`09` のバッチ。番号順にクリックすると環境ができあがる。最後に `99-remove-setup.cmd` でこのフォルダーごと消す | 初期設定で使い、**終わったら消す** |
-| [console](console/README.md) (コンソール) | `01-core-split.cmd` (CORE SPLIT コンソール) 〜 `08-fix-black-screen.cmd` と、Edge Box を動かす部品 | **残す** |
+| [console](console/README.md) (コンソール) | `01-core-split.cmd` (CORE SPLIT コンソール) 〜 `09-edgebox-backup.cmd` と、Edge Box を動かす部品 | **残す** |
 | [dev](dev/README.md) (開発・保守用) | 説明書、テスト、配布ツール、復旧ツールなど | 置かない (GitHub にだけ置く) |
 
 最上位のファイル:
