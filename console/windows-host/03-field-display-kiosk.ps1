@@ -9,7 +9,7 @@
     .\03-field-display-kiosk.ps1 -Setup       # デスクトップに『Edge Box表示設定』アイコンを作成
     .\03-field-display-kiosk.ps1 -Install     # ログオン時の裏起動を登録 (画面は出さず、Edge Box だけ起動)
     .\03-field-display-kiosk.ps1 -Uninstall   # ログオン時の裏起動を解除
-    .\03-field-display-kiosk.ps1 -Background  # 画面を出さずに Edge Box を起動するだけ (ログオンタスク用)
+    .\03-field-display-kiosk.ps1 -Background  # 裏起動。ConsoleStartMinimized が有効なら接続窓を最小化 (ログオンタスク用)
     .\03-field-display-kiosk.ps1 -HideDisplay # Edge Box の画面を閉じる (Edge Box は動いたまま。『Edge Box 非表示』用)
     .\03-field-display-kiosk.ps1 -ConsoleResolution auto   # コンソールの解像度をモニターに合わせる (Edge Box 停止中)
     .\03-field-display-kiosk.ps1 -ApplyResolution         # 設定済みの解像度を Edge Box に反映 (停止中のみ。起動前に 02/10 が呼ぶ)
@@ -187,6 +187,10 @@ public class BarFinder {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder s, int n);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder s, int n);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int cmd);
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int cmd);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hWnd, int nIndex);
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
     public class Info {
@@ -733,6 +737,7 @@ $DefaultConfig = [ordered]@{
     "EscEnabled"        = $true
     "ConsoleStripFrame" = $true
     "ConsoleAutoClose"  = $false   # コンソール窓は閉じない (閉じてほしい場合だけオン)
+    "ConsoleStartMinimized" = $false # サインイン時は最小化し、『Edge Box 画面』で通常の窓に戻す
     "ConsoleAutoCloseV2" = $true   # 「閉じない」既定に切り替え済みの印 (旧設定ファイルの移行用)
     "ConsoleHideBar"    = $true    # 全画面時に上部の接続バー (「localhost 上の Edge Box」の帯) を出さない
     "LeftGuard"         = $true    # 左画面をコンソールの全画面で固定 (他の窓は右へ移し、全画面が外れたら戻す)
@@ -1590,7 +1595,7 @@ if ($Settings) {
     Add-Type -AssemblyName System.Drawing
     $form = New-Object System.Windows.Forms.Form
     $form.Text = "Edge Box 表示設定"
-    $form.Size = New-Object System.Drawing.Size(600, 505)
+    $form.Size = New-Object System.Drawing.Size(600, 535)
     $form.StartPosition = "CenterScreen"
     $form.FormBorderStyle = "FixedDialog"
     $form.MaximizeBox = $false
@@ -1644,7 +1649,7 @@ if ($Settings) {
     $grpOp = New-Object System.Windows.Forms.GroupBox
     $grpOp.Text = "操作"
     $grpOp.Location = New-Object System.Drawing.Point(15, 155)
-    $grpOp.Size = New-Object System.Drawing.Size(555, 120)
+    $grpOp.Size = New-Object System.Drawing.Size(555, 150)
     $cbEsc = New-Object System.Windows.Forms.CheckBox
     $cbEsc.Text = "ESC キーでブラウザの最大化を解除する (ブラウザ画面が前面のときのみ)"
     $cbEsc.Location = New-Object System.Drawing.Point(15, 25)
@@ -1665,12 +1670,19 @@ if ($Settings) {
     $cbAC.Size = New-Object System.Drawing.Size(530, 24)
     $cbAC.Checked = ($cfg.ConsoleAutoClose -eq $true)
     $grpOp.Controls.Add($cbAC)
+
+    $cbMin = New-Object System.Windows.Forms.CheckBox
+    $cbMin.Text = "サインイン時に接続画面を最小化し、Ctrl+Alt+E で通常のウィンドウに戻す"
+    $cbMin.Location = New-Object System.Drawing.Point(15, 115)
+    $cbMin.Size = New-Object System.Drawing.Size(530, 24)
+    $cbMin.Checked = ($cfg.ConsoleStartMinimized -eq $true)
+    $grpOp.Controls.Add($cbMin)
     $form.Controls.Add($grpOp)
 
     # --- コンソールの表示サイズ ---
     $grpRes = New-Object System.Windows.Forms.GroupBox
     $grpRes.Text = "コンソールの表示サイズ (Edge Box 側の画面解像度)"
-    $grpRes.Location = New-Object System.Drawing.Point(15, 285)
+    $grpRes.Location = New-Object System.Drawing.Point(15, 315)
     $grpRes.Size = New-Object System.Drawing.Size(555, 115)
 
     # このチェック 1 つで「解像度をモニターに合わせる」+「コンソール側を全画面」がまとまる
@@ -1720,12 +1732,12 @@ if ($Settings) {
     # --- ボタン ---
     $btnOK = New-Object System.Windows.Forms.Button
     $btnOK.Text = "保存"
-    $btnOK.Location = New-Object System.Drawing.Point(370, 415)
+    $btnOK.Location = New-Object System.Drawing.Point(370, 445)
     $btnOK.Size = New-Object System.Drawing.Size(90, 32)
     $btnOK.DialogResult = "OK"
     $btnCancel = New-Object System.Windows.Forms.Button
     $btnCancel.Text = "キャンセル"
-    $btnCancel.Location = New-Object System.Drawing.Point(475, 415)
+    $btnCancel.Location = New-Object System.Drawing.Point(475, 445)
     $btnCancel.Size = New-Object System.Drawing.Size(90, 32)
     $btnCancel.DialogResult = "Cancel"
     $form.Controls.AddRange(@($btnOK, $btnCancel))
@@ -1758,6 +1770,7 @@ if ($Settings) {
             "EscEnabled"        = $cbEsc.Checked
             "ConsoleStripFrame" = $cbSF.Checked
             "ConsoleAutoClose"  = $cbAC.Checked
+            "ConsoleStartMinimized" = $cbMin.Checked
             "ConsoleResolution" = $resText
         }
         # 手動で追加できる詳細設定 (自動クローズまでの秒数) は保存で消さない
@@ -1833,14 +1846,82 @@ if ($ApplyResolution) {
     exit 0
 }
 
+# タスクバーから使う場合は、同じセッションで同じ VM に接続した窓だけを扱う。
+# 似た名前の試験 VM や別ホストの接続を閉じたり、最初に見つけた窓を使ったりしない。
+function Get-TaskbarConsole([string]$Name) {
+    $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+    $exe = Join-Path $env:SystemRoot 'System32\vmconnect.exe'
+    $pattern = '^\s*(?:"[^"]+"|\S+)\s+(?:localhost|"localhost")\s+(?:"([^"]+)"|(\S+))\s*$'
+    foreach ($item in Get-CimInstance Win32_Process -Filter "Name='vmconnect.exe' AND SessionId=$session" -ErrorAction Stop) {
+        if ($item.ExecutablePath -ne $exe -or $item.CommandLine -notmatch $pattern) { continue }
+        $target = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+        if ($target -ne $Name) { continue }
+        $viewer = Get-Process -Id $item.ProcessId -ErrorAction SilentlyContinue
+        if ($viewer -and $viewer.ProcessName -eq 'vmconnect' -and $viewer.SessionId -eq $session) { return $viewer }
+    }
+}
+
+function Open-TaskbarConsole($SelectedVM, [switch]$Minimized) {
+    if (-not $SelectedVM -or $SelectedVM.Name -ne $VMName -or $VMName -match '["\r\n]') { throw '接続先を確認できません。' }
+    # CPU 起動タスクが開始した直後は Starting のことがある。表示側では起動操作を繰り返さない。
+    $current = $SelectedVM
+    for ($i = 0; $i -lt 60 -and $current.State -eq 'Starting'; $i++) {
+        Start-Sleep -Seconds 1
+        $current = Get-VM -Id $SelectedVM.Id -ErrorAction Stop
+    }
+    if ($current.Id -ne $SelectedVM.Id -or $current.Name -ne $VMName -or $current.State -ne 'Running') {
+        Log 'Edge Box の稼働を確認できないため、接続画面を開きません。'
+        return
+    }
+    # ログオンとショートカットの同時実行や連打でも窓を二重に作らない。
+    $lock = [Threading.Mutex]::new($false, ('Local\EdgeBoxConsole-' + $current.Id))
+    $held = $false
+    try {
+        try { $held = $lock.WaitOne(20000) } catch [Threading.AbandonedMutexException] { $held = $true }
+        if (-not $held) { throw '別の表示処理が完了していません。' }
+        $viewer = Get-TaskbarConsole $VMName
+        if (-not $viewer) {
+            $style = if ($Minimized) { 'Minimized' } else { 'Normal' }
+            $viewer = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\vmconnect.exe') -ArgumentList ('localhost "{0}"' -f $VMName) -WindowStyle $style -PassThru
+        }
+        if (-not ('BarFinder' -as [type])) { Add-Type -TypeDefinition $BarFinderSource -ErrorAction Stop }
+        # 接続中に窓が作り直されることがある。実際の最小化状態を確かめ、他の窓にはキーを送らない。
+        $stable = 0
+        for ($i = 0; $i -lt 60; $i++) {
+            $viewer.Refresh()
+            if ($viewer.HasExited) { throw '仮想マシン接続が終了しました。' }
+            $h = $viewer.MainWindowHandle
+            if ($h -eq [IntPtr]::Zero) { $stable = 0 }
+            elseif ([BarFinder]::IsIconic($h) -ne [bool]$Minimized -or
+                    (-not $Minimized -and [BarFinder]::IsZoomed($h))) {
+                $cmd = if ($Minimized) { 7 } else { 9 } # SW_SHOWMINNOACTIVE / SW_RESTORE
+                [void][BarFinder]::ShowWindowAsync($h, $cmd)
+                $stable = 0
+            } elseif (++$stable -ge 3) {
+                if ($Minimized) { Log 'Edge Box の接続画面を最小化しました (Ctrl+Alt+E で表示)。' }
+                else {
+                    [void][BarFinder]::SetForegroundWindow($h)
+                    Log 'Edge Box の接続画面を通常のウィンドウで表示しました。'
+                }
+                return
+            }
+            Start-Sleep -Milliseconds 200
+        }
+        throw '仮想マシン接続の表示状態を確認できません。'
+    } finally {
+        if ($held) { $lock.ReleaseMutex() }
+        $lock.Dispose()
+    }
+}
+
 # ============================================================
-#  サインイン時の裏起動: 画面は何も出さず (起動中画面・コンソールの全画面なし)、
+#  サインイン時の裏起動: 起動中画面・コンソールの全画面なしで、
 #  Windows のデスクトップを普通に使えるようにしたまま、Edge Box (FsBP) が止まっていれば起動する。
 #  画面を見たいときは『Edge Box 画面』、閉じるときは『Edge Box 非表示』
 # ============================================================
 function Invoke-BackgroundStart {
     if ((Test-Path $LogFile) -and ((Get-Item $LogFile).Length -gt 200KB)) { Remove-Item $LogFile -Force }
-    Log "===== サインイン時の裏起動 (画面は出しません) ====="
+    Log "===== サインイン時の裏起動 ====="
     Remove-Item $SplashLeftOffFile -Force -ErrorAction SilentlyContinue
     Remove-Item $SplashReadyFile -Force -ErrorAction SilentlyContinue
     $vm = Get-VM -Name $VMName -ErrorAction SilentlyContinue
@@ -1853,11 +1934,17 @@ function Invoke-BackgroundStart {
         if (Test-Path $s11) { try { $r11 = & $s11 -VMName $VMName -ApplyPending -Quiet; if ($r11) { Log ([string]$r11) } } catch { } }
         Start-KioskVMAtLogon $vm
     }
-    $vm = Get-VM -Name $VMName -ErrorAction SilentlyContinue
+    $vm = Get-VM -Id $vm.Id -ErrorAction SilentlyContinue
     Log ("Edge Box の状態: " + $(if ($vm) { $vm.State } else { "見つかりません" }) + " (画面は『Edge Box 画面』で表示できます)")
+    if ($cfg.ConsoleStartMinimized -eq $true -and $vm) { Open-TaskbarConsole $vm -Minimized }
 }
 if ($Background) {
     Invoke-BackgroundStart
+    exit 0
+}
+# 『Edge Box 画面』からは、最小化中の接続を再利用する。全画面固定や黒背景は開始しない。
+if ($cfg.ConsoleStartMinimized -eq $true -and $NoSplash -and $KeepConsole -and $LeftUrl -eq 'console' -and -not $RightUrl) {
+    Open-TaskbarConsole (Get-VM -Name $VMName -ErrorAction Stop)
     exit 0
 }
 
@@ -2991,7 +3078,7 @@ if ($hasConsole -and ($cfg.ConsoleAutoClose -ne $false) -and -not $KeepConsole) 
 }
 
 # --- 左画面の見張り役 (左 = コンソールのとき) ---
-if (($LeftUrl -match '^(console|コンソール)$') -and ($cfg.LeftGuard -ne $false)) {
+if (($LeftUrl -match '^(console|コンソール)$') -and ($cfg.LeftGuard -ne $false) -and ($cfg.ConsoleStartMinimized -ne $true)) {
     Stop-LeftGuard
     Start-Process powershell.exe -WindowStyle Hidden -ArgumentList (
         "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -LeftGuard -VMName `"$VMName`"")
