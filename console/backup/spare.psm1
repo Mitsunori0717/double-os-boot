@@ -16,13 +16,30 @@ function Get-IsolatedAdapterAddress($Source) {
 }
 
 function Get-SpareOwners {
-    param($Source,[switch]$NewHost,[string]$TestId='')
+    param($Source,[switch]$NewHost,[string]$TestId='',$Prepared)
     $address=Get-IsolatedAdapterAddress $Source
+    if ($Prepared) {
+        if (!$NewHost -or $TestId -or !$Prepared.VMId -or $Prepared.VMId -eq $Source.VMId -or
+            !$Prepared.VMName -or $Prepared.VMName -like 'EdgeBox-Isolated-*') { throw '構築済み VM の指定が不正です。' }
+        # This flow retains the local adapter. Never import a source MAC address.
+        $address=$Prepared.Address
+        if ($Prepared.Dynamic -and $address -eq '000000000000') { $address='' }
+    }
     $original=$null
     $owned=@()
     foreach ($vm in @(Get-VM -ErrorAction Stop)) {
         $drives=@(Get-VMHardDiskDrive -VM $vm -ErrorAction Stop)
-        if ([string]$vm.Id -eq $Source.VMId -or $vm.Name -eq $Source.VMName) {
+        if ($Prepared -and ([string]$vm.Id -eq $Prepared.VMId -or $vm.Name -eq $Prepared.VMName)) {
+            if ($original -or [string]$vm.Id -cne $Prepared.VMId -or $vm.Name -cne $Prepared.VMName -or
+                $vm.Generation -ne 2 -or $vm.State -ne $Prepared.State -or
+                $vm.AutomaticStartAction -ne $Prepared.Auto -or
+                $drives.Count -ne [int][bool]$Prepared.DriveId -or
+                ($drives.Count -and ([string]$drives[0].Id -cne $Prepared.DriveId -or
+                    !(Test-EdgeBoxPhysicalAttachment $drives[0] $Prepared.DiskNumber)))) {
+                throw '構築済み VM の登録、起動設定または物理ディスクの接続が変わりました。'
+            }
+            $original=$vm
+        } elseif ([string]$vm.Id -eq $Source.VMId -or $vm.Name -eq $Source.VMName) {
             if ($NewHost) { throw 'この PC に元 VM と同じ名前または ID の登録があります。別 PC への復元はできません。' }
             if ($original -or [string]$vm.Id -ne $Source.VMId -or $vm.Name -ne $Source.VMName -or
                 $vm.State -ne 'Off' -or $vm.Generation -ne 2 -or $drives.Count -ne 0 -or
@@ -46,17 +63,22 @@ function Get-SpareOwners {
             }
         }
     }
+    if ($Prepared -and !$original) { throw '構築済み VM を確認できません。' }
     if (!$NewHost -and !$original) { throw '交換準備を済ませた元の VM が見つかりません。' }
     # A newly installed host may have no tasks directly in the root folder.
     $active=@(Get-ScheduledTask -ErrorAction Stop | Where-Object {
-        $_.TaskName -in 'CpuPartition-Boot','CpuPartition-Pin','EdgeBox-Display-Kiosk','EdgeBox-PhysicalBackup' -and $_.State -ne 'Disabled'
+        ($_.TaskName -in 'CpuPartition-Boot','CpuPartition-Pin','EdgeBox-Display-Kiosk','EdgeBox-PhysicalBackup' -or
+            ($Prepared -and $_.TaskName -eq 'EdgeBox-Setup-Resume')) -and $_.State -ne 'Disabled'
     })
+    if ($Prepared -and $active.Count) {
+        throw "起動・バックアップのタスクが有効です。実行中は完了を待ち、タスク スケジューラで無効化してください。対象 $($active.TaskName -join ', ')"
+    }
     if ($active.Count) { throw 'Edge Box の自動起動保留を確認できません。' }
     $owned
 }
 
 function Get-SpareInventory {
-    param($Source, [switch]$Restored, [switch]$BeforeRefresh, [string]$TestId='', [switch]$NewHost)
+    param($Source, [switch]$Restored, [switch]$BeforeRefresh, [string]$TestId='', [switch]$NewHost, $Prepared)
     $ErrorActionPreference='Stop'
     $originalId=([string]$Source.UniqueId).Trim()
     $originalSerial=([string]$Source.SerialNumber).Trim()
@@ -81,7 +103,7 @@ function Get-SpareInventory {
     $parts=@(Get-Partition -ErrorAction Stop)
     if (-not @($parts | Where-Object DiskNumber -eq $os[0].DiskNumber).Count) { throw 'パーティション一覧を確認できません。' }
 
-    $owned=@(Get-SpareOwners -Source $Source -NewHost:$NewHost -TestId $TestId)
+    $owned=@(Get-SpareOwners -Source $Source -NewHost:$NewHost -TestId $TestId -Prepared $Prepared)
     $matchesFound=@()
     foreach ($disk in $all) {
         $id=([string]$disk.UniqueId).Trim()
@@ -118,6 +140,19 @@ function Get-SpareInventory {
     }
     if ($matchesFound.Count -gt 1) { throw '予備 SSD の候補が複数あります。対象の 1 台だけを接続してください。' }
     $matchesFound
+}
+
+function Get-PreparedSpare {
+    param([Parameter(Mandatory)]$Source,[Parameter(Mandatory)]$Prepared,[switch]$Restored,[switch]$BeforeRefresh)
+    if ($Prepared.State -ne 'Off' -and !($Restored -and $Prepared.DriveId -and $Prepared.State -eq 'Running')) {
+        throw '構築済み VM の状態を確認できません。'
+    }
+    $entry=Get-SpareInventory -Source $Source -NewHost -Prepared $Prepared -Restored:$Restored -BeforeRefresh:$BeforeRefresh
+    if (!$entry -or !$entry.Candidate.Ready -or $entry.Candidate.Number -ne $Prepared.DiskNumber -or
+        $entry.Candidate.UniqueId -cne $Prepared.UniqueId) {
+        throw '構築時と同じ専用 SSD を確認できません。書き込み前は同一容量・同一論理セクターの未初期化（RAW）内蔵 SSD をオフラインで使用してください。'
+    }
+    $entry.Candidate
 }
 
 function Get-SpareCandidate {
@@ -255,4 +290,4 @@ function Start-SpareBootTest {
     }
 }
 
-Export-ModuleMember -Function Get-SpareCandidate,Prepare-SpareCandidate,Start-SpareBootTest,Test-EdgeBoxPhysicalAttachment
+Export-ModuleMember -Function Get-SpareCandidate,Prepare-SpareCandidate,Start-SpareBootTest,Test-EdgeBoxPhysicalAttachment,Get-PreparedSpare

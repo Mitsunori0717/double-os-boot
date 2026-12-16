@@ -1,16 +1,16 @@
 ﻿#requires -Version 5.1
 # Edge Box の物理バックアップ。各処理の対象照合と最終確認は共通の CLI に任せる。
 [CmdletBinding()]
-param()
+param([string]$RecoveryFolder)
 $ErrorActionPreference = 'Stop'
 $env:EDGEBOX_PROGRESS = '1'
 $program = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
 $config = Join-Path $env:LOCALAPPDATA 'EdgeBoxBackup\config.json'
 
-function Invoke-ConsoleAction([string]$Action, [string[]]$Options = @()) {
+function Invoke-ConsoleAction([string]$Action, [string[]]$Options = @(), [string]$Settings = $config) {
     $file = if ($Action -in 'Status','Preview','Register','Remove','Protect') { 'schedule.ps1' } else { 'edge-backup.ps1' }
     $entry = Join-Path $PSScriptRoot $file
-    & $program -NoProfile -ExecutionPolicy Bypass -File $entry -Action $Action -Config $config @Options
+    & $program -NoProfile -ExecutionPolicy Bypass -File $entry -Action $Action -Config $Settings @Options
     if ($LASTEXITCODE -ne 0) { throw "処理を完了できませんでした ($Action / $LASTEXITCODE)。上のメッセージをご確認ください。" }
 }
 
@@ -322,14 +322,15 @@ function Show-BackupMenu {
         Write-Host "  空き容量の確認方式  $(Get-ConsoleSpacePolicy $current)" -ForegroundColor Gray
         Write-Host '  復号鍵 repository.key は設定ファイルと同じ場所にあります。別媒体にも保管してください。' -ForegroundColor Yellow
     } else {
-        Write-Host '  未設定    新規の保存先は「1」、別 PC の移行用コピーを受け取る場合は「P → 2」です。' -ForegroundColor Yellow
+        Write-Host '  未設定    新規の保存先は「1」、復旧フォルダーを開くには「R → 2」です。' -ForegroundColor Yellow
     }
     Write-Host ''
     Write-Host '  1    初期設定              2    SSDの使用量と形式を調査'
     Write-Host '  3    事前検査              4    今すぐバックアップ' -ForegroundColor Green
     Write-Host '  5    世代一覧              6    1世代を検証'
     Write-Host '  V    保管先の全データを検証'
-    Write-Host '  P    別の PC へ移行するためのコピー・復元と隔離起動' -ForegroundColor Cyan
+    Write-Host '  R    復旧フォルダーを作る・開く    構築済みの新 PC に復元' -ForegroundColor Green
+    Write-Host '  P    従来の移行用コピー・VM 未作成の別 PC で隔離試験' -ForegroundColor Cyan
     Write-Host '  D    イベント DB・コモン DB の個別退避、検証、書き出し、予約' -ForegroundColor Cyan
     Write-Host ''
     Write-Host '  復旧    元のSSDと予備SSDを取り違えないようにしてください。' -ForegroundColor Yellow
@@ -347,6 +348,7 @@ function Start-BackupMenu {
         Show-BackupMenu
         $choice = Read-ConsoleInput 'メニュー'
         try {
+            if ($choice -eq 'R') { Start-RecoveryFolderMenu; continue }
             if ($choice -eq 'P') { Start-PortableMenu; continue }
             if ($choice -eq 'D') { Start-DatabaseMenu; continue }
             switch ($choice) {
@@ -381,4 +383,14 @@ function Start-BackupMenu {
     }
 }
 
-Start-BackupMenu
+. (Join-Path $PSScriptRoot 'folder.ps1')
+if ($RecoveryFolder) {
+    try { Open-RecoveryFolder $RecoveryFolder }
+    catch {
+        Write-Host $_.Exception.Message -ForegroundColor Red
+        $null = Read-ConsoleInput 'Enter で閉じる'
+        exit 1
+    }
+} else {
+    Start-BackupMenu
+}

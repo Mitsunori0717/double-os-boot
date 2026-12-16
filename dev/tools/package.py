@@ -30,10 +30,10 @@ REQUIRED_GROUPS = {
                            'startup-cover.cs', 'host-restart-policy.psm1', 'service-restart-policy.psm1',
                            'service-restart-policy.cs', 'field-start.cmd',
                            'tests/test-service-restart-policy.ps1', 'tests/test-launcher-safety.ps1'),
-    # コンソール (お客様 PC に残す。01〜08 をクリック)
+    # コンソール (お客様 PC に残す。01〜09 をクリック)
     'console': ('01-core-split.cmd', '02-edgebox-show.cmd', '03-edgebox-hide.cmd', '04-edgebox-restart.cmd',
                 '05-shutdown-all.cmd', '06-edgebox-monitor.cmd', '07-edgebox-native-boot.cmd',
-                '08-fix-black-screen.cmd'),
+                '08-fix-black-screen.cmd', '09-edgebox-backup.cmd'),
     'console/windows-host': ('02-start-field-vm.ps1', '03-field-display-kiosk.ps1',
                              '04-reboot-to-field-native.ps1', '05-shutdown-all.ps1', '10-restart-edgebox.ps1',
                              '11-io-passthrough.ps1', '99-fix-black-screen.ps1', 'fix-black-screen.cmd',
@@ -42,7 +42,8 @@ REQUIRED_GROUPS = {
                              'tests/test-start-safety.ps1'),
     'console/windows-cpu-partition': ('cpu-console.ps1', 'cpu-monitor.ps1', 'cpu-apps.ps1',
                                       'cpu-partition.ps1', 'cpu-tool.psm1', 'cpu-ui-theme.ps1'),
-    'console/backup': ('console.ps1', 'edge-backup.ps1', 'vm-guard.psm1', 'spare.psm1',
+    'console/backup': ('folder.ps1', 'prepared.ps1', 'bundle_export.py', 'bundle_import.py',
+                       'restore-folder.cmd', 'restore-guide.txt', 'console.ps1', 'edge-backup.ps1', 'vm-guard.psm1', 'spare.psm1',
                        'schedule.ps1', 'recovery.ps1', 'repository.py', 'capacity.py', 'disk_io.py',
                        'db_archive.py', 'db_btrfs.py', 'db_reader.py', 'portable.ps1', 'transfer.py',
                        'image_stream.py', 'gpt_expand.py', 'ext_blocks.py', 'xfs_blocks.py', 'btrfs_blocks.py', 'README.md'),

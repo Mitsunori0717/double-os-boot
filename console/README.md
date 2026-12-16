@@ -12,6 +12,7 @@
 | `06-edgebox-monitor.cmd` | Edge Box 監視 (コアごとの負荷) を開く | 『Edge Box 監視』 |
 | `07-edgebox-native-boot.cmd` | 次の 1 回だけ Edge Box を単独で起動する (その次は Windows に戻る) | |
 | `08-fix-black-screen.cmd` | 画面が黒いまま操作できないときに復旧する | |
+| `09-edgebox-backup.cmd` | [Edge Box のバックアップ・復元](backup/README.md) を開く | CORE SPLIT の **BACKUP** または **Ctrl+B** |
 
 - アイコンを消してしまったら、`01-core-split.cmd` → SETTING →「ショートカットを作り直す」で作り直せます (初期設定フォルダーを消したあとでも使えます)。
 - Windows の終了に時間がかかった理由は `windows-host\shutdown-diagnostics.ps1` で確認できます。

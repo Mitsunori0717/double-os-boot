@@ -1360,6 +1360,41 @@ $script:btnMon.Add_Click({
     } catch { Show-Info "監視ウィンドウを開けませんでした: $($_.Exception.Message)" "Warning" }
 })
 
+# バックアップは別のコンソールで開く。管理者確認と操作対象の照合は起動先に任せる。
+function Open-EdgeBoxBackup {
+    $root = Split-Path -Parent $PSScriptRoot
+    $entry = Join-Path $root "09-edgebox-backup.cmd"
+    if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) {
+        Show-Info "09-edgebox-backup.cmd が見つかりません。配布元の console フォルダー一式を確認してください。" "Warning"
+        return
+    }
+    try {
+        Start-Process -FilePath $entry -WorkingDirectory $root -WindowStyle Normal -ErrorAction Stop
+    } catch {
+        Show-Info "Edge Box バックアップ・復元を開けませんでした。$($_.Exception.Message)" "Warning"
+    }
+}
+
+# Dock=Top の最後に配置し、既存のページや選択状態はそのままにする。
+$script:btnBackup = New-Object CoreUi.NavItem
+$script:btnBackup.Text = "BACKUP"
+$script:btnBackup.SubText = "バックアップ・復元  Ctrl+B"
+$script:btnBackup.AccessibleName = "Edge Box バックアップ・復元"
+$script:btnBackup.Glyph = "external"
+$script:btnBackup.Dock = "Top"
+$script:btnBackup.Add_Click({ Open-EdgeBoxBackup })
+$script:Tip.SetToolTip($script:btnBackup, "Edge Box バックアップ・復元を別のウィンドウで開きます (Ctrl+B)")
+$script:sidebar.Controls.Add($script:btnBackup)
+$script:btnBackup.BringToFront()
+$form.Add_KeyDown({
+    param($s, $e)
+    if ($e.Modifiers -eq [System.Windows.Forms.Keys]::Control -and $e.KeyCode -eq [System.Windows.Forms.Keys]::B) {
+        $e.Handled = $true
+        $e.SuppressKeyPress = $true
+        $script:btnBackup.PerformClick()
+    }
+})
+
 $script:cmbVm.Add_SelectedIndexChanged({
     if ($script:cmbVm.SelectedItem) { $script:VmNameSel = [string]$script:cmbVm.SelectedItem }
     Refresh-All

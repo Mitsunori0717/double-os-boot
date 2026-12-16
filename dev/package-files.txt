@@ -84,6 +84,7 @@ console/05-shutdown-all.cmd
 console/06-edgebox-monitor.cmd
 console/07-edgebox-native-boot.cmd
 console/08-fix-black-screen.cmd
+console/09-edgebox-backup.cmd
 console/README.md
 setup/99-remove-setup.cmd
 setup/engine/remove-setup-files.ps1
@@ -93,6 +94,12 @@ setup/engine/dev-files.txt
 setup/engine/DEPLOY.md
 console/backup/README.md
 console/backup/btrfs_blocks.py
+console/backup/bundle_export.py
+console/backup/bundle_import.py
+console/backup/folder.ps1
+console/backup/prepared.ps1
+console/backup/restore-folder.cmd
+console/backup/restore-guide.txt
 console/backup/capacity.py
 console/backup/console.ps1
 console/backup/db_archive.py
@@ -112,7 +119,11 @@ console/backup/spare.psm1
 console/backup/vm-guard.psm1
 console/backup/xfs_blocks.py
 dev/tests/test-backup-console.ps1
+dev/tests/test-backup-folder.ps1
 dev/tests/test-backup-portable.ps1
+dev/tests/test-backup-prepared.ps1
+dev/tests/test_bundle_export.py
+dev/tests/test_bundle_import.py
 dev/tests/test-backup-recovery.ps1
 dev/tests/test-backup-schedule.ps1
 dev/tests/test-backup-spare.ps1
