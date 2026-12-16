@@ -45,6 +45,11 @@ $MemGuestMinGB    = 4    # Edge Box の最低量
 $MemGuestRecGB    = 8    # Edge Box の推奨量
 $TaskName     = "CpuPartition-Console"
 
+function Test-ShortcutVmName([string]$Name) {
+    return (-not [string]::IsNullOrWhiteSpace($Name) -and $Name -notmatch '["\r\n]|\\$' -and
+        -not [Management.Automation.WildcardPattern]::ContainsWildcardCharacters($Name))
+}
+
 function Test-Admin {
     ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
         ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -135,6 +140,9 @@ if ($Setup) {
         Show-Info "管理者権限で実行してください (右クリック →『管理者として実行』)。" "Warning"
         exit 1
     }
+    if (-not (Test-ShortcutVmName $VMName)) { throw '対象 VM の正確な登録名を指定してください。' }
+    $monPath = Join-Path $PSScriptRoot "cpu-monitor.ps1"
+    if (-not (Test-Path -LiteralPath $monPath -PathType Leaf)) { throw 'cpu-monitor.ps1 が見つかりません。' }
     # UAC 確認なしで開けるよう、管理者権限付きタスク + それを起動するアイコンにする
     $action = New-ScheduledTaskAction -Execute "powershell.exe" `
         -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" -VMName `"$VMName`""
@@ -150,7 +158,7 @@ if ($Setup) {
         "CreateObject(""WScript.Shell"").Run ""schtasks.exe /run /tn """"$TaskName"""""", 0, False"
     )
     # VBScript は ANSI として読まれるため、UTF-8 ではなくシステム既定の文字コードで書く
-    Set-Content -Path $vbsPath -Value $vbs -Encoding Default
+    Set-Content -LiteralPath $vbsPath -Value $vbs -Encoding Default
 
     $icoPath = Join-Path $PSScriptRoot "cpu-console.ico"
     $appIco  = Join-Path $PSScriptRoot "images\app-icon.ico"   # アプリのアイコン (同梱。あればこれを使う)
@@ -177,56 +185,61 @@ if ($Setup) {
     foreach ($lnkPath in $targets) {
         $dir = Split-Path $lnkPath -Parent
         if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-        $lnk = $shell.CreateShortcut($lnkPath)
+        # 旧リンクの「管理者として実行」などを引き継がず、保存後に置き換える。
+        $newLnk = $lnkPath + "." + [guid]::NewGuid().ToString("N") + ".lnk"
+        $lnk = $shell.CreateShortcut($newLnk)
         $lnk.TargetPath       = Join-Path $env:SystemRoot "System32\wscript.exe"
         $lnk.Arguments        = "`"$vbsPath`""
         $lnk.WorkingDirectory = $PSScriptRoot
+        $lnk.WindowStyle      = 1
+        $lnk.Hotkey           = ""
         $lnk.IconLocation     = $iconRef
         $lnk.Description      = "CPU コア割り当ての設定コンソール"
         $lnk.Save()
+        Move-Item -LiteralPath $newLnk -Destination $lnkPath -Force -ErrorAction Stop
     }
 
     # --- リアルタイム監視『Edge Box 監視』も同じ仕組みで登録する ---
-    $monPath = Join-Path $PSScriptRoot "cpu-monitor.ps1"
-    $monOk = $false
-    if (Test-Path $monPath) {
-        try {
-            $monTask = "CpuPartition-Monitor"
-            $mAction = New-ScheduledTaskAction -Execute "powershell.exe" `
-                -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$monPath`" -VMName `"$VMName`""
-            # 監視は開きっぱなしにするため、実行時間の上限は付けない (0 = 制限なし)
-            $mts = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0)
-            Register-ScheduledTask -TaskName $monTask -Action $mAction -Settings $mts -RunLevel Highest -Force | Out-Null
-            $mvbs = Join-Path $PSScriptRoot "launch-monitor.vbs"
-            Set-Content -Path $mvbs -Encoding Default -Value @(
-                "' Edge Box 監視 — 起動用ラッパー (黒い窓を出さない)",
-                "CreateObject(""WScript.Shell"").Run ""schtasks.exe /run /tn """"$monTask"""""", 0, False")
-            $micoPath = Join-Path $PSScriptRoot "cpu-monitor.ico"
-            $miconRef = "shell32.dll,22"
-            try { New-ConsoleIcon $micoPath "monitor"; if (Test-Path $micoPath) { $miconRef = "$micoPath,0" } } catch { }
-            foreach ($dir in @([Environment]::GetFolderPath("Desktop"), [Environment]::GetFolderPath("Programs"))) {
-                Remove-Item (Join-Path $dir "EdgeBox 監視.lnk") -Force -ErrorAction SilentlyContinue   # 旧名のアイコン
-            }
-            foreach ($lnkPath in @((Join-Path ([Environment]::GetFolderPath("Desktop"))  "Edge Box 監視.lnk"),
-                                   (Join-Path ([Environment]::GetFolderPath("Programs")) "Edge Box 監視.lnk"))) {
-                $lnk = $shell.CreateShortcut($lnkPath)
-                $lnk.TargetPath       = Join-Path $env:SystemRoot "System32\wscript.exe"
-                $lnk.Arguments        = "`"$mvbs`""
-                $lnk.WorkingDirectory = $PSScriptRoot
-                $lnk.IconLocation     = $miconRef
-                $lnk.Description      = "各コアの負荷をリアルタイムで表示"
-                $lnk.Save()
-            }
-            $monOk = $true
-        } catch {
-            Write-Host "  (『Edge Box 監視』の登録に失敗しました: $($_.Exception.Message))" -ForegroundColor Yellow
+    try {
+        $monTask = "CpuPartition-Monitor"
+        $mAction = New-ScheduledTaskAction -Execute "powershell.exe" `
+            -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$monPath`" -VMName `"$VMName`""
+        # 監視は開きっぱなしにするため、実行時間の上限は付けない (0 = 制限なし)
+        $mts = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0)
+        Register-ScheduledTask -TaskName $monTask -Action $mAction -Settings $mts -RunLevel Highest -Force | Out-Null
+        $mvbs = Join-Path $PSScriptRoot "launch-monitor.vbs"
+        Set-Content -LiteralPath $mvbs -Encoding Default -Value @(
+            "' Edge Box 監視 — 起動用ラッパー (黒い窓を出さない)",
+            "CreateObject(""WScript.Shell"").Run ""schtasks.exe /run /tn """"$monTask"""""", 0, False")
+        $micoPath = Join-Path $PSScriptRoot "cpu-monitor.ico"
+        $miconRef = "shell32.dll,22"
+        try { New-ConsoleIcon $micoPath "monitor"; if (Test-Path $micoPath) { $miconRef = "$micoPath,0" } } catch { }
+        foreach ($dir in @([Environment]::GetFolderPath("Desktop"), [Environment]::GetFolderPath("Programs"))) {
+            Remove-Item -LiteralPath (Join-Path $dir "EdgeBox 監視.lnk") -Force -ErrorAction SilentlyContinue   # 旧名のアイコン
         }
+        foreach ($lnkPath in @((Join-Path ([Environment]::GetFolderPath("Desktop"))  "Edge Box 監視.lnk"),
+                               (Join-Path ([Environment]::GetFolderPath("Programs")) "Edge Box 監視.lnk"))) {
+            # 旧リンクの「管理者として実行」などを引き継がず、保存後に置き換える。
+            $newLnk = $lnkPath + "." + [guid]::NewGuid().ToString("N") + ".lnk"
+            $lnk = $shell.CreateShortcut($newLnk)
+            $lnk.TargetPath       = Join-Path $env:SystemRoot "System32\wscript.exe"
+            $lnk.Arguments        = "`"$mvbs`""
+            $lnk.WorkingDirectory = $PSScriptRoot
+            $lnk.WindowStyle      = 1
+            $lnk.Hotkey           = ""
+            $lnk.IconLocation     = $miconRef
+            $lnk.Description      = "各コアの負荷をリアルタイムで表示"
+            $lnk.Save()
+            Move-Item -LiteralPath $newLnk -Destination $lnkPath -Force -ErrorAction Stop
+        }
+    } catch {
+        throw "『Edge Box 監視』の登録に失敗しました。$($_.Exception.Message)"
     }
 
     Write-Host "『CPU割り当て』を登録しました。" -ForegroundColor Green
     Write-Host "  - デスクトップのアイコン" -ForegroundColor Green
     Write-Host "  - スタートメニュー (「CPU」で検索しても出ます)" -ForegroundColor Green
-    if ($monOk) { Write-Host "『Edge Box 監視』(各コアの負荷のリアルタイム表示) も同じ場所に登録しました。" -ForegroundColor Green }
+    Write-Host "『Edge Box 監視』(各コアの負荷のリアルタイム表示) も同じ場所に登録しました。" -ForegroundColor Green
     Write-Host "  PowerShell を開く必要はありません。黒い窓も出ません。" -ForegroundColor Green
     Write-Host "  タスクバーに置くには、スタートメニューで右クリック →『タスクバーにピン留めする』" -ForegroundColor Cyan
     exit 0
@@ -473,8 +486,8 @@ function Update-Environment {
 # ============================================================
 $script:VmNameSel = $VMName
 Update-Environment
-# その名前の登録が無ければ (名前を変えた等)、Edge Box の物理ディスクを持つ登録か 1 つしかない登録を選ぶ
-if ($script:HyperVOk -and -not $script:Vm) {
+# 登録名を省略した場合だけ自動検出する。明示指定されたショートカットを別の VM へ振り替えない。
+if (-not $PSBoundParameters.ContainsKey("VMName") -and $script:HyperVOk -and -not $script:Vm) {
     try {
         $all = @(Get-VM -ErrorAction SilentlyContinue)
         $found = @($all | Where-Object { @(Get-VMHardDiskDrive -VMName $_.Name -ErrorAction SilentlyContinue | Where-Object { $null -ne $_.DiskNumber }).Count -gt 0 })
@@ -922,7 +935,7 @@ $script:lblApps = New-UiLabel "" 136 58 846 "body"
 $script:lblApps.Anchor = "Top,Left,Right"
 $grpApps.Controls.Add($script:lblApps)
 
-# --- Edge Box の画面 (サインイン時は出さない。見たいときだけ表示し、使い終わったら閉じる) ---
+# --- Edge Box の画面 ---
 $grpView = New-Card "Edge Box の画面" "" 142
 $script:btnViewShow = New-UiButton "画面を表示" 150 "Default" "external"
 $script:btnViewShow.Location = New-Object System.Drawing.Point(16, 52)
@@ -932,7 +945,7 @@ $script:btnLinks = New-UiButton "ショートカットを作り直す" 230 "Defa
 $script:btnLinks.Location = New-Object System.Drawing.Point(752, 52)
 $script:btnLinks.Anchor = "Top,Right"
 $grpView.Controls.AddRange(@($script:btnViewShow, $script:btnViewHide, $script:btnLinks))
-$lblView = New-UiLabel ("サインイン時は画面を出さず、Edge Box を裏で起動します。表示 Ctrl+Alt+E / 非表示 Ctrl+Alt+H / 全画面の解除 ESC。" +
+$lblView = New-UiLabel ("Ctrl+Alt+E で画面を表示し、Ctrl+Alt+H で非表示にします。画面を閉じても Edge Box は動き続けます。" +
     "`nショートカットを作り直すと、デスクトップのアイコン (Edge Box 画面・非表示・再起動・CPU割り当て など) をまとめて作り直します。") 18 96 964 "sub" 36
 $lblView.Anchor = "Top,Left,Right"
 $grpView.Controls.Add($lblView)
@@ -1314,15 +1327,18 @@ $script:btnApps.Add_Click({ Show-AppsDialog })
 
 # Edge Box の画面の表示 / 非表示。デスクトップのアイコンと同じタスクを動かす (タスクが無ければ直接実行)
 function Invoke-EdgeBoxView([string]$TaskName, [string]$Switch) {
-    $t = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-    if ($t) {
-        try { Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop; return } catch { }
-    }
+    if (-not (Test-ShortcutVmName $script:VmNameSel)) { Show-Info "対象 VM の正確な登録名を指定してください。" "Warning"; return }
     $s10 = Join-Path (Split-Path $PSScriptRoot -Parent) "windows-host\10-restart-edgebox.ps1"
     if (-not (Test-Path -LiteralPath $s10)) { Show-Info "10-restart-edgebox.ps1 が見つかりません。配布 ZIP 全体を新しいフォルダーへ展開し直してください。" "Warning"; return }
+    $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $arguments = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -VMName "{1}" {2}' -f $s10,$script:VmNameSel,$Switch
+    # 別の VM・再起動などの古いタスクは使わず、選択中の VM に表示専用の引数を直接渡す。
+    $t = Get-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction SilentlyContinue
+    if ($t -and $t.Actions.Count -eq 1 -and $t.Actions.Execute -in 'powershell.exe',$exe -and $t.Actions.Arguments -eq $arguments) {
+        try { Start-ScheduledTask -InputObject $t -ErrorAction Stop; return } catch { }
+    }
     try {
-        Start-Process powershell.exe -ArgumentList (
-            "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$s10`" -VMName `"$($script:VmNameSel)`" $Switch")
+        Start-Process -FilePath $exe -ArgumentList $arguments -WindowStyle Hidden
     } catch { Show-Info "Edge Box の画面を操作できませんでした: $($_.Exception.Message)" "Warning" }
 }
 $script:btnViewShow.Add_Click({ Invoke-EdgeBoxView "EdgeBox-Console" "-ShowOnly" })
@@ -1332,14 +1348,18 @@ $script:btnViewHide.Add_Click({ Invoke-EdgeBoxView "EdgeBox-Hide" "-HideOnly" })
 # お客様 PC に残る各スクリプトの -Setup を直接呼ぶ (初期設定の 08-shortcuts.cmd と同じ処理)。
 # 『Edge Box 起動』『設定』は初期設定用のファイルなので、残っているときだけ作り直す。
 $script:btnLinks.Add_Click({
+    $name = ([string]$script:cmbVm.Text).Trim()
+    if (-not (Test-ShortcutVmName $name)) { Show-Info "対象 VM の正確な登録名を指定してください。" "Warning"; return }
     $root = Split-Path $PSScriptRoot -Parent
     $required = @('windows-host\10-restart-edgebox.ps1', 'windows-host\05-shutdown-all.ps1', 'windows-cpu-partition\cpu-console.ps1')
-    $optional = @('..\setup\windows-host\00-field-launcher.ps1', '..\setup\windows-host\08-settings-console.ps1')   # 初期設定用 (残っているときだけ)
-    $missing = @($required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $root $_)) })
+    # 旧配置では初期設定用ファイルも同じ windows-host にある。親フォルダー外の setup は参照しない。
+    $setupHost = if ((Split-Path $root -Leaf) -eq 'console') { '..\setup\windows-host' } else { 'windows-host' }
+    $optional = @((Join-Path $setupHost '00-field-launcher.ps1'), (Join-Path $setupHost '08-settings-console.ps1'))
+    $missing = @($required + 'windows-cpu-partition\cpu-monitor.ps1' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $root $_) -PathType Leaf) })
     if ($missing.Count) { Show-Info ("次のファイルが見つかりません:`n" + ($missing -join "`n")) "Warning"; return }
-    $list = @($required + @($optional | Where-Object { Test-Path -LiteralPath (Join-Path $root $_) })) |
-        ForEach-Object { "'" + ((Join-Path $root $_) -replace "'", "''") + "'" }
-    $vm = ([string]$script:VmNameSel) -replace "'", "''"
+    $list = @($required + @($optional | Where-Object { Test-Path -LiteralPath (Join-Path $root $_) -PathType Leaf })) |
+        ForEach-Object { "'" + ([IO.Path]::GetFullPath((Join-Path $root $_)) -replace "'", "''") + "'" }
+    $vm = $name -replace "'", "''"
     $cmd = "`$ng=0; foreach (`$s in @(" + ($list -join ',') + ")) { Write-Host ('作成中: ' + (Split-Path `$s -Leaf)); " +
         "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File `$s -Setup -VMName '$vm'; if (`$LASTEXITCODE) { `$ng++; Write-Host '  失敗しました' -ForegroundColor Red } }; " +
         "if (`$ng) { Write-Host ('作り直せなかったものがあります: ' + `$ng + ' 件') -ForegroundColor Red } else { Write-Host 'デスクトップのアイコンを作り直しました。' -ForegroundColor Green }; " +
@@ -1364,6 +1384,10 @@ $script:btnMon.Add_Click({
 function Open-EdgeBoxBackup {
     $root = Split-Path -Parent $PSScriptRoot
     $entry = Join-Path $root "09-edgebox-backup.cmd"
+    if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) {
+        $root = Join-Path $root 'console'
+        $entry = Join-Path $root '09-edgebox-backup.cmd'
+    }
     if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) {
         Show-Info "09-edgebox-backup.cmd が見つかりません。配布元の console フォルダー一式を確認してください。" "Warning"
         return

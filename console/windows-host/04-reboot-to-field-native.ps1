@@ -141,14 +141,18 @@ if ($Setup) {
     Remove-Item (Join-Path ([Environment]::GetFolderPath("Desktop")) "EdgeBox 単独起動.lnk") -Force -ErrorAction SilentlyContinue   # 旧名のアイコン
     $lnkPath = Join-Path ([Environment]::GetFolderPath("Desktop")) "Edge Box 単独起動.lnk"
     $shell = New-Object -ComObject WScript.Shell
-    $lnk = $shell.CreateShortcut($lnkPath)
-    $lnk.TargetPath = "schtasks.exe"
+    # 旧リンクの「管理者として実行」などを引き継がず、保存後に置き換える。
+    $newLnk = $lnkPath + "." + [guid]::NewGuid().ToString("N") + ".lnk"
+    $lnk = $shell.CreateShortcut($newLnk)
+    $lnk.TargetPath = Join-Path $env:SystemRoot 'System32\schtasks.exe'
+    $lnk.Hotkey = ''
     $lnk.Arguments  = "/run /tn `"$taskName`""
     $lnk.WorkingDirectory = $PSScriptRoot
     $lnk.WindowStyle  = 7   # 最小化 (schtasks の黒い窓を見せない)
     $lnk.IconLocation = "shell32.dll,238"
     $lnk.Description  = "Edge Box をネイティブ単独起動 (次回のみ。次の電源投入では Windows に戻る)"
     $lnk.Save()
+    Move-Item -LiteralPath $newLnk -Destination $lnkPath -Force -ErrorAction Stop
     Write-Host "デスクトップに『Edge Box 単独起動』ショートカットを作成しました (UAC 確認なしで実行できます)。" -ForegroundColor Green
     if ($Setup) { exit 0 }
 }

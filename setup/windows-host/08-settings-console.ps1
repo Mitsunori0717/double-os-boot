@@ -1,13 +1,10 @@
 ﻿<#
 .SYNOPSIS
-    Edge Box の統合設定コンソール。すべての設定をタブで切り替えて 1 画面で行えます。
+    Edge Box の画面表示と自動サインインの設定を開きます。
 
 .DESCRIPTION
-    タブ構成:
-      [画面表示]     左右モニターの表示内容・全画面・ESC・コンソール解像度 (03 と同じ設定)
-      [自動サインイン] 電源 ON でデスクトップまで自動で進む設定 (06 と同じ設定)
-
-    保存ボタンで全タブの内容をまとめて反映します。
+    「画面表示の設定」で 03 の表示設定を別の窓で開きます。
+    この画面の保存ボタンは自動サインインにだけ適用されます。
     起動時の見た目 (ロック画面スキップ・壁紙の黒一色化など) は 07-boot-appearance.ps1 で設定します。
 
 .EXAMPLE
@@ -20,7 +17,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$VMName = "EdgeBox",
+    [ValidatePattern('^[^"\r\n]+$')][string]$VMName = "EdgeBox",
     [switch]$Setup
 )
 
@@ -77,14 +74,18 @@ if ($Setup) {
 
     $lnkPath = Join-Path $desktop "設定.lnk"
     $shell = New-Object -ComObject WScript.Shell
-    $lnk = $shell.CreateShortcut($lnkPath)
-    $lnk.TargetPath = "schtasks.exe"
+    # 旧リンクの「管理者として実行」などを引き継がず、保存後に置き換える。
+    $newLnk = $lnkPath + "." + [guid]::NewGuid().ToString("N") + ".lnk"
+    $lnk = $shell.CreateShortcut($newLnk)
+    $lnk.TargetPath = Join-Path $env:SystemRoot 'System32\schtasks.exe'
+    $lnk.Hotkey = ''
     $lnk.Arguments  = "/run /tn `"$taskName`""
     $lnk.WorkingDirectory = $PSScriptRoot
     $lnk.WindowStyle  = 7   # 最小化 (schtasks の黒い窓を見せない)
     $lnk.IconLocation = "shell32.dll,21"
     $lnk.Description  = "Edge Box の統合設定コンソール (UAC 確認なしで開く)"
     $lnk.Save()
+    Move-Item -LiteralPath $newLnk -Destination $lnkPath -Force -ErrorAction Stop
     Write-Host "デスクトップに『設定』アイコンを作成しました (旧アイコンは置き換え)。" -ForegroundColor Green
     Write-Host "  UAC の確認なしで、ダブルクリックだけで設定画面が開きます。"
     exit 0
@@ -238,6 +239,7 @@ $DefaultConfig = [ordered]@{
     "EscEnabled"        = $true
     "ConsoleStripFrame" = $true
     "ConsoleAutoClose"  = $false
+    "ConsoleStartMinimized" = $false
     "ConsoleAutoCloseV2" = $true
     "ConsoleHideBar"    = $true
     "LeftGuard"         = $true
@@ -468,11 +470,25 @@ $footer.Dock = "Bottom"
 $footer.Height = 60
 $footer.BackColor = $UiBg2
 $footer.Add_Paint({ param($s, $e) $p = New-Object System.Drawing.Pen ($UiBorder); $e.Graphics.DrawLine($p, 0, 0, $s.Width, 0); $p.Dispose() })
-$btnOK = New-FlatButton "保存" 400 13 100 $true
+$btnDisplay = New-FlatButton "画面表示の設定" 16 13 160
+$btnDisplay.Add_Click({
+    $displayScript = Join-Path $ConsoleHost '03-field-display-kiosk.ps1'
+    try {
+        if (-not (Test-Path -LiteralPath $displayScript -PathType Leaf)) { throw '画面表示の設定ファイルが見つかりません。' }
+        $form.Hide()
+        $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $argsLine = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -VMName "{1}" -Settings' -f $displayScript, $VMName
+        $child = Start-Process -FilePath $exe -WindowStyle Hidden -ArgumentList $argsLine -PassThru -Wait
+        if ($child.ExitCode -ne 0) { throw '画面表示の設定を開けませんでした。' }
+    } catch {
+        [void][Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Edge Box')
+    } finally { $form.Show(); $form.Activate() }
+})
+$btnOK = New-FlatButton "サインイン設定を保存" 296 13 204 $true
 $btnOK.DialogResult = "OK"
 $btnCancel = New-FlatButton "閉じる" 508 13 100
 $btnCancel.DialogResult = "Cancel"
-$footer.Controls.AddRange(@($btnOK, $btnCancel))
+$footer.Controls.AddRange(@($btnDisplay, $btnOK, $btnCancel))
 $form.Controls.Add($footer)
 $form.AcceptButton = $btnOK
 $form.CancelButton = $btnCancel
