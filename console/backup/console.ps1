@@ -149,10 +149,10 @@ function Set-ConsoleSchedule([switch]$DatabaseOnly) {
     }
     if ($action -ne '1') { return }
     Write-Host '現在の管理者がサインイン中で、AC電源使用時のみ開始します。' -ForegroundColor Yellow
-    Write-Host '  1 月    2 火    3 水    4 木    5 金    6 土    7 日    8 毎日'
-    $days = 'Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday','Daily'
-    $selection = Read-ConsoleInput '曜日（Enter で中止）'
-    if ($selection -notmatch '^[1-8]$') { return }
+    Write-Host '  1 月    2 火    3 水    4 木    5 金    6 土    7 日    8 毎日    9 毎月1日'
+    $days = 'Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday','Daily','Monthly'
+    $selection = Read-ConsoleInput '実行日（Enter で中止）'
+    if ($selection -notmatch '^[1-9]$') { return }
     $at = Read-ConsoleInput '開始時刻（24時間制 HH:mm、Enter で中止）'
     if (-not $at) { return }
     if ($at -notmatch '^([01][0-9]|2[0-3]):[0-5][0-9]$') { throw '時刻は 02:00 の形式で入力してください。' }

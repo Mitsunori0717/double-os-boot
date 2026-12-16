@@ -86,6 +86,7 @@ try {
     Run-Menu @('T','') 'Status'
     Run-Menu @('T','1','7','03:45','2','APPLY') 'Status,Preview -Day Sunday -At 03:45 -AllowStop,Register -Day Sunday -At 03:45 -AllowStop'
     Run-Menu @('T','1','8','01:00','1','') 'Status,Preview -Day Daily -At 01:00'
+    Run-Menu @('T','1','9','02:00','2','APPLY') 'Status,Preview -Day Monthly -At 02:00 -AllowStop,Register -Day Monthly -At 02:00 -AllowStop'
     Run-Menu @('T','1','8','24:00') 'Status'
     Run-Menu @('T','2','REMOVE') 'Status,Remove'
     Run-Menu @('T','3') 'Status,Protect'
@@ -128,6 +129,7 @@ try {
     Run-DbMenu @('6','') 'Status'
     Run-DbMenu @('6','1','1','01:00','1','') 'Status,Preview -Day Monday -At 01:00 -DatabaseOnly'
     Run-DbMenu @('6','1','8','22:45','2','APPLY') 'Status,Preview -Day Daily -At 22:45 -AllowStop -DatabaseOnly,Register -Day Daily -At 22:45 -AllowStop -DatabaseOnly'
+    Run-DbMenu @('6','1','9','01:30','1','APPLY') 'Status,Preview -Day Monthly -At 01:30 -DatabaseOnly,Register -Day Monthly -At 01:30 -DatabaseOnly'
     Run-DbMenu @('6','1','8','02:17','1') 'Status,Preview -Day Daily -At 02:17 -DatabaseOnly' 'Preview'
     Run-DbMenu @('6','2','REMOVE') 'Status,Remove'
 
