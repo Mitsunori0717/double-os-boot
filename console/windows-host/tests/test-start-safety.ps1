@@ -274,3 +274,93 @@ $kioskAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $hostDir
     }
     Write-Output 'PASS sign-in display waits for the CPU boot task and survives a failed fallback start without starting unpinned'
 }
+
+# Taskbar mode uses a fake window and process list. Never load user32 or run VMConnect.
+class TaskbarWindowFixture {
+    static [bool] $Minimized
+    static [bool] $Maximized
+    static [int] $ForegroundCalls
+    static [bool] IsIconic([IntPtr]$h) { return [TaskbarWindowFixture]::Minimized }
+    static [bool] IsZoomed([IntPtr]$h) { return [TaskbarWindowFixture]::Maximized }
+    static [bool] ShowWindowAsync([IntPtr]$h, [int]$cmd) {
+        if ($cmd -notin @(7,9)) { throw "unexpected window command $cmd" }
+        [TaskbarWindowFixture]::Minimized = $cmd -eq 7
+        [TaskbarWindowFixture]::Maximized = $false
+        return $true
+    }
+    static [bool] SetForegroundWindow([IntPtr]$h) { [TaskbarWindowFixture]::ForegroundCalls++; return $true }
+}
+& {
+    foreach ($name in @('Get-TaskbarConsole','Open-TaskbarConsole')) {
+        $definition=$kioskAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$false)
+        if (-not $definition) { throw "kiosk function missing: $name" }
+        . ([scriptblock]::Create($definition.Extent.Text.Replace('BarFinder','TaskbarWindowFixture')))
+    }
+    $localSession=[Diagnostics.Process]::GetCurrentProcess().SessionId
+    $vmconnect=Join-Path $env:SystemRoot 'System32\vmconnect.exe'
+    $viewers=[Collections.Generic.List[object]]::new()
+    function Add-Viewer([string]$CommandLine, [int]$SessionId=$localSession) {
+        $item=[pscustomobject]@{ProcessId=$viewers.Count+1;ProcessName='vmconnect';SessionId=$SessionId;ExecutablePath=$vmconnect;
+            CommandLine=$CommandLine;MainWindowHandle=[IntPtr]1;HasExited=$false}
+        $item | Add-Member -MemberType ScriptMethod -Name Refresh -Value {}
+        $viewers.Add($item)
+    }
+    function Get-CimInstance($ClassName,$Filter) {
+        if ($ClassName -ne 'Win32_Process' -or $Filter -notmatch "SessionId=$localSession\b") { throw 'missing session filter' }
+        $viewers
+    }
+    function Get-Process($Id) { $viewers[$Id-1] }
+    function Start-Process($FilePath,$ArgumentList,$WindowStyle,[switch]$PassThru) {
+        if ($FilePath -ne $vmconnect -or $ArgumentList -ne 'localhost "Edge Box"' -or -not $PassThru) { throw 'wrong viewer arguments' }
+        $launches.Add($WindowStyle)
+        Add-Viewer ('"'+$FilePath+'" '+$ArgumentList)
+        $viewers[-1]
+    }
+    function Add-Type { throw 'native windows forbidden' }
+    function Stop-Process { throw 'viewer termination forbidden' }
+    function Start-Sleep {}
+    function Log {}
+    function Start-VM { throw 'viewer must not start a VM' }
+    function Stop-VM { throw 'viewer must not stop a VM' }
+    function Get-VM($Id) {
+        if ($Id -ne $selected.Id) { throw 'wrong VM query' }
+        [pscustomobject]@{Name=$VMName;Id=$nextId;State='Running'}
+    }
+    Add-Viewer 'vmconnect.exe localhost EdgeBox-Isolated-sample'
+    Add-Viewer 'vmconnect.exe other-host EdgeBox'
+    Add-Viewer 'vmconnect.exe localhost EdgeBox' ($localSession+1)
+    if (Get-TaskbarConsole 'EdgeBox') { throw 'must ignore similar names, remote hosts and other sessions' }
+    Add-Viewer 'vmconnect.exe localhost EdgeBox'
+    if ((Get-TaskbarConsole 'EdgeBox').ProcessId -ne 4) { throw 'missing unquoted local viewer' }
+    Add-Viewer ('"'+$vmconnect+'" "localhost" "Edge Box"')
+    if ((Get-TaskbarConsole 'Edge Box').ProcessId -ne 5) { throw 'missing quoted local viewer' }
+
+    $viewers.Clear()
+    $launches=[Collections.Generic.List[string]]::new()
+    [TaskbarWindowFixture]::Minimized=$false
+    [TaskbarWindowFixture]::ForegroundCalls=0
+    $VMName='Edge Box'
+    $selected=[pscustomobject]@{Name=$VMName;Id=[guid]::NewGuid();State='Off'}
+    Open-TaskbarConsole $selected -Minimized
+    $selected.State='Starting'
+    $nextId=[guid]::NewGuid()
+    Open-TaskbarConsole $selected -Minimized
+    if ($launches.Count) { throw 'a stopped or replaced VM must not open a viewer' }
+    $nextId=$selected.Id
+    Open-TaskbarConsole $selected -Minimized
+    if (($launches -join ',') -ne 'Minimized' -or -not [TaskbarWindowFixture]::Minimized -or [TaskbarWindowFixture]::ForegroundCalls) {
+        throw 'sign-in must wait for Running, minimize and leave focus alone'
+    }
+    $selected.State='Running'
+    Open-TaskbarConsole $selected
+    if ($launches.Count -ne 1 -or [TaskbarWindowFixture]::Minimized -or [TaskbarWindowFixture]::ForegroundCalls -ne 1) {
+        throw 'shortcut must restore the existing connection without launching another'
+    }
+    [TaskbarWindowFixture]::Maximized=$true
+    Open-TaskbarConsole $selected
+    if ([TaskbarWindowFixture]::Maximized) { throw 'restore must return a maximized viewer to normal size' }
+    $viewers.Clear()
+    Open-TaskbarConsole $selected
+    if (($launches -join ',') -ne 'Minimized,Normal') { throw 'shortcut must reopen a closed viewer normally' }
+    Write-Output 'PASS taskbar console targets the local VM, minimizes at sign-in and restores or opens on demand; mocks only'
+}

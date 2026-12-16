@@ -10,22 +10,25 @@
                         自動では閉じません。Edge Box が止まっていれば起動してから表示します。
                         キー: Ctrl+Alt+E。全画面は ESC で解除できます。
     『Edge Box 非表示』 : Edge Box の画面を閉じます (Edge Box は動いたまま)。キー: Ctrl+Alt+H。
-    サインイン時は画面を出さず、Edge Box を裏で起動するだけです (03 -Background)。
+    サインイン時は既定で裏起動します。最小化の設定を有効にすると、『Edge Box 画面』は通常の接続窓を復元します。
 
 .EXAMPLE
     .\10-restart-edgebox.ps1            # 再起動 (確認あり)
     .\10-restart-edgebox.ps1 -ShowOnly  # 左画面に表示するだけ
     .\10-restart-edgebox.ps1 -HideOnly  # 画面を閉じるだけ (Edge Box は止めない)
     .\10-restart-edgebox.ps1 -Setup     # デスクトップとスタートメニューに 3 つのアイコンを作成
+    .\10-restart-edgebox.ps1 -InstallConsoleHotkey # アイコンのキーが効かない PC で、現在のユーザーに Ctrl+Alt+E を登録
 
 .NOTES
-    管理者権限が必要です (アイコンから起動すれば UAC 確認なしで管理者になります)。
+    表示と再起動には管理者権限が必要です。キーの登録と待ち受けは一般ユーザーで行います。
 #>
 [CmdletBinding()]
 param(
     [string]$VMName = "EdgeBox",
     [switch]$ShowOnly,
     [switch]$HideOnly,
+    [switch]$InstallConsoleHotkey,
+    [switch]$ConsoleHotkey,
     [switch]$Setup,
     [switch]$NoConfirm
 )
@@ -57,11 +60,89 @@ function Confirm-Msg([string]$Text, [string]$Title) {
     return ($r -eq [System.Windows.Forms.DialogResult]::Yes)
 }
 
+function Get-DisplayShortcutTask {
+    $task = Get-ScheduledTask -TaskName EdgeBox-Console -TaskPath '\' -ErrorAction Stop
+    if ($task.Actions.Count -ne 1 -or
+        $task.Actions.Execute -notin 'powershell.exe', (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -or
+        $task.Actions.Arguments -notmatch '(?:^|\s)-File\s+"[^"]+\\10-restart-edgebox\.ps1"\s+(?:-VMName\s+"[^"]+"\s+)?-ShowOnly\s*$') {
+        throw '表示専用の EdgeBox-Console タスクを確認できません。'
+    }
+    return $task
+}
+
+# Explorer の .lnk からホットキーを起動できない環境だけで使用する。
+# キーボードフックは使わず、Windows が Ctrl+Alt+E に対して送る WM_HOTKEY を待つ。
+if ($ConsoleHotkey) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class EdgeBoxDisplayKey {
+    const int Id = 1;
+    [StructLayout(LayoutKind.Sequential)]
+    struct MSG { public IntPtr hwnd; public uint message; public UIntPtr wParam; public IntPtr lParam; public uint time; public int x, y; public uint reserved; }
+    [DllImport("user32.dll", SetLastError=true)] static extern bool RegisterHotKey(IntPtr hwnd, int id, uint modifiers, uint key);
+    [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hwnd, int id);
+    [DllImport("user32.dll")] static extern int GetMessage(out MSG msg, IntPtr hwnd, uint min, uint max);
+    public static bool Register() { return RegisterHotKey(IntPtr.Zero, Id, 0x4003, 0x45); } // NOREPEAT | CONTROL | ALT, E
+    public static bool Wait() {
+        MSG msg;
+        while (GetMessage(out msg, IntPtr.Zero, 0x312, 0x312) > 0) {
+            if (msg.wParam.ToUInt32() == Id && msg.lParam.ToInt64() == 0x450003) return true;
+        }
+        return false;
+    }
+    public static void Release() { UnregisterHotKey(IntPtr.Zero, Id); }
+}
+'@
+    # .lnk から割り当てを外した直後は Explorer がまだキーを解放していないことがある。
+    for ($i = 0; $i -lt 10; $i++) {
+        if ([EdgeBoxDisplayKey]::Register()) { break }
+        Start-Sleep -Milliseconds 250
+    }
+    if ($i -eq 10) { Write-Error 'Ctrl+Alt+E はすでに使用中です。'; exit 1 }
+    try {
+        while ([EdgeBoxDisplayKey]::Wait()) {
+            try { Get-DisplayShortcutTask | Start-ScheduledTask -ErrorAction Stop }
+            catch { Write-Warning $_.Exception.Message }
+        }
+    } finally { [EdgeBoxDisplayKey]::Release() }
+    exit 0
+}
+
+function Install-ConsoleHotkey($Shell, [string]$Path) {
+    $keyLink = $Shell.CreateShortcut($Path)
+    $keyLink.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $keyLink.Arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $PSCommandPath + '" -ConsoleHotkey'
+    $keyLink.WorkingDirectory = $PSScriptRoot
+    $keyLink.Description = 'Ctrl+Alt+E で Edge Box の接続画面を表示'
+    $keyLink.Save()
+}
+
+if ($Setup -or $InstallConsoleHotkey) {
+    $keyPath = Join-Path ([Environment]::GetFolderPath('Startup')) 'Edge Box 画面キー.lnk'
+}
+if ($InstallConsoleHotkey) {
+    $shell = New-Object -ComObject WScript.Shell
+    Get-DisplayShortcutTask | Out-Null
+    foreach ($dir in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) {
+        $linkPath = Join-Path $dir 'Edge Box 画面.lnk'
+        if (Test-Path -LiteralPath $linkPath) {
+            $link = $shell.CreateShortcut($linkPath)
+            if ($link.Hotkey -in 'Alt+Ctrl+E','Ctrl+Alt+E') { $link.Hotkey = ''; $link.Save() }
+        }
+    }
+    Install-ConsoleHotkey $shell $keyPath
+    Start-Process -FilePath $keyPath
+    exit 0
+}
+
 # ============================================================ -Setup: アイコンを作る
 
 if ($Setup) {
     if (-not (Test-Admin)) { Write-Error "管理者権限で実行してください。"; exit 1 }
     $shell = New-Object -ComObject WScript.Shell
+    $separateKey = Test-Path -LiteralPath $keyPath
+    if ($separateKey) { Install-ConsoleHotkey $shell $keyPath }
     $defs = @(
         @{ Task = "EdgeBox-Restart"; Args = "";          Vbs = "launch-restart.vbs"
            Lnk = "Edge Box 再起動"; Desc = "Edge Box を正常に再起動して画面を表示 (強制電源断はしない)"; Icon = "shell32.dll,27"; Hotkey = "" },
@@ -71,6 +152,7 @@ if ($Setup) {
            Lnk = "Edge Box 非表示"; Desc = "Edge Box の画面を閉じる (Ctrl+Alt+H。Edge Box は動いたまま)"; Icon = "shell32.dll,131"; Hotkey = "CTRL+ALT+H" }
     )
     foreach ($d in $defs) {
+        if ($separateKey -and $d.Task -eq 'EdgeBox-Console') { $d.Hotkey = '' }
         # UAC 確認なしで実行できるよう、管理者権限付きタスク + wscript 経由のショートカット (黒い窓を出さない)
         $arg = ("-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" -VMName `"$VMName`" " + $d.Args).Trim()
         $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $arg
@@ -82,7 +164,7 @@ if ($Setup) {
         $taskName = $d.Task
         $vbs = Join-Path $PSScriptRoot $d.Vbs
         Set-Content -Path $vbs -Encoding Default -Value @(
-            "' " + $d.Lnk + " — 起動用ラッパー (黒い窓を出さない)",
+            "' $($d.Lnk) — 起動用ラッパー (黒い窓を出さない)",
             "CreateObject(""WScript.Shell"").Run ""schtasks.exe /run /tn """"$taskName"""""", 0, False")
         # 旧名 (EdgeBox ...) のアイコンは消して、新しい名前で作り直す
         $oldLnk = $d.Lnk -replace '^Edge Box', 'EdgeBox'
@@ -124,7 +206,7 @@ if ($HideOnly) {
 
 # --- 『Edge Box 画面』: 左画面にコンソールを表示するだけ ---
 if ($ShowOnly) {
-    if ([string]$vm.State -ne "Running") {
+    if ([string]$vm.State -notin 'Running','Starting') {
         try { & $Script03 -VMName $VMName -ApplyResolution | Out-Null } catch { }   # 『設定』の解像度を停止中に反映
         $s11 = Join-Path $PSScriptRoot "11-io-passthrough.ps1"   # 予約された設定 (メモリの固定など) を停止中に反映
         if (Test-Path $s11) { try { & $s11 -VMName $VMName -ApplyPending | Out-Null } catch { } }
@@ -133,7 +215,7 @@ if ($ShowOnly) {
             Show-Msg "Edge Box を起動できませんでした:`n$($_.Exception.Message)" "Edge Box 画面" "Warning"; exit 1
         }
     }
-    # 設定の全画面指定に従って左画面へ。-KeepConsole で自動クローズはしない
+    # タスクバーの接続を復元、または設定に従って左画面に表示。自動では閉じない
     & $Script03 -VMName $VMName -LeftUrl console -RightUrl "" -NoSplash -KeepConsole
     exit 0
 }

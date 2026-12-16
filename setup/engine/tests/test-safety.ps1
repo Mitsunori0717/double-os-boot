@@ -144,6 +144,43 @@ try {
         }
         Write-Host 'PASS: custom VM shortcut registration, old task repair and exact executable/script validation'
 
+        # Evaluate only the launcher definitions and VBS lines, without registering or running tasks.
+        $launcherAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $ProjectRoot 'console\windows-host\10-restart-edgebox.ps1'),[ref]$null,[ref]$parseErrors)
+        Assert (-not $parseErrors.Count) 'Edge Box launcher script must parse'
+        $defs=$launcherAst.Find({param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$defs'},$true)
+        $write=$launcherAst.Find({param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Set-Content' -and $n.CommandElements[2].Extent.Text -eq '$vbs'},$true)
+        $launchers=@(& ([scriptblock]::Create($defs.Right.Extent.Text)))
+        $render=[scriptblock]::Create($write.CommandElements[-1].Extent.Text)
+        foreach ($taskName in @('EdgeBox-Console','EdgeBox-Hide','EdgeBox-Restart')) {
+            $matching=@($launchers | Where-Object { $_.Task -eq $taskName })
+            Assert ($matching.Count -eq 1) ('expected one launcher for '+$taskName)
+            $d=$matching[0]
+            $lines=@(& $render)
+            $expected='CreateObject("WScript.Shell").Run "schtasks.exe /run /tn ""'+$taskName+'""", 0, False'
+            Assert ($lines.Count -eq 2 -and $lines[0].StartsWith("'") -and $lines[1] -ceq $expected) ('VBS command must be on its own line after the comment for '+$taskName)
+        }
+        Write-Host 'PASS: Edge Box shortcut commands are separate from VBS comments'
+
+        & {
+            $getTask=$launcherAst.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-DisplayShortcutTask'},$true)
+            . ([scriptblock]::Create($getTask.Extent.Text))
+            function Get-ScheduledTask($TaskName,$TaskPath) {
+                Assert ($TaskName -eq 'EdgeBox-Console' -and $TaskPath -eq '\') 'hotkey must only address the display task'
+                [pscustomobject]@{Actions=@($action)}
+            }
+            $argsText='-NoProfile -File "C:\Edge Box\10-restart-edgebox.ps1" -VMName "Custom VM"'
+            $action=[pscustomobject]@{Execute='powershell.exe';Arguments=($argsText+' -ShowOnly')}
+            Assert (Get-DisplayShortcutTask) 'a display-only task with a custom VM can handle Ctrl+Alt+E'
+            $action.Arguments=$argsText
+            Assert-Throws { Get-DisplayShortcutTask } 'never invoke the restart action for Ctrl+Alt+E'
+            $action.Arguments=$argsText+' -NoConfirm -ShowOnly'
+            Assert-Throws { Get-DisplayShortcutTask } 'unexpected arguments are not a display task'
+            $action.Arguments=$argsText+' -ShowOnly'
+            $action.Execute='notepad.exe'
+            Assert-Throws { Get-DisplayShortcutTask } 'wrong program must not handle Ctrl+Alt+E'
+        }
+        Write-Host 'PASS: Ctrl+Alt+E only accepts the display action'
+
         $shutdownAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $ProjectRoot 'console\windows-host\05-shutdown-all.ps1'),[ref]$null,[ref]$null)
         foreach ($helperName in @('Assert-ShutdownTargetOff','Invoke-ConfirmedWindowsShutdown','Test-ShutdownConsoleTarget')) {
             $helper=@($shutdownAst.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $helperName},$true))
