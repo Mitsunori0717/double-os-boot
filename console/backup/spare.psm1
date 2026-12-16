@@ -113,11 +113,11 @@ function Get-SpareInventory {
             $disk.IsReadOnly -ne $false -or $disk.IsClustered -ne $false -or $disk.Number -in $owned -or
             $disk.BusType -notin 'NVMe','SATA','ATA','SAS' -or
             $disk.LogicalSectorSize -ne $Source.LogicalSectorSize) { continue }
-        # Only the disk explicitly bound during step 04 may use the larger-GPT
-        # writer. Keep the original size constraint for all other paths.
+        # Only the disk bound during step 04 may use a different geometry.
+        # The layout and filesystem must still fit before any VM changes.
         if ($disk.Size -ne $Source.Size) {
             if (!$Prepared -or !$NewHost -or $disk.Number -ne $Prepared.DiskNumber -or
-                $id -cne $Prepared.UniqueId -or [int64]$disk.Size -lt ([int64]$Source.Size + 16KB + $Source.LogicalSectorSize) -or
+                $id -cne $Prepared.UniqueId -or [int64]$disk.Size -le 0 -or
                 [int64]$disk.Size % $Source.LogicalSectorSize -ne 0) { continue }
         }
         if (@($all | Where-Object { $_.Number -eq $disk.Number -or ([string]$_.UniqueId).Trim() -eq $id -or
@@ -157,7 +157,7 @@ function Get-PreparedSpare {
     $entry=Get-SpareInventory -Source $Source -NewHost -Prepared $Prepared -Restored:$Restored -BeforeRefresh:$BeforeRefresh
     if (!$entry -or !$entry.Candidate.Ready -or $entry.Candidate.Number -ne $Prepared.DiskNumber -or
         $entry.Candidate.UniqueId -cne $Prepared.UniqueId) {
-        throw '構築時と同じ専用 SSD を確認できません。書き込み前は元と同じ容量以上・同一論理セクターの未初期化（RAW）内蔵 SSD をオフラインで使用してください。'
+        throw '構築時と同じ専用 SSD を確認できません。書き込み前は元と同じ論理セクターサイズの未初期化（RAW）内蔵 SSD をオフラインで使用してください。'
     }
     $entry.Candidate
 }

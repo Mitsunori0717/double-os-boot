@@ -110,6 +110,10 @@ console/backup/transfer.py
 console/backup/disk_io.py
 console/backup/edge-backup.ps1
 console/backup/ext_blocks.py
+console/backup/fit_cache.py
+console/backup/fit_host.py
+console/backup/fit_image.py
+console/backup/fit_linux.py
 console/backup/gpt_expand.py
 console/backup/growth.ps1
 console/backup/growth_host.py
@@ -137,6 +141,9 @@ dev/tests/test_db_archive.py
 dev/tests/test_db_btrfs.py
 dev/tests/test_transfer.py
 dev/tests/test_ext_blocks.py
+dev/tests/test_fit_cache.py
+dev/tests/test_fit_host.py
+dev/tests/test_fit_image.py
 dev/tests/test_gpt_expand.py
 dev/tests/test_growth_host.py
 dev/tests/test_image_stream.py
