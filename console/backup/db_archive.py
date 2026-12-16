@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import struct
 import sys
 import tarfile
@@ -17,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from repository import Repository, save, read_json, snapshot_id, environment, GIB
 from disk_io import PhysicalDisk, require, gpt
 from image_stream import LINUX
+from capacity import SpaceGuard, estimate
 from db_reader import open_reader
 from db_btrfs import open_checked, iter_checked
 
@@ -215,15 +215,18 @@ def audit(source):
 
 def emit(store, read, source, deadline):
     require(source['State'] == 'Off', 'An offline VM is required')
+    guard = SpaceGuard(store, sys.stdout.buffer)
+    guard.check()
     start, size, number, sb = locate(read, source)
     with open_reader(store.home) as Btrfs:
         fs = open_checked(Btrfs, Partition(read, start, size))
         require(fs.label == 'VAR_FIELD', 'Unexpected database partition')
         entries = collect(fs)
         payload = sum(x.size for _, x in entries if x.is_file())
-        require(shutil.disk_usage(store.repo).free >= payload * 1.1 + len(entries) * 4096
-                + store.cfg['ReserveGiB'] * GIB, 'Insufficient free space for both databases')
-        result = make_tar(sys.stdout.buffer, entries, fs.sb.generation, deadline)
+        budget = estimate(store.cfg, 'Databases', payload, json.loads(os.environ['EDGEBOX_SPACE_HISTORY']),
+                          offline=True, entries=len(entries))
+        guard.check(budget['required'])
+        result = make_tar(guard, entries, fs.sb.generation, deadline)
         require(locate(read, source) == (start, size, number, sb), 'Partition changed')
         save(os.environ['EDGEBOX_RECEIPT'], result)
 
@@ -307,7 +310,10 @@ def main():
         with open_reader(store.home):
             with PhysicalDisk(environment('SOURCE'), shared=True) as disk:
                 _, _, number, _ = locate(disk.read, environment('SOURCE'))
-        print('VAR_FIELD:', number, 'Free bytes:', store.preflight(GIB))
+        budget = store.preflight(GIB, mode='Databases', tag=TAG)
+        print(json.dumps(dict(budget, partition=number)))
+        if budget['available'] < budget['required']:
+            sys.exit(2)
     elif action == 'capture':
         print(store.capture(script=__file__, filename=NAME, tag=TAG, mode='Databases'))
     elif action == 'list':

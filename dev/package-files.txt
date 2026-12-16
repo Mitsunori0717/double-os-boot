@@ -93,6 +93,7 @@ setup/engine/dev-files.txt
 setup/engine/DEPLOY.md
 console/backup/README.md
 console/backup/btrfs_blocks.py
+console/backup/capacity.py
 console/backup/console.ps1
 console/backup/db_archive.py
 console/backup/db_btrfs.py
@@ -117,6 +118,7 @@ dev/tests/test-backup-schedule.ps1
 dev/tests/test-backup-spare.ps1
 dev/tests/test-backup-vm.ps1
 dev/tests/test_btrfs_blocks.py
+dev/tests/test_capacity.py
 dev/tests/test_db_archive.py
 dev/tests/test_db_btrfs.py
 dev/tests/test_transfer.py

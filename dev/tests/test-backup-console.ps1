@@ -133,12 +133,25 @@ try {
     Run-DbMenu @('6','1','8','02:17','1') 'Status,Preview -Day Daily -At 02:17 -DatabaseOnly' 'Preview'
     Run-DbMenu @('6','2','REMOVE') 'Status,Remove'
 
-    $initial = '{"Mode":"Used","Compression":"auto","Threads":2,"ReserveGiB":15,"MaxMinutes":60,"Other":"do-not-display"}'
+    $initial = '{"Repository":"C:\\BackupFixture","Mode":"Used","Compression":"auto","Threads":2,"ReserveGiB":15,"MaxMinutes":60,"Other":"do-not-display"}'
     [IO.File]::WriteAllText($config,$initial)
     Run-DbMenu @('5','1',$config) 'DbList'
     Check (($script:text -join '') -match '上書きしません') 'refuses existing path'
     Run-Menu @('1')
-    Run-Menu @('C','')
+    & {
+        Set-StrictMode -Version Latest
+        Run-Menu @('C','')
+        Check (($script:text -join ' ') -match '6\s+SpacePolicy\s+Strict') 'missing policy displayed as Strict'
+        Check (($script:text -join ' ') -match '空き容量の確認方式\s+Strict') 'main menu displays legacy Strict'
+        Check (($script:text -join ' ') -match 'どちらもバックアップ中の空き容量を監視') 'both policies monitor space'
+    }
+    Run-Menu @('C','6','')
+    Run-Menu @('C','6','Adaptive','')
+    Run-Menu @('C','6','Adaptive','Y')
+    foreach ($badPolicy in @('adaptive','STRICT','Automatic','0','Strict -AllowStop')) {
+        Run-Menu @('C','6',$badPolicy)
+        Check (($script:text -join ' ') -match 'Adaptive または Strict を指定') 'invalid space policy rejected'
+    }
     Run-Menu @('C','1','Full','')
     foreach ($pair in @(@('1','wrong'),@('2','wrong'),@('3','17'),@('4','9'),@('5','1441'))) {
         Run-Menu @('C',$pair[0],$pair[1])
@@ -151,6 +164,25 @@ try {
     Check ($current.Mode -eq 'Full' -and $current.Compression -eq 'better') 'mode/compression saved'
     Check ($current.Threads -eq 16 -and $current.ReserveGiB -eq 4096 -and $current.MaxMinutes -eq 5) 'numeric changes saved'
     Check ($current.Other -eq 'do-not-display') 'unrelated fields preserved'
+    Check ($null -eq $current.PSObject.Properties['SpacePolicy']) 'unrelated edits preserve a missing policy'
+    Run-Menu @('C','6','Adaptive','SAVE')
+    $current = [IO.File]::ReadAllText($config) | ConvertFrom-Json
+    Check ($current.SpacePolicy -ceq 'Adaptive') 'legacy settings gain Adaptive on confirmation'
+    Check (($script:text -join ' ') -match '空き容量の確認方式\s+Adaptive') 'main menu shows saved Adaptive'
+    Run-Menu @('C','2','max','SAVE')
+    $current = [IO.File]::ReadAllText($config) | ConvertFrom-Json
+    Check ($current.Compression -ceq 'max' -and $current.SpacePolicy -ceq 'Adaptive') 'max compression remains independent'
+    Run-Menu @('C','6','Strict','SAVE')
+    Check (($script:text -join ' ') -match '6\s+SpacePolicy\s+Adaptive') 'editor displays existing Adaptive'
+    $current = [IO.File]::ReadAllText($config) | ConvertFrom-Json
+    Check ($current.SpacePolicy -ceq 'Strict' -and $current.Compression -ceq 'max' -and
+        $current.Other -ceq 'do-not-display') 'confirmed Strict keeps other settings'
+    $invalid=$initial.Replace('"Mode"', '"SpacePolicy":"do-not-display","Mode"')
+    [IO.File]::WriteAllText($config,$invalid)
+    Run-Menu @('C','')
+    Check (($script:text -join ' ') -match '設定値が無効' -and [IO.File]::ReadAllText($config) -ceq $invalid) 'do not echo or rewrite invalid policy'
+    Run-Menu @('C','6','Strict','SAVE')
+    Check (([IO.File]::ReadAllText($config) | ConvertFrom-Json).SpacePolicy -ceq 'Strict') 'invalid policy can be corrected'
     "PASS backup console checks=$script:checks (mock child runner)"
 } finally {
     if ([IO.File]::Exists($config)) { [IO.File]::Delete($config) }

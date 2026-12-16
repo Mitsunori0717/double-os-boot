@@ -32,7 +32,39 @@ if ($LASTEXITCODE) { throw '64ビット版 Python 3.11 以降が必要です。'
 function Invoke-Worker([string[]]$Parameters) {
     $task=$Parameters[0]
     $lines = & $py -I -B $worker @Parameters --config $Config
-    if ($LASTEXITCODE -ne 0) { throw "Edge Box バックアップ処理に失敗しました ($task)。" }
+    $code = $LASTEXITCODE
+    if ($task -eq 'preflight' -and $code -in 0,2 -and $lines) {
+        $budget = $lines | ConvertFrom-Json
+        if ($budget.policy -cnotin 'Adaptive','Strict' -or $budget.required -le 0 -or $null -eq $budget.available) {
+            throw '空き容量の検査結果を確認できません。'
+        }
+        Write-Host ('  {0}    空き {1:N2} GiB    開始に必要 {2:N2} GiB    予備 {3:N2} GiB ＋ 監視用 {4:N2} GiB' -f $budget.policy,($budget.available/1GB),($budget.required/1GB),($budget.reserve/1GB),($budget.buffer/1GB)) -ForegroundColor Cyan
+        if ($database) {
+            Write-Host '  DBの容量は停止後にファイル一覧から再検査します。'
+        }
+        if ($budget.policy -eq 'Adaptive') {
+            Write-Host ('  見積もりの基準 {0:N2} GiB    保存量の目安 {1:N2} GiB    検証済みの参照世代 {2} 件' -f ($budget.source/1GB),($budget.estimate/1GB),$budget.samples)
+            Write-Host '  増加量は変動します。実際の空き容量が予備と安全余裕に近づくと取得を中止します。'
+        }
+        if ($budget.available -lt $budget.required) {
+            throw ('保存先の空きが約 {0:N2} GiB 不足しています。Edge Box の停止処理には進みません。' -f (($budget.required-$budget.available)/1GB))
+        }
+    }
+    if ($task -eq 'capture' -and $code -ne 0 -and (Test-Path -LiteralPath "$store\progress.json")) {
+        $last = Get-Content -Raw -Encoding UTF8 -LiteralPath "$store\progress.json" | ConvertFrom-Json
+        if (!$env:EDGEBOX_CAPTURE_ID -or $last.captureId -ne $env:EDGEBOX_CAPTURE_ID) {
+            throw '今回の取得に失敗しました。上に表示されたエラーを確認してください。'
+        }
+        if ($last.stage -eq 'space-aborted') {
+            throw ('容量不足で取得を中止しました。空き {0:N2} GiB、必要 {1:N2} GiB。以前の世代は削除していません。' -f ($last.available/1GB),($last.required/1GB))
+        }
+        if ($last.stage -eq 'space-unavailable') { throw '保存先の空きを確認できないため取得を中止しました。' }
+    }
+    if ($code -ne 0) { throw "Edge Box バックアップ処理に失敗しました ($task)。" }
+    if ($task -eq 'preflight') {
+        if (!$lines) { throw '空き容量の検査結果がありません。' }
+        return
+    }
     return $lines
 }
 function ConvertTo-Argument($Value) {
@@ -176,10 +208,7 @@ function Invoke-EdgeBackup {
         Write-Host '稼働中の使用量は参考値です。ここでは停止や取得を行いません。'
         return
     }
-    if ($Action -eq 'Backup' -and $target.State -eq 'Running') {
-        # Check read-only raw access and GPT before any interruption.
-        $null=Invoke-Worker @('inspect')
-    }
+    # Physical preflight also checks shared read-only access and GPT before stopping a running VM.
     Invoke-Worker @('preflight') | Out-Host
     if ($Action -in 'Preflight','DbPreflight') { return }
     if ($Action -notin 'Backup','DbBackup') { throw '処理を指定してください。' }
@@ -190,6 +219,7 @@ function Invoke-EdgeBackup {
     $operation = {
         param($offline)
         $env:EDGEBOX_SOURCE=ConvertTo-Argument $offline
+        $env:EDGEBOX_CAPTURE_ID=[guid]::NewGuid().ToString('N')
         $id=Invoke-Worker @('capture')
         if ($id -cnotmatch '^[a-f0-9]{64}$') { throw '保存IDを確認できません。' }
         Write-Host "取得完了。保存ID $id"
@@ -213,6 +243,7 @@ try {
     [Console]::Error.WriteLine(($_.Exception.Message+" ["+$_.InvocationInfo.ScriptLineNumber+"]"))
     exit 1
 } finally {
+    $env:EDGEBOX_CAPTURE_ID=$null
     $env:EDGEBOX_SOURCE=$null
     $env:EDGEBOX_SPARE=$null
     $env:EDGEBOX_WRITE_CONFIRM=$null
