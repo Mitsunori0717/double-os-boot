@@ -19,6 +19,7 @@ BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 from disk_io import PhysicalDisk, require, MiB
 from image_stream import plan, pack, consume
+from capacity import SpaceGuard, estimate, verified_history
 
 TAG = 'edgebox-physical-v1'
 IMAGE = 'edgebox.ebk'
@@ -91,10 +92,12 @@ class Repository:
         if init:
             target, mode = init
             self.cfg = dict(Repository=target, Mode=mode, Threads=4, Compression='auto',
-                            ReserveGiB=40, MaxMinutes=90)
+                            ReserveGiB=40, MaxMinutes=90, SpacePolicy='Adaptive')
         else:
             self.cfg = json.loads(read_json(self.path))
         cfg = self.cfg
+        cfg.setdefault('SpacePolicy', 'Strict')
+        require(cfg['SpacePolicy'] in ('Strict', 'Adaptive'), 'Invalid SpacePolicy')
         require(cfg['Mode'] in ('Full', 'Used') and
                 cfg['Compression'] in ('auto', 'fastest', 'better', 'max'), 'Invalid mode')
         for key, lo, hi in [('Threads', 1, 16), ('ReserveGiB', 10, 4096), ('MaxMinutes', 5, 1440)]:
@@ -123,7 +126,10 @@ class Repository:
             require(self.key.is_file() and self.repo.is_dir(), 'Key or repository is missing')
 
     def report(self, fields):
-        save(self.status, dict(fields, utc=datetime.now(timezone.utc).isoformat()))
+        status = dict(fields, utc=datetime.now(timezone.utc).isoformat())
+        if 'EDGEBOX_CAPTURE_ID' in self.env:
+            status['captureId'] = self.env['EDGEBOX_CAPTURE_ID']
+        save(self.status, status)
         show_progress(fields)
 
     def run(self, *args):
@@ -139,12 +145,22 @@ class Repository:
     def check(self):
         require(self.identity() == self.cfg['RepositoryId'], 'Unexpected repository ID')
 
-    def preflight(self, size):
+    def history(self, tag, mode):
+        if self.cfg['SpacePolicy'] == 'Strict' or mode == 'Full':
+            return []
+        samples = verified_history(self, tag, mode)
+        # Bound the reader's environment even after many years of daily backups.
+        if len(samples) > 32:
+            samples = samples[:31] + [max(samples[31:], key=lambda pair: pair[1])]
+        return samples
+
+    def preflight(self, size, *, rows=None, tag=TAG, mode=None):
         self.check()
-        # Include a conservative pack/index allowance and preserve a Windows free-space reserve.
-        required = size + size // 20 + self.cfg['ReserveGiB'] * GIB
-        available = shutil.disk_usage(self.repo).free
-        require(available >= required, f'Insufficient free space: {available} < {required}')
+        mode = mode or self.cfg['Mode']
+        budget = estimate(self.cfg, mode, size, self.history(tag, mode), rows=rows)
+        budget['available'] = shutil.disk_usage(self.repo).free
+        if budget['available'] < budget['required']:
+            return budget
         probe = self.repo / ('.edge-' + uuid.uuid4().hex)
         with probe.open('xb') as f:
             f.write(b'Edge Box')
@@ -152,24 +168,41 @@ class Repository:
             os.fsync(f.fileno())
         require(probe.read_bytes() == b'Edge Box', 'Repository unavailable')
         probe.unlink()
-        return available
+        return budget
 
     def capture(self, *, script=__file__, filename=IMAGE, tag=TAG, mode=None):
         child = [sys.executable, '-I', '-B', str(Path(script).resolve()), 'emit',
                  '--config', str(self.path)]
         receipt = self.home / ('captured-' + uuid.uuid4().hex + '.json')
+        mode = mode or self.cfg['Mode']
+        self.report(dict(stage='starting', mode=mode))
+        self.check()
+        self.env['EDGEBOX_SPACE_HISTORY'] = json.dumps(self.history(tag, mode))
         self.env['EDGEBOX_RECEIPT'] = str(receipt)
         self.env['EDGEBOX_DEADLINE'] = str(time.monotonic() + 60 * self.cfg['MaxMinutes'])
         # stdin-from-command checks the reader exit code before publishing the snapshot.
-        result = self.run('backup', '--json', '--tag', tag, '--stdin-filename', filename,
-                          '--stdin-from-command', '--', *child)
+        try:
+            result = self.run('backup', '--json', '--tag', tag, '--stdin-filename', filename,
+                              '--stdin-from-command', '--', *child)
+        except Exception:
+            # Never leave a receipt for a failed reader.
+            if receipt.is_file():
+                receipt.unlink()
+            try:
+                if json.loads(read_json(self.status)).get('stage') not in ('space-aborted', 'space-unavailable'):
+                    self.report(dict(stage='capture-failed', mode=mode))
+            except (OSError, ValueError):
+                pass
+            raise
         summary = json.loads(result.splitlines()[-1])
         sid = snapshot_id(summary['snapshot_id'])
         captured = json.loads(read_json(receipt))
         require(summary['message_type'] == 'summary' and captured['stage'] == 'captured',
                 'Reader did not finish')
         manifest = dict(captured, snapshot=sid, stored=summary['data_added_packed'],
-                        stream=summary['total_bytes_processed'], mode=mode or self.cfg['Mode'],
+                        stream=summary['total_bytes_processed'], mode=mode,
+                        repositoryId=self.cfg['RepositoryId'], compression=self.cfg['Compression'],
+                        spacePolicy=self.cfg['SpacePolicy'],
                         verified=False, utc=datetime.now(timezone.utc).isoformat())
         save(self.home / (sid + '.json'), manifest)
         receipt.unlink()
@@ -269,11 +302,27 @@ def main():
             store.report(fields)
             if fields['stage'] == 'captured':
                 save(os.environ['EDGEBOX_RECEIPT'], fields)
+        guard = SpaceGuard(store, sys.stdout.buffer)
+        guard.check()
+
+        def check_plan(rows):
+            budget = estimate(store.cfg, store.cfg['Mode'], source['Size'],
+                              json.loads(os.environ['EDGEBOX_SPACE_HISTORY']), rows=rows, offline=True)
+            guard.check(budget['required'])
+
         with PhysicalDisk(source) as disk:
-            pack(sys.stdout.buffer, disk.read, source, store.cfg['Mode'], report,
-                 float(os.environ['EDGEBOX_DEADLINE']))
+            pack(guard, disk.read, source, store.cfg['Mode'], report,
+                 float(os.environ['EDGEBOX_DEADLINE']), check_plan=check_plan)
     elif a == 'preflight':
-        print('Free bytes:', store.preflight(environment('SOURCE')['Size']))
+        source = environment('SOURCE')
+        rows = None
+        if source['State'] == 'Running' or (store.cfg['SpacePolicy'] == 'Adaptive' and store.cfg['Mode'] == 'Used'):
+            with PhysicalDisk(source, shared=True) as disk:
+                rows, _ = plan(disk.read, source, 'Inspect')
+        budget = store.preflight(source['Size'], rows=rows)
+        print(json.dumps(budget))
+        if budget['available'] < budget['required']:
+            sys.exit(2)
     elif a == 'capture':
         print(store.capture())
     else:

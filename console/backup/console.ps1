@@ -243,6 +243,14 @@ function Start-PortableMenu {
     }
 }
 
+function Get-ConsoleSpacePolicy($Settings) {
+    $property = $Settings.PSObject.Properties['SpacePolicy']
+    if ($null -eq $property) { return 'Strict' }
+    if ($property.Name -ceq 'SpacePolicy' -and $property.Value -is [string] -and
+        $property.Value -cin 'Adaptive','Strict') { return $property.Value }
+    return '設定値が無効です。C → 6 で変更してください。'
+}
+
 function Edit-ConsoleSettings {
     $file = Get-Item -LiteralPath $config
     if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -255,16 +263,21 @@ function Edit-ConsoleSettings {
         @('Compression','圧縮  auto / fastest / better / max'),
         @('Threads','処理スレッド数  1～16',1,16),
         @('ReserveGiB','確保する空き容量  10～4096 GiB',10,4096),
-        @('MaxMinutes','取得時間の上限  5～1440分',5,1440)
+        @('MaxMinutes','取得時間の上限  5～1440分',5,1440),
+        @('SpacePolicy','空き容量の確認方式  Adaptive / Strict')
     )
     Write-Host "設定ファイル  $config" -ForegroundColor Cyan
     for ($i=0; $i -lt $fields.Count; $i++) {
         $key = $fields[$i][0]
-        if ($null -eq $settings.$key) { throw "設定ファイルに $key がありません。" }
-        Write-Host ('  {0}    {1,-18} {2}' -f ($i+1),$key,$settings.$key)
+        $currentValue = if ($key -eq 'SpacePolicy') { Get-ConsoleSpacePolicy $settings } else { $settings.$key }
+        if ($null -eq $currentValue) { throw "設定ファイルに $key がありません。" }
+        Write-Host ('  {0}    {1,-18} {2}' -f ($i+1),$key,$currentValue)
     }
+    Write-Host '  Adaptive は使用量と過去の実績から必要な空き容量を見積もります。'
+    Write-Host '  物理の Strict と Full は SSD の全容量、DB の Strict はファイル容量が基準です。'
+    Write-Host '  どちらもバックアップ中の空き容量を監視します。'
     $edit = Read-ConsoleInput '変更する番号（Enter で戻る）'
-    if ($edit -notmatch '^[1-5]$') { return }
+    if ($edit -notmatch '^[1-6]$') { return }
     $field = $fields[[int]$edit-1]
     $key = $field[0]
     $value = Read-ConsoleInput ($field[1]+'（Enter で中止）')
@@ -273,6 +286,8 @@ function Edit-ConsoleSettings {
         if ($value -cnotin 'Used','Full') { throw 'Used または Full を指定してください。' }
     } elseif ($key -eq 'Compression') {
         if ($value -cnotin 'auto','fastest','better','max') { throw '圧縮方式が正しくありません。' }
+    } elseif ($key -eq 'SpacePolicy') {
+        if ($value -cnotin 'Adaptive','Strict') { throw 'Adaptive または Strict を指定してください。' }
     } else {
         if ($value -notmatch '^[0-9]{1,4}$' -or [int]$value -lt $field[2] -or [int]$value -gt $field[3]) {
             throw '指定した値が範囲外です。'
@@ -280,7 +295,11 @@ function Edit-ConsoleSettings {
         $value = [int]$value
     }
     if ((Read-ConsoleInput "$key を $value に変更する場合は SAVE") -ne 'SAVE') { return }
-    $settings.$key = $value
+    if ($key -eq 'SpacePolicy') {
+        $settings | Add-Member -NotePropertyName SpacePolicy -NotePropertyValue $value -Force
+    } else {
+        $settings.$key = $value
+    }
     $temp = $config + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
     try {
         [IO.File]::WriteAllText($temp, ($settings | ConvertTo-Json -Depth 32), [Text.UTF8Encoding]::new($false))
@@ -300,6 +319,7 @@ function Show-BackupMenu {
         Write-Host "  設定  $config" -ForegroundColor Gray
         $current=Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json
         Write-Host "  保存  $($current.Repository)    $($current.Mode) / $($current.Compression)" -ForegroundColor Gray
+        Write-Host "  空き容量の確認方式  $(Get-ConsoleSpacePolicy $current)" -ForegroundColor Gray
         Write-Host '  復号鍵 repository.key は設定ファイルと同じ場所にあります。別媒体にも保管してください。' -ForegroundColor Yellow
     } else {
         Write-Host '  未設定    新規の保存先は「1」、別 PC の移行用コピーを受け取る場合は「P → 2」です。' -ForegroundColor Yellow

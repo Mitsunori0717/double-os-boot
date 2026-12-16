@@ -70,10 +70,12 @@ def plan(read, disk, mode, *, fingerprint=None):
     return rows, skips
 
 
-def pack(stream, read, disk, mode, report, deadline):
+def pack(stream, read, disk, mode, report, deadline, *, check_plan=None):
     require(disk['State'] == 'Off' and mode in ('Full', 'Used'), 'Source must be offline')
     before = hashlib.sha256()
     rows, skips = plan(read, disk, mode, fingerprint=before)
+    if check_plan is not None:
+        check_plan(rows)
     header = dict(source=disk, mode=mode, partitions=rows)
     encoded = json.dumps(header, ensure_ascii=False, sort_keys=True).encode('utf-8')
     require(0 < len(encoded) <= MiB, 'Unexpected header length')

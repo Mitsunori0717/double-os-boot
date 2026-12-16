@@ -122,6 +122,7 @@ try {
             Check ($stopped.State -eq 'Off' -and $script:guest.State -eq 'Off' -and -not $script:handle.IsClosed) 'exclusive stopped operation'
             $script:events += 'read'
             if ($script:mode -eq 'io') { throw 'read error' }
+            if ($script:mode -eq 'space') { throw 'space-aborted' }
             if ($script:mode -eq 'reformat') { $script:disks[0].Guid='gpt-B' }
             if ($script:mode -eq 'changed') { $script:disks[0].SerialNumber='changed' }
             if ($script:mode -eq 'conflict') { $script:guest.State='Running' }
@@ -148,6 +149,7 @@ try {
             @('still-running','停止を確認','shutdown'),
             @('late-off','late-off','shutdown,prepare,start'),
             @('io','read error','shutdown,read,prepare,start'),
+            @('space','space-aborted','shutdown,read,prepare,start'),
             @('cpu','CPU 固定','shutdown,read,prepare'),
             @('replace','登録と一致','shutdown,read,prepare'),
             @('changed','登録と一致','shutdown,read'),

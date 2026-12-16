@@ -43,7 +43,7 @@ REQUIRED_GROUPS = {
     'console/windows-cpu-partition': ('cpu-console.ps1', 'cpu-monitor.ps1', 'cpu-apps.ps1',
                                       'cpu-partition.ps1', 'cpu-tool.psm1', 'cpu-ui-theme.ps1'),
     'console/backup': ('console.ps1', 'edge-backup.ps1', 'vm-guard.psm1', 'spare.psm1',
-                       'schedule.ps1', 'recovery.ps1', 'repository.py', 'disk_io.py',
+                       'schedule.ps1', 'recovery.ps1', 'repository.py', 'capacity.py', 'disk_io.py',
                        'db_archive.py', 'db_btrfs.py', 'db_reader.py', 'portable.ps1', 'transfer.py',
                        'image_stream.py', 'gpt_expand.py', 'ext_blocks.py', 'xfs_blocks.py', 'btrfs_blocks.py', 'README.md'),
     'dev/tests': ('test_package.py',),
