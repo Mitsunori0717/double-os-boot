@@ -55,7 +55,7 @@ if (-not $PSBoundParameters.ContainsKey("VMName") -and (Test-Path $ConfigFile)) 
 $script:VmLookupError = ""
 try {
     if (Get-Command Get-VM -ErrorAction SilentlyContinue) {
-        if (-not (Get-VM -Name $VMName -ErrorAction SilentlyContinue)) {
+        if (-not $PSBoundParameters.ContainsKey('VMName') -and -not (Get-VM -Name $VMName -ErrorAction SilentlyContinue)) {
             $all = @(Get-VM -ErrorAction SilentlyContinue)
             $found = @($all | Where-Object { @(Get-VMHardDiskDrive -VMName $_.Name -ErrorAction SilentlyContinue | Where-Object { $null -ne $_.DiskNumber }).Count -gt 0 })
             if ($found.Count -eq 1) { $VMName = $found[0].Name } elseif ($all.Count -eq 1) { $VMName = $all[0].Name }

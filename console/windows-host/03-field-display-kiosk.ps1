@@ -52,7 +52,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-if ([string]::IsNullOrWhiteSpace($VMName) -or [Management.Automation.WildcardPattern]::ContainsWildcardCharacters($VMName)) {
+if ([string]::IsNullOrWhiteSpace($VMName) -or $VMName -match '["\r\n]|\\$' -or [Management.Automation.WildcardPattern]::ContainsWildcardCharacters($VMName)) {
     throw '対象 VM の正確な登録名を指定してください。'
 }
 $TaskName = "EdgeBox-Display-Kiosk"
@@ -686,11 +686,38 @@ function Stop-UrlRetry {
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
 
+# タスクバーから使う場合は、同じセッションで同じ VM に接続した窓だけを扱う。
+# 似た名前の試験 VM や別ホストの接続を閉じたり、最初に見つけた窓を使ったりしない。
+function Get-TaskbarConsole([string]$Name) {
+    $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+    $exe = Join-Path $env:SystemRoot 'System32\vmconnect.exe'
+    $pattern = '^\s*(?:"[^"]+"|\S+)\s+(?:localhost|"localhost")\s+(?:"([^"]+)"|(\S+))\s*$'
+    foreach ($item in Get-CimInstance Win32_Process -Filter "Name='vmconnect.exe' AND SessionId=$session" -ErrorAction Stop) {
+        if ($item.ExecutablePath -ne $exe -or $item.CommandLine -notmatch $pattern) { continue }
+        $target = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+        if ($target -ne $Name) { continue }
+        $viewer = Get-Process -Id $item.ProcessId -ErrorAction SilentlyContinue
+        if ($viewer -and $viewer.ProcessName -eq 'vmconnect' -and $viewer.SessionId -eq $session) { return $viewer }
+    }
+}
+
 # ============================================================
 #  『Edge Box 非表示』: 画面だけを閉じる (Edge Box 本体は動いたまま)
 #  見張り役が残っていると閉じた窓を開き直すため、先に補助プロセスを止めてから窓を閉じる
 # ============================================================
 if ($HideDisplay) {
+    # タスクバーから使う構成では、同じ接続窓だけを閉じる。閉じた状態で押しても再接続しない。
+    if ((Test-Path -LiteralPath $ConfigFile) -and
+        (Get-Content -LiteralPath $ConfigFile -Encoding UTF8 -Raw | ConvertFrom-Json).ConsoleStartMinimized -eq $true) {
+        $viewer = Get-TaskbarConsole $VMName
+        if ($viewer -and -not $viewer.HasExited) {
+            if (-not $viewer.CloseMainWindow() -or -not $viewer.WaitForExit(8000)) {
+                throw '接続画面を閉じられませんでした。Edge Box は動作を続けています。'
+            }
+        }
+        Log 'Edge Box の接続画面を非表示にしました (Ctrl+Alt+E で表示)。'
+        exit 0
+    }
     Stop-LeftGuard
     Stop-EscWatcher
     Stop-UrlRetry
@@ -1801,13 +1828,18 @@ if ($Setup) {
     Remove-Item (Join-Path ([Environment]::GetFolderPath("Desktop")) "EdgeBox表示設定.lnk") -Force -ErrorAction SilentlyContinue   # 旧名のアイコン
     $lnkPath = Join-Path ([Environment]::GetFolderPath("Desktop")) "Edge Box表示設定.lnk"
     $shell = New-Object -ComObject WScript.Shell
-    $lnk = $shell.CreateShortcut($lnkPath)
-    $lnk.TargetPath = "powershell.exe"
-    $lnk.Arguments  = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Settings"
+    # 旧リンクの「管理者として実行」などを引き継がず、保存後に置き換える。
+    $newLnk = $lnkPath + "." + [guid]::NewGuid().ToString("N") + ".lnk"
+    $lnk = $shell.CreateShortcut($newLnk)
+    $lnk.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $lnk.Hotkey = ''
+    $lnk.WindowStyle = 1
+    $lnk.Arguments  = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" -VMName `"$VMName`" -Settings"
     $lnk.WorkingDirectory = $PSScriptRoot
     $lnk.IconLocation = "shell32.dll,21"
     $lnk.Description  = "Edge Box 表示の設定コンソール"
     $lnk.Save()
+    Move-Item -LiteralPath $newLnk -Destination $lnkPath -Force -ErrorAction Stop
     Write-Host "デスクトップに『Edge Box表示設定』アイコンを作成しました。" -ForegroundColor Green
     exit 0
 }
@@ -1844,21 +1876,6 @@ if ($ApplyResolution) {
     $rmsg = Set-SavedConsoleResolution
     if ($rmsg) { Write-Host "  $rmsg" }
     exit 0
-}
-
-# タスクバーから使う場合は、同じセッションで同じ VM に接続した窓だけを扱う。
-# 似た名前の試験 VM や別ホストの接続を閉じたり、最初に見つけた窓を使ったりしない。
-function Get-TaskbarConsole([string]$Name) {
-    $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
-    $exe = Join-Path $env:SystemRoot 'System32\vmconnect.exe'
-    $pattern = '^\s*(?:"[^"]+"|\S+)\s+(?:localhost|"localhost")\s+(?:"([^"]+)"|(\S+))\s*$'
-    foreach ($item in Get-CimInstance Win32_Process -Filter "Name='vmconnect.exe' AND SessionId=$session" -ErrorAction Stop) {
-        if ($item.ExecutablePath -ne $exe -or $item.CommandLine -notmatch $pattern) { continue }
-        $target = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
-        if ($target -ne $Name) { continue }
-        $viewer = Get-Process -Id $item.ProcessId -ErrorAction SilentlyContinue
-        if ($viewer -and $viewer.ProcessName -eq 'vmconnect' -and $viewer.SessionId -eq $session) { return $viewer }
-    }
 }
 
 function Open-TaskbarConsole($SelectedVM, [switch]$Minimized) {

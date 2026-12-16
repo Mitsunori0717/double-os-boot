@@ -54,6 +54,11 @@ try {
         Assert ($script:Settings.VMId -eq 'original-vm') 'the selected VM must be bound to its persistent ID'
         $script:MockVm.Id='replacement-vm'
         Assert-Throws { Get-SetupVM } 'a same-name replacement VM must not be adopted'
+        Assert-Throws { Get-SetupShortcutVMName } 'never create shortcuts for a replacement VM'
+        $script:Settings=@{VMName='Custom Field Box'}
+        Assert ((Get-SetupShortcutVMName) -eq 'Custom Field Box') 'before VM creation use the explicit shortcut target'
+        $script:Settings.VMName='Edge*'
+        Assert-Throws { Get-SetupShortcutVMName } 'wildcards must not reach any shortcut generator'
         $script:MockVm.Id='original-vm'
         $script:Settings=@{VMName='EdgeBox';VMId='original-vm';DiskUniqueId='disk-expected'}
         Assert ((Get-SetupStepState '05').State -eq 'Unknown') 'a mismatched saved disk ID must not be reported as done or repaired'
@@ -165,9 +170,10 @@ try {
             $getTask=$launcherAst.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-DisplayShortcutTask'},$true)
             . ([scriptblock]::Create($getTask.Extent.Text))
             function Get-ScheduledTask($TaskName,$TaskPath) {
-                Assert ($TaskName -eq 'EdgeBox-Console' -and $TaskPath -eq '\') 'hotkey must only address the display task'
+                Assert ($TaskName -eq $expectedTask -and $TaskPath -eq '\') 'hotkey must only address the requested display task'
                 [pscustomobject]@{Actions=@($action)}
             }
+            $expectedTask='EdgeBox-Console'
             $argsText='-NoProfile -File "C:\Edge Box\10-restart-edgebox.ps1" -VMName "Custom VM"'
             $action=[pscustomobject]@{Execute='powershell.exe';Arguments=($argsText+' -ShowOnly')}
             Assert (Get-DisplayShortcutTask) 'a display-only task with a custom VM can handle Ctrl+Alt+E'
@@ -178,8 +184,115 @@ try {
             $action.Arguments=$argsText+' -ShowOnly'
             $action.Execute='notepad.exe'
             Assert-Throws { Get-DisplayShortcutTask } 'wrong program must not handle Ctrl+Alt+E'
+            $expectedTask='EdgeBox-Hide'
+            $action.Execute='powershell.exe'
+            Assert-Throws { Get-DisplayShortcutTask -Hide } 'Ctrl+Alt+H must reject a display action'
+            $action.Arguments=$argsText
+            Assert-Throws { Get-DisplayShortcutTask -Hide } 'Ctrl+Alt+H must reject a restart action'
+            $action.Arguments=$argsText+' -HideOnly'
+            Assert (Get-DisplayShortcutTask -Hide) 'Ctrl+Alt+H must select only the hide task'
+            $expectedTask='EdgeBox-Console'
+            Assert-Throws { Get-DisplayShortcutTask } 'Ctrl+Alt+E must reject a hide action'
         }
-        Write-Host 'PASS: Ctrl+Alt+E only accepts the display action'
+        Write-Host 'PASS: Ctrl+Alt+E and Ctrl+Alt+H only accept the corresponding display and hide actions'
+
+        # Exercise the complete shortcut check with in-memory links, wrappers and tasks only.
+        & {
+            $tasks=@{}; $wrappers=@{}
+            $shell=[pscustomobject]@{Links=@{}}
+            $shell | Add-Member ScriptMethod CreateShortcut { param($path) $this.Links[$path] }
+            function Get-SetupTask($Name) { $tasks[$Name] }
+            $elevatedLink=''
+            function Test-SetupLinkElevation($Path) { $Path -eq $elevatedLink }
+            function Test-Path($LiteralPath) { $shell.Links.ContainsKey($LiteralPath) -or $wrappers.ContainsKey($LiteralPath) }
+            function Get-Content($LiteralPath) { $wrappers[$LiteralPath] }
+            function Check-Shortcuts([string]$Expected,[string]$Reason) {
+                $state=Get-SetupShortcutState 'Custom Field Box' $shell 'C:\Desktop' 'C:\Programs' 'C:\Startup'
+                Assert ($state.State -eq $Expected) ($Reason+' ('+$state.Detail+')')
+            }
+            $system=Join-Path $env:SystemRoot 'System32'
+            $cases=@(
+                @('EdgeBox-Launcher','setup\windows-host\00-field-launcher.ps1','Edge Box 起動'),
+                @('EdgeBox-Settings-Console','setup\windows-host\08-settings-console.ps1','設定'),
+                @('EdgeBox-Shutdown-All','console\windows-host\05-shutdown-all.ps1','全部シャットダウン'),
+                @('EdgeBox-Restart','console\windows-host\10-restart-edgebox.ps1','Edge Box 再起動','launch-restart.vbs'),
+                @('EdgeBox-Console','console\windows-host\10-restart-edgebox.ps1','Edge Box 画面','launch-console-view.vbs',' -ShowOnly','Alt+Ctrl+E'),
+                @('EdgeBox-Hide','console\windows-host\10-restart-edgebox.ps1','Edge Box 非表示','launch-console-hide.vbs',' -HideOnly','Ctrl+Alt+H'),
+                @('CpuPartition-Console','console\windows-cpu-partition\cpu-console.ps1','CPU割り当て','launch-console.vbs'),
+                @('CpuPartition-Monitor','console\windows-cpu-partition\cpu-monitor.ps1','Edge Box 監視','launch-monitor.vbs')
+            )
+            foreach ($case in $cases) {
+                $id,$rel,$title,$vbs,$mode,$key=$case
+                $file=Join-Path $script:Root $rel
+                $dir=Split-Path $file -Parent
+                $line='-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "'+$file+'"'
+                if ($id -eq 'EdgeBox-Launcher') { $line='-NoProfile -ExecutionPolicy Bypass -File "'+$file+'" -NoConfirm' }
+                $tasks[$id]=[pscustomobject]@{
+                    Settings=@{Enabled=$true}; Principal=@{RunLevel='Highest'}
+                    Actions=@([pscustomobject]@{Execute='powershell.exe';Arguments=($line+' -VMName "Custom Field Box"'+$mode)})
+                }
+                $link=[pscustomobject]@{TargetPath=(Join-Path $system 'schtasks.exe');Arguments=('/run /tn "'+$id+'"');WorkingDirectory=$dir;Hotkey=$key;WindowStyle=7}
+                $shell.Links['C:\Desktop\'+$title+'.lnk']=$link
+                if ($vbs) {
+                    $path=Join-Path $dir $vbs
+                    $wrappers[$path]=@("' comment",('CreateObject("WScript.Shell").Run "schtasks.exe /run /tn ""'+$id+'""", 0, False'))
+                    $link.TargetPath=Join-Path $system 'wscript.exe'; $link.Arguments='"'+$path+'"'; $link.WindowStyle=1
+                    $start=$link.PSObject.Copy(); $start.Hotkey=''
+                    $shell.Links['C:\Programs\'+$title+'.lnk']=$start
+                }
+            }
+            Check-Shortcuts Done 'all desktop and Start Menu links with the standard keys'
+            $elevatedLink='C:\Desktop\CPU割り当て.lnk'
+            Check-Shortcuts NeedsWork 'old RunAs flag prompts for elevation even with the correct task'
+            $elevatedLink=''
+            foreach ($case in $cases) {
+                $task=$tasks[$case[0]]
+                $original=$task.Actions[0].Arguments
+                $task.Actions[0].Arguments=$original.Replace('Custom Field Box','EdgeBox')
+                Check-Shortcuts NeedsWork ('wrong VM for '+$case[0])
+                $task.Actions[0].Arguments=$original
+                $link=$shell.Links['C:\Desktop\'+$case[2]+'.lnk']
+                foreach ($property in 'TargetPath','Arguments','WorkingDirectory','Hotkey','WindowStyle') {
+                    $original=$link.$property
+                    $link.$property='invalid'
+                    Check-Shortcuts NeedsWork ('wrong '+$property+' for '+$case[0])
+                    $link.$property=$original
+                }
+            }
+            $show=$tasks['EdgeBox-Console']
+            $original=$show.Actions[0].Arguments
+            $show.Actions[0].Arguments=$tasks['EdgeBox-Restart'].Actions[0].Arguments
+            Check-Shortcuts NeedsWork 'a missing ShowOnly would restart the guest'
+            $show.Actions[0].Arguments=$original
+            $show.Actions+=$tasks['EdgeBox-Restart'].Actions
+            Check-Shortcuts NeedsWork 'additional restart action'
+            $show.Actions=@($show.Actions[0])
+            $path=Join-Path $script:Root 'console\windows-host\launch-console-view.vbs'
+            $original=$wrappers[$path]
+            $wrappers[$path]=$original -join ' '
+            Check-Shortcuts NeedsWork 'one-line commented VBS'
+            $wrappers[$path]=$original[1].Replace('EdgeBox-Console','EdgeBox-Restart')
+            Check-Shortcuts NeedsWork 'wrapper points at restart'
+            $wrappers[$path]=$original
+            $menuLink=$shell.Links['C:\Programs\Edge Box 監視.lnk']
+            $menuLink.Hotkey='Alt+Ctrl+E'
+            Check-Shortcuts NeedsWork 'start menu duplicate hotkey'
+            $menuLink.Hotkey=''
+            $worker='C:\Startup\Edge Box 画面キー.lnk'
+            $dir=Join-Path $script:Root 'console\windows-host'
+            $shell.Links[$worker]=[pscustomobject]@{
+                TargetPath=(Join-Path $system 'WindowsPowerShell\v1.0\powershell.exe'); WorkingDirectory=$dir; Hotkey=''; WindowStyle=1
+                Arguments=('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "'+$dir+'\10-restart-edgebox.ps1" -ConsoleHotkey')
+            }
+            Check-Shortcuts NeedsWork 'duplicate Ctrl+Alt+E registration'
+            $shell.Links['C:\Desktop\Edge Box 画面.lnk'].Hotkey=''
+            Check-Shortcuts NeedsWork 'duplicate Ctrl+Alt+H registration'
+            $shell.Links['C:\Desktop\Edge Box 非表示.lnk'].Hotkey=''
+            Check-Shortcuts Done 'startup worker owns both keys'
+            $shell.Links[$worker].Arguments='-ShowOnly'
+            Check-Shortcuts NeedsWork 'startup worker with stale arguments'
+        }
+        Write-Host 'PASS: all eight desktop shortcuts, Start Menu, task arguments, VBS and optional startup worker'
 
         $shutdownAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $ProjectRoot 'console\windows-host\05-shutdown-all.ps1'),[ref]$null,[ref]$null)
         foreach ($helperName in @('Assert-ShutdownTargetOff','Invoke-ConfirmedWindowsShutdown','Test-ShutdownConsoleTarget')) {

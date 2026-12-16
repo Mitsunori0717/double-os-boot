@@ -100,14 +100,18 @@ if ($Setup) {
     Remove-Item (Join-Path ([Environment]::GetFolderPath("Desktop")) "EdgeBox 起動.lnk") -Force -ErrorAction SilentlyContinue
     $lnkPath = Join-Path ([Environment]::GetFolderPath("Desktop")) "Edge Box 起動.lnk"
     $shell = New-Object -ComObject WScript.Shell
-    $lnk = $shell.CreateShortcut($lnkPath)
-    $lnk.TargetPath = "schtasks.exe"
+    # 旧リンクの「管理者として実行」などを引き継がず、保存後に置き換える。
+    $newLnk = $lnkPath + "." + [guid]::NewGuid().ToString("N") + ".lnk"
+    $lnk = $shell.CreateShortcut($newLnk)
+    $lnk.TargetPath = Join-Path $env:SystemRoot 'System32\schtasks.exe'
+    $lnk.Hotkey = ''
     $lnk.Arguments  = "/run /tn `"$TaskName`""
     $lnk.WorkingDirectory = $PSScriptRoot
     $lnk.WindowStyle  = 7
     $lnk.IconLocation = "shell32.dll,15"
     $lnk.Description  = "Edge Box を起動する (Edge Box が無ければ作成してから起動)"
     $lnk.Save()
+    Move-Item -LiteralPath $newLnk -Destination $lnkPath -Force -ErrorAction Stop
     Write-Host "デスクトップに『Edge Box 起動』アイコンを作成しました (UAC 確認なしで起動できます)。" -ForegroundColor Green
     exit 0
 }
@@ -286,14 +290,13 @@ try {
     $targetVm=Get-VM -Id $targetVm.Id -ErrorAction Stop
     $null=Get-LauncherVmDisk $targetVm $diskNo
     $null=Get-LauncherVerifiedDisk $diskInfo ([string]$targetVm.Id)
-    if($targetVm.State -eq 'Running'){
-        Ok 'すでに起動しています。コンソールを開きます。'
-        Start-Process 'vmconnect.exe' -ArgumentList @('localhost',('"'+$targetVm.Name+'"'))
-        exit 0
-    }
-    if($targetVm.State -ne 'Off'){throw ('VM_NOT_OFF_OR_RUNNING: '+$targetVm.State)}
+    if($targetVm.State -notin 'Off','Running'){throw ('VM_NOT_OFF_OR_RUNNING: '+$targetVm.State)}
+    $alreadyRunning=$targetVm.State -eq 'Running'
+    if($alreadyRunning){Ok 'すでに起動しています。コンソールを開きます。'}
+    # 起動済みでも 02 を通し、最小化中の接続窓を再利用する。
     $exitCode=Invoke-LauncherChild $Script02 @{VMName=$targetVm.Name;ExpectedVmId=([string]$targetVm.Id)}
     if($exitCode -ne 0){throw ('START_SCRIPT_FAILED: '+$exitCode)}
+    if($alreadyRunning){exit 0}
     Ok 'Edge Box を起動しました。'
     Warn '起動画面で Ctrl キーを押しっぱなしにしないでください (工場出荷リセットが選ばれる機種があります)。'
 }catch{

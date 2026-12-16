@@ -215,17 +215,27 @@ if ($vm.State -ne "Running") {
     }
 }
 
-# コンソール画面 (起動ログ・Edge Box の画面) を表示。モニター2に置いて監視用に
-Start-Process "vmconnect.exe" -ArgumentList "localhost", $VMName
+# 『Edge Box 起動』もタスクバーに接続済みなら『Edge Box 画面』と同じ窓を復元する。
+$dispFile = Join-Path $PSScriptRoot "display-config.json"
+$dispCfg = $null
+try {
+    if (Test-Path -LiteralPath $dispFile) {
+        $dispCfg = Get-Content -LiteralPath $dispFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    }
+} catch {
+    Write-Warning "画面設定を読み込めないため、通常の接続窓を開きます。"
+}
+if ($dispCfg.ConsoleStartMinimized -eq $true) {
+    & (Join-Path $PSScriptRoot "03-field-display-kiosk.ps1") -VMName $VMName -LeftUrl console -RightUrl "" -NoSplash -KeepConsole
+    exit $LASTEXITCODE
+}
+Start-Process "vmconnect.exe" -ArgumentList ('localhost "{0}"' -f $VMName)
 
 # いま起動したときだけ: Edge Box の起動を確認したら監視画面を自動で閉じる
 # (起動後のコンソールは黒い画面が残るだけのため。『設定』の[画面表示]でオフにできる)
 $autoCloseNote = ""
 if ($wasOff) {
     try {
-        $dispFile = Join-Path $PSScriptRoot "display-config.json"
-        $dispCfg = $null
-        if (Test-Path $dispFile) { $dispCfg = Get-Content $dispFile -Raw -Encoding UTF8 | ConvertFrom-Json }
         if (-not $dispCfg -or $dispCfg.ConsoleAutoClose -ne $false) {
             $waitUrl = ""
             foreach ($u in @([string]$dispCfg.RightUrl, [string]$dispCfg.LeftUrl)) {

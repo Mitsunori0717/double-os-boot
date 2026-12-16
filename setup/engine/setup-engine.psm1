@@ -58,7 +58,7 @@ function Get-SetupTask([string]$Name) {
     # 一覧取得の権限エラーを「タスクなし」と誤判定しない。
     @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskName -eq $Name -and $_.TaskPath -eq '\' }) | Select-Object -First 1
 }
-function Test-SetupTask([string]$Name, [string]$Script, [string]$Argument = '', [switch]$Logon, [switch]$Boot) {
+function Test-SetupTask([string]$Name, [string]$Script, [string]$Argument = '', [switch]$Logon, [switch]$Boot, [string]$ExactAction = '') {
     $t = Get-SetupTask $Name
     if (-not $t -or -not $t.Settings.Enabled -or [string]$t.Principal.RunLevel -notin @('Highest','1')) { return $false }
     $scriptPath=Join-Path $script:Root $Script
@@ -72,6 +72,7 @@ function Test-SetupTask([string]$Name, [string]$Script, [string]$Argument = '', 
         (-not $Argument -or [string]$_.Arguments -match ('(?i)(?:^|\s)'+[regex]::Escape($Argument)+'(?=\s|$)'))
     })
     if (-not $a.Count) { return $false }
+    if ($ExactAction -and (@($t.Actions).Count -ne 1 -or [string]$a[0].Arguments -ne $ExactAction)) { return $false }
     if ($Boot) {
         $enabledBoot = @($t.Triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger' -and $_.Enabled })
         if (-not $enabledBoot.Count -or $t.Principal.UserId -notin @('SYSTEM','NT AUTHORITY\SYSTEM','S-1-5-18') -or
@@ -212,6 +213,89 @@ function Get-SetupCpuState {
     }
     New-SetupState Done 'Windows の CPU 制限、対象 VM に固定した論理 CPU 番号、起動順を確認しました。'
 }
+function Get-SetupShortcutVMName {
+    $vm=Get-SetupVM
+    $name=if ($vm) { $vm.Name } elseif ($script:Settings.VMName) { $script:Settings.VMName } else { 'EdgeBox' }
+    # 一部のアイコンだけが登録される前に、全タスクで使える名前を確かめる。
+    if ([string]::IsNullOrWhiteSpace($name) -or $name -match '["\r\n]|\\$' -or [Management.Automation.WildcardPattern]::ContainsWildcardCharacters($name)) {
+        throw '対象 VM の正確な登録名を指定してください。'
+    }
+    return $name
+}
+function Test-SetupLinkElevation([string]$Path) {
+    # WScript.Shell から見えない Shell Link の RunAsUser フラグ。
+    $bytes=[IO.File]::ReadAllBytes($Path)
+    return ($bytes.Length -lt 0x4c -or ($bytes[0x15] -band 0x20) -ne 0)
+}
+function Test-SetupLink($Shell,[string]$Path,[string]$Target,[string]$Arguments,[string]$Directory,[string]$Hotkey,[int]$Style) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    try {
+        if (Test-SetupLinkElevation $Path) { return $false }
+        $link=$Shell.CreateShortcut($Path)
+    } catch { return $false }
+    # WScript.Shell は Ctrl+Alt+E を Alt+Ctrl+E の順で返す場合がある。
+    $key=[string]$link.Hotkey -replace '^Alt\+Ctrl\+','Ctrl+Alt+'
+    return ($link.TargetPath -eq $Target -and $link.Arguments -eq $Arguments -and
+            $link.WorkingDirectory -eq $Directory -and $key -eq $Hotkey -and $link.WindowStyle -eq $Style)
+}
+function Get-SetupShortcutState([string]$VMName,$Shell,[string]$Desktop,[string]$Programs,[string]$Startup) {
+    $system=Join-Path $env:SystemRoot 'System32'
+    $keyPath=Join-Path $Startup 'Edge Box 画面キー.lnk'
+    $separateKey=Test-Path -LiteralPath $keyPath -PathType Leaf
+    if ($separateKey) {
+        $dir=Join-Path $script:Root 'console\windows-host'
+        $exe=Join-Path $system 'WindowsPowerShell\v1.0\powershell.exe'
+        $keyArgs='-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "'+(Join-Path $dir '10-restart-edgebox.ps1')+'" -ConsoleHotkey'
+        if (-not (Test-SetupLink $Shell $keyPath $exe $keyArgs $dir '' 1)) {
+            return (New-SetupState NeedsWork 'スタートアップの「Edge Box 画面キー」のリンク先または引数を修復します。')
+        }
+    }
+    $defs=@(
+        @{Task='EdgeBox-Launcher'; Script='setup\windows-host\00-field-launcher.ps1'; Link='Edge Box 起動.lnk'},
+        @{Task='EdgeBox-Settings-Console'; Script='setup\windows-host\08-settings-console.ps1'; Link='設定.lnk'},
+        @{Task='EdgeBox-Shutdown-All'; Script='console\windows-host\05-shutdown-all.ps1'; Link='全部シャットダウン.lnk'},
+        @{Task='EdgeBox-Restart'; Script='console\windows-host\10-restart-edgebox.ps1'; Link='Edge Box 再起動.lnk'; Vbs='launch-restart.vbs'},
+        @{Task='EdgeBox-Console'; Script='console\windows-host\10-restart-edgebox.ps1'; Link='Edge Box 画面.lnk'; Vbs='launch-console-view.vbs'; Mode=' -ShowOnly'; Key='Ctrl+Alt+E'},
+        @{Task='EdgeBox-Hide'; Script='console\windows-host\10-restart-edgebox.ps1'; Link='Edge Box 非表示.lnk'; Vbs='launch-console-hide.vbs'; Mode=' -HideOnly'; Key='Ctrl+Alt+H'},
+        @{Task='CpuPartition-Console'; Script='console\windows-cpu-partition\cpu-console.ps1'; Link='CPU割り当て.lnk'; Vbs='launch-console.vbs'},
+        @{Task='CpuPartition-Monitor'; Script='console\windows-cpu-partition\cpu-monitor.ps1'; Link='Edge Box 監視.lnk'; Vbs='launch-monitor.vbs'}
+    )
+    foreach ($d in $defs) {
+        # 表示・非表示・再起動は同じスクリプト。引数の不足、取り違え、余分な操作も検出する。
+        $file=Join-Path $script:Root $d.Script
+        $dir=Split-Path $file -Parent
+        $action='-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "'+$file+'"'
+        if ($d.Task -eq 'EdgeBox-Launcher') { $action='-NoProfile -ExecutionPolicy Bypass -File "'+$file+'" -NoConfirm' }
+        $action+=' -VMName '+(ConvertTo-SetupArgument $VMName)+$d.Mode
+        if (-not (Test-SetupTask $d.Task $d.Script -ExactAction $action)) {
+            return (New-SetupState NeedsWork ('タスク不足・実行内容または対象 VM 相違: '+$d.Task))
+        }
+        if ($d.Vbs) {
+            $vbs=Join-Path $dir $d.Vbs
+            $expected='CreateObject("WScript.Shell").Run "schtasks.exe /run /tn ""'+$d.Task+'""", 0, False'
+            if (-not (Test-Path -LiteralPath $vbs -PathType Leaf)) { return (New-SetupState NeedsWork ('起動ファイル不足: '+$d.Vbs)) }
+            $commands=@(Get-Content -LiteralPath $vbs -Encoding Default -ErrorAction Stop | Where-Object { $_ -notmatch "^\s*('|$)" })
+            if ($commands.Count -ne 1 -or $commands[0].Trim() -ne $expected) {
+                return (New-SetupState NeedsWork ('起動ファイルの実行行が不正です: '+$d.Vbs))
+            }
+            $target=Join-Path $system 'wscript.exe'
+            $params='"'+$vbs+'"'
+            $style=1
+            if (-not (Test-SetupLink $Shell (Join-Path $Programs $d.Link) $target $params $dir '' $style)) {
+                return (New-SetupState NeedsWork ('スタートメニューのアイコンを修復します: '+$d.Link))
+            }
+        } else {
+            $target=Join-Path $system 'schtasks.exe'
+            $params='/run /tn "'+$d.Task+'"'
+            $style=7
+        }
+        $key=if ($separateKey) { '' } else { [string]$d.Key }
+        if (-not (Test-SetupLink $Shell (Join-Path $Desktop $d.Link) $target $params $dir $key $style)) {
+            return (New-SetupState NeedsWork ('デスクトップのアイコンまたはキー割り当てを修復します: '+$d.Link))
+        }
+    }
+    New-SetupState Done '操作アイコン、起動ファイル、キー割り当てと実行タスクを確認しました。'
+}
 function Get-SetupStepState([string]$Id) {
     try {
         if (-not (Test-SetupAdmin)) { return (New-SetupState Unknown '管理者権限がないため確認できません。未設定とは判定しません。') }
@@ -272,26 +356,8 @@ function Get-SetupStepState([string]$Id) {
             }
             '10' { return (Get-SetupCpuState) }
             '11' {
-                $vm=Get-SetupVM; $name=if($vm){$vm.Name}else{'EdgeBox'}
-                $defs=@(
-                    @('EdgeBox-Launcher','setup\windows-host\00-field-launcher.ps1','Edge Box 起動.lnk'),
-                    @('EdgeBox-Settings-Console','setup\windows-host\08-settings-console.ps1','設定.lnk'),
-                    @('EdgeBox-Shutdown-All','console\windows-host\05-shutdown-all.ps1','全部シャットダウン.lnk'),
-                    @('EdgeBox-Restart','console\windows-host\10-restart-edgebox.ps1','Edge Box 再起動.lnk'),
-                    @('EdgeBox-Console','console\windows-host\10-restart-edgebox.ps1','Edge Box 画面.lnk'),
-                    @('EdgeBox-Hide','console\windows-host\10-restart-edgebox.ps1','Edge Box 非表示.lnk'),
-                    @('CpuPartition-Console','console\windows-cpu-partition\cpu-console.ps1','CPU割り当て.lnk'),
-                    @('CpuPartition-Monitor','console\windows-cpu-partition\cpu-monitor.ps1','Edge Box 監視.lnk')
-                )
                 $shell=New-Object -ComObject WScript.Shell
-                foreach ($d in $defs) {
-                    if (-not (Test-SetupTask $d[0] $d[1] ('-VMName '+(ConvertTo-SetupArgument $name)))) { return (New-SetupState NeedsWork ("タスク不足・配置先または対象 VM 相違: " + $d[0])) }
-                    $path=Join-Path ([Environment]::GetFolderPath('Desktop')) $d[2]
-                    if (-not (Test-Path -LiteralPath $path)) { return (New-SetupState NeedsWork ('アイコン不足: '+$d[2])) }
-                    $lnk=$shell.CreateShortcut($path)
-                    if ($lnk.WorkingDirectory -ne (Split-Path (Join-Path $script:Root $d[1]) -Parent)) { return (New-SetupState NeedsWork ('古い配置先のアイコン: '+$d[2])) }
-                }
-                return (New-SetupState Done '操作アイコンと実行タスクが現在の配置先を参照しています。')
+                return (Get-SetupShortcutState (Get-SetupShortcutVMName) $shell ([Environment]::GetFolderPath('Desktop')) ([Environment]::GetFolderPath('Programs')) ([Environment]::GetFolderPath('Startup')))
             }
             '14' {
                 $b=& (Join-Path $script:Root 'setup\windows-host\14-bios-update.ps1') -Inspect
@@ -533,7 +599,7 @@ function Invoke-SetupStep([string]$Id) {
             Invoke-SetupChild 'console\windows-cpu-partition\cpu-partition.ps1' $args
         }
         '11' {
-            $vm=Get-SetupVM; $name=if($vm){$vm.Name}else{'EdgeBox'}
+            $name=Get-SetupShortcutVMName
             $errors=@()
             foreach ($s in @('setup\windows-host\00-field-launcher.ps1','setup\windows-host\08-settings-console.ps1','console\windows-host\05-shutdown-all.ps1','console\windows-host\10-restart-edgebox.ps1','console\windows-cpu-partition\cpu-console.ps1')) {
                 try { Invoke-SetupChild $s @('-Setup','-VMName',$name) } catch { $errors+=$_.Exception.Message }

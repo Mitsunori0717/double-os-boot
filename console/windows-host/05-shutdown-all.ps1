@@ -40,14 +40,18 @@ if ($Setup) {
 
     $lnkPath = Join-Path ([Environment]::GetFolderPath("Desktop")) "全部シャットダウン.lnk"
     $shell = New-Object -ComObject WScript.Shell
-    $lnk = $shell.CreateShortcut($lnkPath)
-    $lnk.TargetPath = "schtasks.exe"
+    # 旧リンクの「管理者として実行」などを引き継がず、保存後に置き換える。
+    $newLnk = $lnkPath + "." + [guid]::NewGuid().ToString("N") + ".lnk"
+    $lnk = $shell.CreateShortcut($newLnk)
+    $lnk.TargetPath = Join-Path $env:SystemRoot 'System32\schtasks.exe'
+    $lnk.Hotkey = ''
     $lnk.Arguments  = "/run /tn `"$taskName`""
     $lnk.WorkingDirectory = $PSScriptRoot
     $lnk.WindowStyle  = 7   # 最小化 (schtasks の黒い窓を見せない)
     $lnk.IconLocation = "shell32.dll,27"
     $lnk.Description  = "Edge Box を正常終了し、Windows のシャットダウン・再起動または Edge Box のみ終了を選択"
     $lnk.Save()
+    Move-Item -LiteralPath $newLnk -Destination $lnkPath -Force -ErrorAction Stop
     Write-Host "デスクトップに『全部シャットダウン』ショートカットを作成しました (UAC 確認なしで実行できます)。" -ForegroundColor Green
     exit 0
 }

@@ -283,7 +283,9 @@ if ($Setup) {
     $lnkPath = Join-Path ([Environment]::GetFolderPath("Desktop")) "自動サインイン設定.lnk"
     $shell = New-Object -ComObject WScript.Shell
     $lnk = $shell.CreateShortcut($lnkPath)
-    $lnk.TargetPath = "powershell.exe"
+    $lnk.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $lnk.Hotkey = ''
+    $lnk.WindowStyle = 1
     $lnk.Arguments  = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Settings"
     $lnk.WorkingDirectory = $PSScriptRoot
     $lnk.IconLocation = "shell32.dll,44"

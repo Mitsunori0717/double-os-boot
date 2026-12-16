@@ -17,7 +17,7 @@
     .\10-restart-edgebox.ps1 -ShowOnly  # 左画面に表示するだけ
     .\10-restart-edgebox.ps1 -HideOnly  # 画面を閉じるだけ (Edge Box は止めない)
     .\10-restart-edgebox.ps1 -Setup     # デスクトップとスタートメニューに 3 つのアイコンを作成
-    .\10-restart-edgebox.ps1 -InstallConsoleHotkey # アイコンのキーが効かない PC で、現在のユーザーに Ctrl+Alt+E を登録
+    .\10-restart-edgebox.ps1 -InstallConsoleHotkey # アイコンのキーが効かない PC で Ctrl+Alt+E と Ctrl+Alt+H を登録
 
 .NOTES
     表示と再起動には管理者権限が必要です。キーの登録と待ち受けは一般ユーザーで行います。
@@ -35,7 +35,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-if ([string]::IsNullOrWhiteSpace($VMName) -or [Management.Automation.WildcardPattern]::ContainsWildcardCharacters($VMName)) {
+if ([string]::IsNullOrWhiteSpace($VMName) -or $VMName -match '["\r\n]|\\$' -or [Management.Automation.WildcardPattern]::ContainsWildcardCharacters($VMName)) {
     throw '対象 VM の正確な登録名を指定してください。'
 }
 
@@ -60,62 +60,73 @@ function Confirm-Msg([string]$Text, [string]$Title) {
     return ($r -eq [System.Windows.Forms.DialogResult]::Yes)
 }
 
-function Get-DisplayShortcutTask {
-    $task = Get-ScheduledTask -TaskName EdgeBox-Console -TaskPath '\' -ErrorAction Stop
+function Get-DisplayShortcutTask([switch]$Hide) {
+    $taskName = if ($Hide) { 'EdgeBox-Hide' } else { 'EdgeBox-Console' }
+    $mode = if ($Hide) { '-HideOnly' } else { '-ShowOnly' }
+    $task = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop
     if ($task.Actions.Count -ne 1 -or
         $task.Actions.Execute -notin 'powershell.exe', (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -or
-        $task.Actions.Arguments -notmatch '(?:^|\s)-File\s+"[^"]+\\10-restart-edgebox\.ps1"\s+(?:-VMName\s+"[^"]+"\s+)?-ShowOnly\s*$') {
-        throw '表示専用の EdgeBox-Console タスクを確認できません。'
+        $task.Actions.Arguments -notmatch ('(?:^|\s)-File\s+"[^"]+\\10-restart-edgebox\.ps1"\s+(?:-VMName\s+"[^"]+"\s+)?' + $mode + '\s*$')) {
+        throw "画面操作用の $taskName タスクを確認できません。"
     }
     return $task
 }
 
 # Explorer の .lnk からホットキーを起動できない環境だけで使用する。
-# キーボードフックは使わず、Windows が Ctrl+Alt+E に対して送る WM_HOTKEY を待つ。
+# Windows が Ctrl+Alt+E と Ctrl+Alt+H に対して送る WM_HOTKEY を待つ。
 if ($ConsoleHotkey) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class EdgeBoxDisplayKey {
-    const int Id = 1;
     [StructLayout(LayoutKind.Sequential)]
     struct MSG { public IntPtr hwnd; public uint message; public UIntPtr wParam; public IntPtr lParam; public uint time; public int x, y; public uint reserved; }
     [DllImport("user32.dll", SetLastError=true)] static extern bool RegisterHotKey(IntPtr hwnd, int id, uint modifiers, uint key);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hwnd, int id);
     [DllImport("user32.dll")] static extern int GetMessage(out MSG msg, IntPtr hwnd, uint min, uint max);
-    public static bool Register() { return RegisterHotKey(IntPtr.Zero, Id, 0x4003, 0x45); } // NOREPEAT | CONTROL | ALT, E
-    public static bool Wait() {
+    public static bool Register(int key) { return RegisterHotKey(IntPtr.Zero, key, 0x4003, (uint)key); } // NOREPEAT | CONTROL | ALT
+    public static int Wait() {
         MSG msg;
         while (GetMessage(out msg, IntPtr.Zero, 0x312, 0x312) > 0) {
-            if (msg.wParam.ToUInt32() == Id && msg.lParam.ToInt64() == 0x450003) return true;
+            int key = (int)msg.wParam.ToUInt32();
+            if ((key == 0x45 || key == 0x48) && msg.lParam.ToInt64() == ((key << 16) | 3)) return key;
         }
-        return false;
+        return 0;
     }
-    public static void Release() { UnregisterHotKey(IntPtr.Zero, Id); }
+    public static void Release(int key) { UnregisterHotKey(IntPtr.Zero, key); }
 }
 '@
     # .lnk から割り当てを外した直後は Explorer がまだキーを解放していないことがある。
-    for ($i = 0; $i -lt 10; $i++) {
-        if ([EdgeBoxDisplayKey]::Register()) { break }
-        Start-Sleep -Milliseconds 250
-    }
-    if ($i -eq 10) { Write-Error 'Ctrl+Alt+E はすでに使用中です。'; exit 1 }
+    $registered = @()
     try {
-        while ([EdgeBoxDisplayKey]::Wait()) {
-            try { Get-DisplayShortcutTask | Start-ScheduledTask -ErrorAction Stop }
+        foreach ($key in 0x45,0x48) {
+            for ($i = 0; $i -lt 10; $i++) {
+                if ([EdgeBoxDisplayKey]::Register($key)) { $registered += $key; break }
+                Start-Sleep -Milliseconds 250
+            }
+            if ($key -notin $registered) { Write-Warning "Ctrl+Alt+$([char]$key) は使用中です。" }
+        }
+        if (-not $registered.Count) { exit 1 }
+        while (($key = [EdgeBoxDisplayKey]::Wait()) -ne 0) {
+            if ($key -notin $registered) { continue }
+            try { Get-DisplayShortcutTask -Hide:($key -eq 0x48) | Start-ScheduledTask -ErrorAction Stop }
             catch { Write-Warning $_.Exception.Message }
         }
-    } finally { [EdgeBoxDisplayKey]::Release() }
+    } finally { foreach ($key in $registered) { [EdgeBoxDisplayKey]::Release($key) } }
     exit 0
 }
 
 function Install-ConsoleHotkey($Shell, [string]$Path) {
-    $keyLink = $Shell.CreateShortcut($Path)
+    $newLnk = $Path + "." + [guid]::NewGuid().ToString("N") + ".lnk"
+    $keyLink = $Shell.CreateShortcut($newLnk)
     $keyLink.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $keyLink.Arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $PSCommandPath + '" -ConsoleHotkey'
     $keyLink.WorkingDirectory = $PSScriptRoot
-    $keyLink.Description = 'Ctrl+Alt+E で Edge Box の接続画面を表示'
+    $keyLink.Description = 'Edge Box の接続画面を Ctrl+Alt+E で表示、Ctrl+Alt+H で非表示'
+    $keyLink.WindowStyle = 1
+    $keyLink.Hotkey = ''
     $keyLink.Save()
+    Move-Item -LiteralPath $newLnk -Destination $Path -Force -ErrorAction Stop
 }
 
 if ($Setup -or $InstallConsoleHotkey) {
@@ -124,11 +135,14 @@ if ($Setup -or $InstallConsoleHotkey) {
 if ($InstallConsoleHotkey) {
     $shell = New-Object -ComObject WScript.Shell
     Get-DisplayShortcutTask | Out-Null
+    Get-DisplayShortcutTask -Hide | Out-Null
     foreach ($dir in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) {
-        $linkPath = Join-Path $dir 'Edge Box 画面.lnk'
-        if (Test-Path -LiteralPath $linkPath) {
-            $link = $shell.CreateShortcut($linkPath)
-            if ($link.Hotkey -in 'Alt+Ctrl+E','Ctrl+Alt+E') { $link.Hotkey = ''; $link.Save() }
+        foreach ($file in 'Edge Box 画面.lnk','Edge Box 非表示.lnk') {
+            $linkPath = Join-Path $dir $file
+            if (Test-Path -LiteralPath $linkPath) {
+                $link = $shell.CreateShortcut($linkPath)
+                if ($link.Hotkey -match '^(Alt\+Ctrl|Ctrl\+Alt)\+[EH]$') { $link.Hotkey = ''; $link.Save() }
+            }
         }
     }
     Install-ConsoleHotkey $shell $keyPath
@@ -152,7 +166,7 @@ if ($Setup) {
            Lnk = "Edge Box 非表示"; Desc = "Edge Box の画面を閉じる (Ctrl+Alt+H。Edge Box は動いたまま)"; Icon = "shell32.dll,131"; Hotkey = "CTRL+ALT+H" }
     )
     foreach ($d in $defs) {
-        if ($separateKey -and $d.Task -eq 'EdgeBox-Console') { $d.Hotkey = '' }
+        if ($separateKey -and $d.Task -in 'EdgeBox-Console','EdgeBox-Hide') { $d.Hotkey = '' }
         # UAC 確認なしで実行できるよう、管理者権限付きタスク + wscript 経由のショートカット (黒い窓を出さない)
         $arg = ("-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" -VMName `"$VMName`" " + $d.Args).Trim()
         $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $arg
@@ -163,7 +177,7 @@ if ($Setup) {
         Register-ScheduledTask -TaskName $d.Task -Action $action -Settings $ts -RunLevel Highest -Force | Out-Null
         $taskName = $d.Task
         $vbs = Join-Path $PSScriptRoot $d.Vbs
-        Set-Content -Path $vbs -Encoding Default -Value @(
+        Set-Content -LiteralPath $vbs -Encoding Default -Value @(
             "' $($d.Lnk) — 起動用ラッパー (黒い窓を出さない)",
             "CreateObject(""WScript.Shell"").Run ""schtasks.exe /run /tn """"$taskName"""""", 0, False")
         # 旧名 (EdgeBox ...) のアイコンは消して、新しい名前で作り直す
@@ -173,15 +187,19 @@ if ($Setup) {
         }
         foreach ($lnkPath in @((Join-Path ([Environment]::GetFolderPath("Desktop"))  ($d.Lnk + ".lnk")),
                                (Join-Path ([Environment]::GetFolderPath("Programs")) ($d.Lnk + ".lnk")))) {
-            $lnk = $shell.CreateShortcut($lnkPath)
+            # 旧リンクの「管理者として実行」などを引き継がず、保存後に置き換える。
+            $newLnk = $lnkPath + "." + [guid]::NewGuid().ToString("N") + ".lnk"
+            $lnk = $shell.CreateShortcut($newLnk)
             $lnk.TargetPath       = Join-Path $env:SystemRoot "System32\wscript.exe"
             $lnk.Arguments        = "`"$vbs`""
             $lnk.WorkingDirectory = $PSScriptRoot
+            $lnk.WindowStyle      = 1
             $lnk.IconLocation     = $d.Icon
             $lnk.Description      = $d.Desc
             # キー割り当てはデスクトップのアイコンだけに付ける (同じキーを 2 つのアイコンに付けると効かなくなる)
             $lnk.Hotkey = if ($d.Hotkey -and $lnkPath.StartsWith([Environment]::GetFolderPath("Desktop"), [StringComparison]::OrdinalIgnoreCase)) { $d.Hotkey } else { "" }
             $lnk.Save()
+            Move-Item -LiteralPath $newLnk -Destination $lnkPath -Force -ErrorAction Stop
         }
         Write-Host ("『{0}』をデスクトップとスタートメニューに登録しました。" -f $d.Lnk) -ForegroundColor Green
     }
