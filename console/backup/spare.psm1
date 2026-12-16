@@ -180,9 +180,22 @@ function Assert-TestVM($Id,$Name,$State,$Address) {
     $vms[0]
 }
 
+function Test-EdgeBoxPhysicalAttachment($Drive,$Number) {
+    # The physical disk number is required even if Hyper-V returns a display label in Path.
+    if ([string]$Number -cnotmatch '\A(?:0|[1-9][0-9]{0,9})\z' -or
+        $null -eq $Drive.DiskNumber -or [string]$Drive.DiskNumber -cne [string]$Number) { return $false }
+    if ($null -eq $Drive.Path) { return $true }
+    if ($Drive.Path -isnot [string]) { return $false }
+    if ($Drive.Path.Length -eq 0) { return $true }
+    # Accept only complete physical labels. Paths, partial matches and other disks fail closed.
+    $ja='\Aディスク {0} [0-9]+(?:\.[0-9]+)? [MGT]B バス [0-9]+ LUN [0-9]+ ターゲット [0-9]+\z'
+    $en='\ADisk {0} [0-9]+(?:\.[0-9]+)? [MGT]B Bus [0-9]+ LUN [0-9]+ Target [0-9]+\z'
+    return ($Drive.Path -cmatch ($ja -f $Number) -or $Drive.Path -cmatch ($en -f $Number))
+}
+
 function Get-TestDrive($VM,$Number) {
     $drives=@(Get-VMHardDiskDrive -VM $VM -ErrorAction Stop)
-    if ($drives.Count -ne 1 -or $drives[0].Path -or $null -eq $drives[0].DiskNumber -or $drives[0].DiskNumber -ne $Number) {
+    if ($drives.Count -ne 1 -or !(Test-EdgeBoxPhysicalAttachment $drives[0] $Number)) {
         throw '試験 VM の接続先が予備 SSD 1 台だけであることを確認できません。'
     }
     $drives[0]
@@ -242,4 +255,4 @@ function Start-SpareBootTest {
     }
 }
 
-Export-ModuleMember -Function Get-SpareCandidate,Prepare-SpareCandidate,Start-SpareBootTest
+Export-ModuleMember -Function Get-SpareCandidate,Prepare-SpareCandidate,Start-SpareBootTest,Test-EdgeBoxPhysicalAttachment

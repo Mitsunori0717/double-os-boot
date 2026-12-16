@@ -90,7 +90,7 @@ function Get-OriginalRegistration($Source,[switch]$Held) {
     $drives=@(Get-VMHardDiskDrive -VM $vm -ErrorAction Stop)
     $d=$drives[0]
     if ($drives.Count -gt 1 -or ($drives.Count -eq 1 -and (
-        !$d.Id -or $d.Path -or $null -eq $d.DiskNumber -or $d.DiskNumber -ne $disk.Number -or
+        !$d.Id -or !(Test-EdgeBoxPhysicalAttachment $d $disk.Number) -or
         $d.ControllerType -ne $c.Type -or $d.ControllerNumber -ne $c.ControllerNumber -or
         $d.ControllerLocation -ne $c.ControllerLocation))) {
         throw '元 VM の物理ディスクの接続または SCSI 位置が異なります。'

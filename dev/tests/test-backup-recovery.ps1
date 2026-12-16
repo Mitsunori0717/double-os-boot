@@ -5,6 +5,14 @@ $ErrorActionPreference='Stop'
 $WarningPreference='SilentlyContinue'
 $path=(Resolve-Path (Join-Path $PSScriptRoot '..\..\console\backup\recovery.ps1')).Path
 $ast=[Management.Automation.Language.Parser]::ParseFile($path,[ref]$null,[ref]$null)
+# Load the real predicate without importing any VM or disk commands.
+$sparePath=Join-Path (Split-Path $path -Parent) 'spare.psm1'
+$spareAst=[Management.Automation.Language.Parser]::ParseFile($sparePath,[ref]$null,[ref]$null)
+$predicate=@($spareAst.EndBlock.Statements | Where-Object {
+    $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Test-EdgeBoxPhysicalAttachment'
+})
+if ($predicate.Count -ne 1) { throw 'Missing physical attachment predicate' }
+. ([scriptblock]::Create($predicate[0].Extent.Text))
 $null=@{} | ConvertTo-Json | ConvertFrom-Json
 $PSModuleAutoLoadingPreference='None'
 $testId=[guid]::NewGuid().ToString('N')
@@ -156,6 +164,8 @@ function Get-VMHardDiskDrive($VM) {
     }
     if ($script:fault -eq 'changed-slot') { $drive.ControllerLocation=4 }
     if ($script:fault -eq 'virtual') { $drive.Path='unrelated.vhdx' }
+    if ($script:fault -eq 'label') { $drive.Path="ディスク $script:diskNo 12.50 GB バス 2 LUN 3 ターゲット 4" }
+    if ($script:fault -eq 'wrong-label') { $drive.Path='ディスク 7 12.50 GB バス 2 LUN 3 ターゲット 4' }
     if ($script:fault -eq 'wrong-registration' -and $original.State -eq 'Off') { $drive.Id='changed' }
     $drive
     if ($script:fault -eq 'second-drive') { $drive.PSObject.Copy() }
@@ -279,6 +289,7 @@ try {
         Run-Step PrepareSwap -Reject $key
     }
     Reset-Fixture
+    $script:fault='label'
     Run-Step PrepareSwap HOLD $holdDone
     Check ((Get-Content -LiteralPath $swapFile -Raw | ConvertFrom-Json).Phase -eq 'ready') 'verified ready marker'
     Run-Step PrepareSwap -Reject '既に'
@@ -297,7 +308,7 @@ try {
         Run-Step PrepareSwap HOLD $stopping '中止|timeout'
         Run-Step Restore -Reject '完了していません'
     }
-    foreach ($errorMode in 'changed-slot','virtual','second-drive') {
+    foreach ($errorMode in 'changed-slot','virtual','second-drive','wrong-label') {
         Reset-Fixture
         $script:fault=$errorMode
         Run-Step PrepareSwap -Reject 'SCSI'

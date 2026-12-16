@@ -34,6 +34,7 @@ try {
             $script:originalVM=[pscustomobject]@{Id=$script:src.VMId;Name='EdgeBox';State='Off';Generation=2;AutomaticStartAction='Nothing'}
             $script:machines=@($script:originalVM)
             $script:attachments=@{}
+            $script:drivePath=$null
             $script:cards=@([pscustomobject]@{Name='disconnected'})
             $script:otherCards=@()
             $script:trial=$null
@@ -147,7 +148,7 @@ try {
         function Get-VMFirmware($VM) { $VM }
         function Add-VMHardDiskDrive($VM,$DiskNumber) {
             Check ($VM.Id -eq $script:trial.Id -and $DiskNumber -eq 0) 'attach only spare'
-            $script:attachments[$VM.Id]=@([pscustomobject]@{DiskNumber=$DiskNumber})
+            $script:attachments[$VM.Id]=@([pscustomobject]@{DiskNumber=$DiskNumber;Path=$script:drivePath})
             $script:events+='attach'
             if ($script:fault -eq 'extra') { $script:attachments[$VM.Id]+=[pscustomobject]@{Path='extra.vhdx'} }
         }
@@ -204,6 +205,25 @@ try {
         $script:diskItem.Guid=[guid]::NewGuid().ToString()
         Reject { Start-SpareBootTest @argsSpare } 'foreign GPT'
         Check (-not $script:events.Count) 'no action against foreign GPT'
+        $label='ディスク 0 8.00 GB バス 2 LUN 0 ターゲット 4'
+        foreach ($path in $label,'Disk 0 8.00 GB Bus 2 LUN 0 Target 4','') {
+            Reset-Fixture; Use-RestoredFixture
+            $script:drivePath=$path
+            $result=Start-SpareBootTest @argsSpare
+            Check ($result.State -eq 'Running' -and $result.DiskNumber -eq 0) 'physical drive label or empty path'
+        }
+        foreach ($path in 'ディスク 1 8.00 GB バス 2 LUN 0 ターゲット 4','unknown',
+                 'Disk 1 8.00 GB Bus 2 LUN 0 Target 4','D:\other.vhdx','ディスク 0',
+                 ("D:\"+$label),($label+'.vhdx'),($label+[char]10)) {
+            Reset-Fixture; Use-RestoredFixture
+            $script:drivePath=$path
+            Reject { Start-SpareBootTest @argsSpare } 'invalid physical disk path'
+            Check ('start' -notin $script:events) 'unexpected path cannot start'
+        }
+        foreach ($number in $null,1,'') {
+            $attachment=[pscustomobject]@{DiskNumber=$number;Path=$label}
+            Check (!(Test-EdgeBoxPhysicalAttachment $attachment 0)) 'display label alone cannot identify a disk'
+        }
         foreach ($case in 'network','extra','attached-after','no-start') {
             Reset-Fixture; Use-RestoredFixture
             $script:fault=$case
