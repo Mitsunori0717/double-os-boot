@@ -59,7 +59,9 @@ function Reset-Fixture {
     $script:DiskNumber=0
     $script:Action='PreparedRestore'
     $script:events=@()
+    $script:verifications=0
     $script:mbrChecks=0
+    $script:rawChecks=0
     $script:fault=''
     $script:layout=$null
     $script:geometry=$null
@@ -142,6 +144,8 @@ function Get-PortableHost($Source,[switch]$Quiet) {
     'NewPC'
 }
 function Get-VerifiedImage($Id) {
+    $script:verifications++
+    if ($script:fault -eq 'swapped-during-verify') { $script:ssd.UniqueId='changed' }
     Check ($Id -ceq ('ab'*32)) 'snapshot verified'
     if ($script:fault -eq 'badimage') { throw 'invalid image' }
     $rows=@([pscustomobject]@{number=9;offset=1GB;size=5GB;filesystem='btrfs';used_bytes=512MB;total_bytes=5GB},
@@ -193,12 +197,25 @@ function Get-Partition($DriveLetter,$DiskNumber) {
         } else { [pscustomobject]@{DiskNumber=0;DriveLetter=[char]0;AccessPaths=@()} }
     }
 }
-function Test-PreparedMbr($Disk) {
+function Test-PreparedBoundary($Disk) {
+    if (!$Disk.PSObject.Properties['MbrSignature']) {
+        Check ($script:ssd.PartitionStyle -eq 'RAW' -and $Disk.Number -eq 0 -and $Disk.IsOffline -and
+            $script:driveNow.Id -eq 'drive1' -and $script:adapter.Connected -and ![IO.File]::Exists($record)) 'RAW probe precedes changes'
+        $script:rawChecks++
+        if ($script:fault -eq 'bad-raw' -or ($script:fault -eq 'late-raw' -and $script:rawChecks -eq 2)) {
+            throw 'unsafe RAW contents'
+        }
+        return
+    }
     Check ($Disk.Number -eq 0 -and $Disk.UniqueId -ceq 'localssd' -and $Disk.MbrSignature -is [uint32] -and
         $Disk.MbrSignature -eq $script:ssd.Signature -and $Disk.IsOffline) 'only registered offline MBR'
     Check ($script:driveNow.Id -eq 'drive1' -and $script:adapter.Connected -and ![IO.File]::Exists($record) -and
         $script:localVM.AutomaticStartAction -eq 'StartIfRunning') 'MBR read-only probe precedes changes'
     $script:mbrChecks++
+    if (!$Disk.PSObject.Properties['MbrCode']) {
+        Check ($script:mbrChecks -eq 1 -or $Action -eq 'PreparedRestore') 'initial probe'
+        $Disk | Add-Member -NotePropertyName MbrCode -NotePropertyValue 'windows'
+    }
     if ($script:fault -eq 'bad-mbr' -or ($script:fault -eq 'late-mbr' -and $script:mbrChecks -eq 2)) {
         throw 'unsafe MBR contents'
     }
@@ -244,6 +261,8 @@ function Invoke-Worker($Parameters) {
     if ($script:ssd.PartitionStyle -eq 'MBR') {
         Check ($receipt.spare.MbrSignature -is [int64] -and $receipt.spare.MbrSignature -eq $script:ssd.Signature -and
             $intent.Spare.MbrSignature -eq $script:ssd.Signature) 'numeric MBR signature in plan and worker input'
+        Check ($receipt.spare.MbrCode -ceq 'windows' -and $intent.Spare.MbrCode -ceq 'windows') 'boot code is bound to plan and worker input'
+        if ($script:fault -eq 'bad-code-receipt') { $receipt.spare.MbrCode='zero' }
         if ($script:fault -eq 'bad-mbr-receipt') { $receipt.spare.MbrSignature=1 }
         if ($script:fault -eq 'stale-signature') { $script:ssd.Signature=[uint32]1 }
         if ($script:fault -eq 'stale-raw') { $script:ssd.PartitionStyle='RAW' }
@@ -314,10 +333,30 @@ try {
     $null=[IO.Directory]::CreateDirectory($store)
     $null=[IO.Directory]::CreateDirectory($setupFolder)
     foreach ($dir in $registrationDirs) { $null=[IO.Directory]::CreateDirectory($dir) }
+    foreach ($case in 'no-vm','online','wrong-id','partitioned','gpt','unsigned','wrong-number') {
+        Reset-Fixture
+        $Action='PreparedCandidates'
+        $pattern='専用 SSD'
+        switch ($case) {
+            'no-vm' { $fault=$case; $pattern='識別情報' }
+            'online' { $ssd.IsOffline=$false; $pattern='オフライン' }
+            'wrong-id' { $ssd.UniqueId='other' }
+            'partitioned' { Set-EmptyMbr; $ssd.NumberOfPartitions=1; $pattern='区画 1 件' }
+            'gpt' { $ssd.PartitionStyle='GPT'; $pattern='GPT' }
+            'unsigned' { Set-EmptyMbr; $ssd.Signature=[uint32]0; $pattern='MBR 署名' }
+            'wrong-number' { $Action='PreparedRestore'; $DiskNumber=2; $pattern='番号' }
+        }
+        Reject { Invoke-PreparedRecovery } $pattern
+        Check (!$verifications -and !$events.Count -and !$mbrChecks -and ![IO.File]::Exists($record)) "reject $case before streaming"
+    }
+    Reset-Fixture
+    $fault='swapped-during-verify'
+    Reject { Invoke-PreparedRecovery } '専用 SSD'
+    Check ($verifications -eq 1 -and !$events.Count -and ![IO.File]::Exists($record)) 'never trust the early check after streaming'
     Reset-Fixture
     $Action='PreparedCandidates'
     Invoke-PreparedRecovery
-    Check (!$events.Count -and ![IO.File]::Exists($record)) 'no change on inspection'
+    Check ($verifications -eq 1 -and $rawChecks -eq 1 -and !$events.Count -and ![IO.File]::Exists($record)) 'no change on inspection'
     Reject { Get-SpareCandidate -Source $sourceVM -NewHost } '同じ名前'
     $Action='PreparedRestore'
     $diskSelected=$false
@@ -368,11 +407,11 @@ try {
         Reject { Invoke-PreparedRecovery } $pattern
         Check (!$events.Count -and ![IO.File]::Exists($record)) "no changes on $case"
     }
-    foreach ($case in 'stale-signature','stale-raw','stale-mbr','still-mbr','bad-mbr-receipt') {
+    foreach ($case in 'stale-signature','stale-raw','stale-mbr','still-mbr','bad-mbr-receipt','bad-code-receipt') {
         Reset-Fixture
         if ($case -ne 'stale-mbr') { Set-EmptyMbr }
         $fault=$case
-        $pattern=if ($case -eq 'bad-mbr-receipt') { 'MBR 署名' } else { '専用 SSD' }
+        $pattern=if ($case -in 'bad-mbr-receipt','bad-code-receipt') { 'MBR 署名' } else { '専用 SSD' }
         Reject { Invoke-PreparedRecovery } $pattern
         Check (!$driveNow -and !$adapter.Connected -and $events[-1] -eq 'write') "stay isolated on $case"
     }
@@ -384,11 +423,13 @@ try {
         Reject { Invoke-PreparedRecovery } '既存のバックアップ対象'
         Check (!$events.Count -and [IO.File]::ReadAllText($candidate) -ceq $before) 'conflicting registration unchanged before hold'
     }
-    foreach ($case in 'badimage','other','clone','extranIC','substitution','task','running','source','mbr','wrongDisk','cancel') {
+    foreach ($case in 'badimage','other','clone','extranIC','substitution','task','running','source','mbr','wrongDisk','cancel','bad-raw','late-raw') {
         Reset-Fixture
         $fault=$case
         $pattern=switch ($case) {
             'badimage' { 'invalid image' }
+            'bad-raw' { $Action='PreparedCandidates'; 'unsafe RAW contents' }
+            'late-raw' { 'unsafe RAW contents' }
             'other' { '専用 SSD' }
             'clone' { '識別情報' }
             'extranIC' { '仮想 NIC' }

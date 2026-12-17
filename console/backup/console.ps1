@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 # Edge Box の物理バックアップ。各処理の対象照合と最終確認は共通の CLI に任せる。
 [CmdletBinding()]
-param([string]$RecoveryFolder)
+param([string]$RecoveryFolder,[switch]$CheckOnly)
 $ErrorActionPreference = 'Stop'
 $env:EDGEBOX_PROGRESS = '1'
 $program = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
@@ -384,6 +384,16 @@ function Start-BackupMenu {
 }
 
 . (Join-Path $PSScriptRoot 'folder.ps1')
+if ($CheckOnly) {
+    $code=0
+    try { Test-RecoveryFolderTarget $RecoveryFolder }
+    catch {
+        Write-Host $_.Exception.Message -ForegroundColor Red
+        $code=1
+    }
+    $null=Read-ConsoleInput '確認専用の画面です。Enter で閉じる'
+    exit $code
+}
 if ($RecoveryFolder) {
     try { Open-RecoveryFolder $RecoveryFolder }
     catch {

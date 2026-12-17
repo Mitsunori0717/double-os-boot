@@ -1,12 +1,16 @@
 """Bounded Windows disk I/O. No mount, initialization or online/offline changes."""
 import ctypes as c
 from ctypes import wintypes as w
+import hashlib
 import os
 import struct
 from uuid import UUID
 import zlib
 
 MiB = 1024**2
+# Bytes 0..439 of the same MBR template in signed Windows bootsect.exe
+# and vdsutil.dll. No signature, partition table or per-device data included.
+WINDOWS_MBR_SHA256 = '59019b8b59cffb325855cdc7716d38f8ce2112b9b027f2f8516992e2e686525b'
 
 
 def require(cond, message):
@@ -26,13 +30,23 @@ def _require_spare(disk):
             '復元先 SSD のシリアル番号が指定されていません。')
 
 
-def check_empty_mbr(disk: dict) -> bool:
-    """Preflight only. The exclusive destination handle repeats every check."""
+def check_empty_mbr(disk: dict) -> str:
     require('MbrSignature' in disk, '復元先の MBR ディスク署名が指定されていません。')
+    return _check_boundaries(disk)
+
+
+def check_empty_raw(disk: dict) -> bool:
+    require('MbrSignature' not in disk, '未初期化 SSD に MBR 署名は指定できません。')
+    require(all(type(disk.get(key)) is int for key in ('Number', 'Size', 'LogicalSectorSize')),
+            '復元先 SSD の番号・容量・論理セクターサイズを確認できません。')
+    return _check_boundaries(disk) == 'raw'
+
+
+def _check_boundaries(disk: dict) -> str:
+    """Preflight only. The exclusive destination handle repeats every check."""
     _require_spare(disk)
     with PhysicalDisk(dict(disk, DiskNumber=disk['Number']), shared=True, destination=False) as drive:
-        drive._check_spare(disk)
-    return True
+        return drive._check_spare(disk, probe=True)
 
 
 class PhysicalDisk:
@@ -79,7 +93,7 @@ class PhysicalDisk:
             self.close()
             raise
 
-    def _check_spare(self, disk):
+    def _check_spare(self, disk, *, probe=False):
         status = self._ioctl(0x700f0)
         require(len(status) >= 16, '復元先 SSD の状態を取得できません。')
         version, _, attrs = struct.unpack_from('<IIQ', status)
@@ -93,21 +107,30 @@ class PhysicalDisk:
         require(serial and serial.isascii() and serial.decode('ascii') == disk['SerialNumber'].strip(),
                 '復元先 SSD のシリアル番号が選択時と一致しません。')
 
-        # The only exception to two all-zero boundaries is an explicitly
-        # selected empty MBR with its original disk signature and 55 AA marker.
+        # No other code, partition data, or metadata is accepted. Even a
+        # change between permitted templates invalidates the write plan.
         require(self.size >= 2 * MiB, '復元先 SSD の先頭・末尾を個別に確認できません。')
         first = self.read(0, MiB)
+        code = 'raw'
         if 'MbrSignature' in disk:
-            require(first[:440] == bytes(440), 'MBR の起動コード領域にデータがあります。')
+            code = 'zero'
+            if first[:440] != bytes(440):
+                require(hashlib.sha256(first[:440]).hexdigest() == WINDOWS_MBR_SHA256,
+                        'MBR の起動コード領域に未対応のデータがあります。消去せずに確認してください。')
+                code = 'windows'
+            if not probe or 'MbrCode' in disk:
+                require(disk.get('MbrCode', 'zero') == code, 'MBR の起動コードが確認時と異なります。')
             require(first[440:444] == struct.pack('<I', disk['MbrSignature']),
                     'MBR ディスク署名が選択時と一致しません。')
             require(first[444:510] == bytes(66) and first[510:512] == b'\x55\xaa',
                     'MBR の予約領域・パーティション表または末尾の識別子が空の MBR と一致しません。')
             require(first[512:] == bytes(MiB - 512), 'MBR に続く先頭 1 MiB 内にデータがあります。')
         else:
+            require('MbrCode' not in disk, '未初期化 SSD に MBR の記録があります。')
             require(first == bytes(MiB), '未初期化 SSD の先頭 1 MiB にデータがあります。')
         require(self.read(self.size - MiB, MiB) == bytes(MiB),
                 '復元先 SSD の末尾 1 MiB が空であることを確認できません。')
+        return code
 
     def _ioctl(self, code, value=b''):
         out = c.create_string_buffer(4096)
