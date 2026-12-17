@@ -570,7 +570,7 @@ function Invoke-SetupStep([string]$Id) {
                 if ($selectedDisk.SerialNumber) { $args+=@('-ExpectedSerialNumber',$selectedDisk.SerialNumber) }
                 if ($script:Settings.SwitchId) { $args+=@('-ExpectedSwitchId',[string]$script:Settings.SwitchId) }
                 if ($script:Settings.NetAdapterGuid) { $args+=@('-ExpectedNetAdapterGuid',[string]$script:Settings.NetAdapterGuid) }
-                foreach ($k in $sw.Keys) { $args+=@('-'+$k,[string]$sw[$k]) }
+                foreach ($k in $sw.Keys) { $args+=@(('-'+$k),[string]$sw[$k]) }
                 Invoke-SetupChild 'setup\windows-host\01-create-field-vm.ps1' $args
                 $created=Get-SetupVM
                 if (-not $created) { throw 'VM 作成後に対象 VM を確認できません。' }

@@ -193,6 +193,50 @@ try {
         Assert ($rc -eq 1 -and $script:ApiChecks -eq 2) 'feature enable failure must stop setup'
         Write-Host 'PASS: Hyper-V restart, pending module, partial enable, post-restart proof and real failure states (mock OS only)'
     }
+    # 04 は実際の引数組み立てと子プロセスを通し、実機の代わりにテスト用の VM 作成スクリプトへ渡す。
+    $vmChild=Join-Path $temp 'setup\windows-host\01-create-field-vm.ps1'
+    New-Item -ItemType Directory -Path (Split-Path $vmChild -Parent) -Force | Out-Null
+    $vmFixture=@'
+param([int]$DiskNumber,[string]$VMName,[string]$ExpectedUniqueId,[UInt64]$ExpectedSize,
+      [string]$ExpectedSerialNumber,[switch]$NoConfirm,[string]$ExpectedSwitchId,
+      [string]$ExpectedNetAdapterGuid,[string]$NetAdapterName,[string]$SwitchName)
+if ($args.Count -or !$NoConfirm -or $DiskNumber -ne 77 -or $VMName -ne 'EdgeBox' -or
+    $ExpectedUniqueId -ne 'fixture-disk' -or $ExpectedSize -ne 1TB -or $ExpectedSerialNumber -ne 'fixture-serial') {
+    throw 'unexpected VM creation parameters'
+}
+if ($NetAdapterName -ceq 'イーサネット 2' -and $ExpectedNetAdapterGuid -eq 'fixture-nic' -and !$SwitchName -and !$ExpectedSwitchId) {
+    Write-Output 'NetAdapterName'
+} elseif ($SwitchName -ceq '外部 LAN' -and $ExpectedSwitchId -eq 'fixture-switch' -and !$NetAdapterName -and !$ExpectedNetAdapterGuid) {
+    Write-Output 'SwitchName'
+} else { throw 'unexpected network parameters' }
+'@
+    [IO.File]::WriteAllText($vmChild,$vmFixture,(New-Object Text.UTF8Encoding($true)))
+    & $module {
+        param($TempRoot)
+        $script:Root=$TempRoot; $script:RunDir=$TempRoot
+        function Import-Module {}
+        function Save-SetupSettings {}
+        function Get-SetupVM {
+            $script:VMReads++
+            if ($script:VMReads -gt 1) { [pscustomobject]@{Id='created-vm';Name='EdgeBox'} }
+        }
+        function Resolve-SetupDisk { [pscustomobject]@{Number=77;UniqueId='fixture-disk';Size=1TB;SerialNumber='fixture-serial'} }
+        function Get-EdgeBoxCreateDisk { Resolve-SetupDisk }
+        function Get-CimInstance { [pscustomobject]@{TotalPhysicalMemory=32GB} }
+        function Get-VMSwitch {
+            if ($script:ActiveStep -eq 'SwitchName') { [pscustomobject]@{Name='外部 LAN';Id='fixture-switch'} }
+        }
+        function Get-NetAdapter { [pscustomobject]@{Name='イーサネット 2';Status='Up';InterfaceGuid='fixture-nic'} }
+        foreach ($key in @('NetAdapterName','SwitchName')) {
+            $script:Settings=@{}; $script:ActiveStep=$key; $script:VMReads=0
+            Invoke-SetupStep '05'
+            $log=Join-Path $TempRoot ($key+'-01-create-field-vm.txt')
+            if ($script:Settings.VMId -ne 'created-vm' -or [IO.File]::ReadAllText($log).Trim() -cne $key) {
+                throw "TEST FAILED: 04 must pass $key and its value separately to the child"
+            }
+        }
+        Write-Host 'PASS: 04 VM creation passes NetAdapterName and SwitchName to a real child (mock hardware)'
+    } $temp
     # 実際に別プロセスを起動し、引用符・空白・末尾バックスラッシュと終了コードを確認する。
     $fixture=Join-Path $temp "child space's.ps1"
     [IO.File]::WriteAllText($fixture,'param([string]$Value) if($Value -ne ''a b"c\''){exit 7}; Write-Output ''子プロセス成功''; exit 0',(New-Object Text.UTF8Encoding($true)))
