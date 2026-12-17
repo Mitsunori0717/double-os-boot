@@ -133,6 +133,66 @@ try {
         Assert ($script:Applied.Count -eq 0) 'corrupt resume state must be rejected before changing settings'
         Write-Host 'PASS: setup resumption, idempotence, failure isolation, postchecks, logs and numbered retry'
     }
+    # Exercise the real 03 action, postcheck and exit codes against simulated optional features.
+    & $module {
+        function Assert($Condition,[string]$Message) { if (-not $Condition) { throw "TEST FAILED: $Message" } }
+        function Test-SetupAdmin { $true }
+        function Get-SetupMissingFiles { @() }
+        function Invoke-SetupLegacyMigration { @() }
+        function Get-WindowsOptionalFeature([string]$FeatureName,[switch]$Online) {
+            Assert ($Online -and $script:Features.ContainsKey($FeatureName)) 'unexpected feature query'
+            [pscustomobject]@{State=$script:Features[$FeatureName]}
+        }
+        function Enable-WindowsOptionalFeature([string]$FeatureName,[switch]$Online,[switch]$All,[switch]$NoRestart) {
+            Assert ($Online -and $All -and $NoRestart) 'enable must never initiate a reboot'
+            $script:Changes+=$FeatureName
+            if ($script:DismFailure) {throw 'simulated feature error'}
+            $script:Features[$FeatureName]='Enabled'
+            [pscustomobject]@{RestartNeeded=$script:NeedsRestart}
+        }
+        function Get-Command($Name) {
+            if ($Name -ne 'Get-VM') { throw 'unexpected command lookup' }
+            $script:Lookups++
+            if ($script:ModuleReady) { 'Get-VM' }
+        }
+        function Import-Module {throw 'simulated module load error'}
+        function Get-CimInstance { [pscustomobject]@{HypervisorPresent=$true} }
+        function Get-Service { [pscustomobject]@{Status='Running'} }
+        function Start-Service { $script:ServiceStarts++ }
+        function Get-VM { $script:ApiChecks++ }
+        function Register-SetupResume {throw 'unexpected resumption'}
+        function Unregister-ScheduledTask {throw 'unexpected task change'}
+        function Restart-Computer {throw 'unexpected restart'}
+        $main='Microsoft-Hyper-V-All'
+        $management='Microsoft-Hyper-V-Management-PowerShell'
+        $script:Features=@{$main='Disabled';$management='Disabled'}
+        $script:Changes=@(); $script:Lookups=0; $script:ApiChecks=0; $script:ServiceStarts=0
+        $script:DismFailure=$false; $script:NeedsRestart=$true; $script:ModuleReady=$false
+        $rc=Invoke-EdgeBoxSetup -Step '02' -NoConfirm
+        Assert ($rc -eq 3010 -and ($script:Changes -join ',') -eq $main) 'honor RestartNeeded when DISM already reports Enabled'
+        Assert ($script:Lookups -eq 0 -and $script:ServiceStarts -eq 0 -and (Get-SetupStepState '02').State -eq 'RebootRequired') 'no management calls before reboot'
+        $script:Changes=@()
+        $script:Features[$management]='EnablePending'
+        $rc=Invoke-EdgeBoxSetup -Step '02' -NoConfirm
+        Assert ($rc -eq 3010 -and !$script:Changes.Count -and $script:Lookups -eq 0) 'pending management module cannot be re-enabled'
+        $script:Features[$management]='Disabled'
+        $rc=Invoke-EdgeBoxSetup -Step '02' -NoConfirm
+        Assert ($rc -eq 3010 -and ($script:Changes -join ',') -eq $management -and $script:Lookups -eq 0) 'repair only missing management feature'
+        $script:ModuleReady=$true
+        $rc=Invoke-EdgeBoxSetup -Step '02' -NoConfirm
+        Assert ($rc -eq 0 -and $script:ApiChecks -eq 1 -and $script:Changes.Count -eq 1) 'new invocation must actually verify Get-VM'
+        $script:Features[$management]='Disabled'
+        $script:NeedsRestart=$false
+        $rc=Invoke-EdgeBoxSetup -Step '02' -NoConfirm
+        Assert ($rc -eq 0 -and $script:ApiChecks -eq 2 -and $script:Changes.Count -eq 2) 'immediate activation must still check the API'
+        $script:ModuleReady=$false
+        $rc=Invoke-EdgeBoxSetup -Step '02' -NoConfirm
+        Assert ($rc -eq 1 -and $script:Changes.Count -eq 2) 'module import failure must not request another reboot'
+        $script:Features[$management]='Disabled'; $script:DismFailure=$true
+        $rc=Invoke-EdgeBoxSetup -Step '02' -NoConfirm
+        Assert ($rc -eq 1 -and $script:ApiChecks -eq 2) 'feature enable failure must stop setup'
+        Write-Host 'PASS: Hyper-V restart, pending module, partial enable, post-restart proof and real failure states (mock OS only)'
+    }
     # 実際に別プロセスを起動し、引用符・空白・末尾バックスラッシュと終了コードを確認する。
     $fixture=Join-Path $temp "child space's.ps1"
     [IO.File]::WriteAllText($fixture,'param([string]$Value) if($Value -ne ''a b"c\''){exit 7}; Write-Output ''子プロセス成功''; exit 0',(New-Object Text.UTF8Encoding($true)))
