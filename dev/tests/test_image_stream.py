@@ -1,6 +1,7 @@
 """Physical image tests. All disk bytes live in memory, including the spare."""
 from hashlib import sha256
 from io import BytesIO
+import json
 from pathlib import Path
 import struct
 import sys
@@ -81,6 +82,34 @@ class MemoryDisk:
 
 
 class StreamTests(unittest.TestCase):
+    def test_progress_through_omitted_ranges_and_tail(self):
+        spare = MemoryDisk(spare=True)
+        header = json.dumps(dict(source=dict(Size=spare.size, LogicalSectorSize=512, State='Off'),
+                                 mode='Used')).encode()
+        first = bytes(512) + b'EFI PART' + bytes(504)
+        body = (image.MAGIC + struct.pack('<I', len(header)) + header
+                + image.RECORD.pack(0, len(first)) + first
+                + image.RECORD.pack(6 * MiB, 512) + b'A' * 512
+                + image.RECORD.pack(spare.size, 0))
+        encoded = body + sha256(body).digest()
+        verified = image.consume(BytesIO(encoded))
+        for compare, stage in [(False, 'restoring'), (True, 'comparing')]:
+            updates = []
+            # Advance a simulated clock on every call. Each transfer must
+            # report the actual cursor, including chunks with no input record.
+            with patch.object(image.time, 'monotonic', side_effect=range(0, 500, 11)):
+                image.consume(BytesIO(encoded), destination=spare, compare=compare,
+                              expected=verified, report=updates.append)
+            self.assertEqual([u['position'] for u in updates],
+                             [0, 1024, 4 * MiB + 1024, 6 * MiB, 6 * MiB + 512, 10 * MiB + 512])
+            self.assertTrue(all(u['stage'] == stage and u['total'] == spare.size for u in updates))
+        limited = []
+        with patch.object(image.time, 'monotonic', return_value=0):
+            image.consume(BytesIO(encoded), destination=spare, compare=True,
+                          expected=verified, report=limited.append)
+        self.assertEqual(len(limited), 1)
+        self.assertEqual(spare.writes, 6)
+
     def test_full_and_used_round_trips(self):
         for sector in (512, 4096):
             for mode in ("Full", "Used"):

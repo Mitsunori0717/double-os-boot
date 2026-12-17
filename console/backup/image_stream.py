@@ -143,22 +143,31 @@ def consume(stream, *, destination=None, compare=False, expected=None, report=No
         require(expected and header == expected['header'] and destination.size == size
                 and destination.sector == sector, 'Restoration target or source changed')
 
+    stage = 'checking' if not destination else ('comparing' if compare else 'restoring')
+    next_update = 0
+
+    def progress(position):
+        nonlocal next_update
+        if report and time.monotonic() >= next_update:
+            report(dict(stage=stage, position=position, total=size))
+            next_update = time.monotonic() + 10
+
     def transfer(offset, data):
+        # A single omitted extent may span hundreds of GiB. Report the
+        # completed cursor before each chunk, never the end of a future gap.
+        progress(offset)
         if compare:
             require(destination.read(offset, len(data)) == data, f'Read-back mismatch at {offset}')
         else:
             destination.write(offset, data)
 
     cursor = saved = records = 0
-    next_update = 0
     while True:
         offset, n = RECORD.unpack(take(RECORD.size))
         require(cursor <= offset <= size - n and n <= len(ZERO)
                 and offset % sector == n % sector == 0, 'Invalid extent')
-        if report and time.monotonic() >= next_update:
-            report(dict(stage='checking' if not destination else
-                        ('comparing' if compare else 'restoring'), position=offset, total=size))
-            next_update = time.monotonic() + 10
+        if not destination:
+            progress(offset)
         if not records:
             require(offset == 0 and n >= sector + 8, 'Missing GPT')
         if not n:
