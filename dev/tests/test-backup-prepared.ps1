@@ -161,9 +161,29 @@ function Get-VM {
 }
 function Get-VMFirmware { [pscustomobject]@{SecureBoot='Off'} }
 function Get-VMDvdDrive {}
-function Get-VMNetworkAdapter($VM) {
+function Get-VMNetworkAdapter($VM,[switch]$All) {
+    if ($All) {
+        $script:adapter
+        if ($script:fault -eq 'same-vm-mac') { [pscustomobject]@{MacAddress='020304050608'} }
+        return
+    }
     if ($VM.Id -eq $script:localVM.Id) { $script:adapter }
     if ($script:fault -eq 'extranIC') { [pscustomobject]@{Id='extra'} }
+}
+function Get-NetAdapter([switch]$IncludeHidden) {
+    Check $IncludeHidden 'include hidden host NICs'
+    if ($script:fault -eq 'same-host-mac') { [pscustomobject]@{MacAddress='02-03-04-05-06-08'} }
+}
+function Set-VMNetworkAdapter($VMNetworkAdapter,$StaticMacAddress) {
+    Check ($VMNetworkAdapter.Id -ceq 'localnic' -and !$VMNetworkAdapter.Connected -and
+        $script:localVM.State -eq 'Off' -and $VMNetworkAdapter.DynamicMacAddressEnabled -and
+        $VMNetworkAdapter.MacAddressSpoofing -eq 'Off' -and $StaticMacAddress -ceq '020304050608' -and
+        (Read-Phase) -ceq 'restoringOriginalAdapter') 'only verified static address on stopped isolated local adapter'
+    $script:events+='static'
+    if ($script:fault -ne 'set-not-applied') {
+        $VMNetworkAdapter.MacAddress=$StaticMacAddress
+        $VMNetworkAdapter.DynamicMacAddressEnabled=$false
+    }
 }
 function Get-VMSwitch {
     $item=[pscustomobject]@{Name='Local';SwitchType='External';Id=$script:config04.SwitchId}
@@ -319,7 +339,7 @@ function Set-VMFirmware($VM,$FirstBootDevice) {
 function Start-VM($VM) {
     Check ($VM.Id -eq $script:localVM.Id -and !$script:adapter.Connected -and $script:driveNow.Id -eq 'drive2' -and (Read-Phase) -eq 'starting') 'isolated boot after receipt'
     $script:localVM.State='Running'
-    $script:adapter.MacAddress='020304050607'
+    if ($script:adapter.DynamicMacAddressEnabled) { $script:adapter.MacAddress='020304050607' }
     $script:events+='start'
 }
 function Start-Process { $script:events+='viewer' }
@@ -532,6 +552,48 @@ try {
     Assert-PreparedIdentity $ssd -Register
     Check ([IO.File]::ReadAllText($identityFile) -ceq $unchanged) 'matching local registration never replaced'
     Reject { Invoke-PreparedRecovery } '応答'
+    foreach ($mode in 'keep-local','opt-in','cancel','same-vm-mac','same-host-mac','tamper','set-not-applied','lan','multi','dynamic','preconfigured') {
+        Reset-Fixture
+        $savedNic=[pscustomobject]@{DynamicMacAddressEnabled=$false;MacAddress='020304050608'}
+        $sourceVM.Networks=@($savedNic)
+        if ($mode -eq 'multi') { $sourceVM.Networks=@($savedNic,$savedNic) }
+        if ($mode -eq 'dynamic') { $savedNic.DynamicMacAddressEnabled=$true }
+        if ($mode -eq 'preconfigured') { $adapter.DynamicMacAddressEnabled=$false; $adapter.MacAddress='020304050609' }
+        Invoke-PreparedRecovery
+        $Action='PreparedBoot'
+        $answers.Clear()
+        $answers.Enqueue('SOURCEOFF')
+        if ($mode -ne 'keep-local') { $answers.Enqueue('STATIC') }
+        $answers.Enqueue($(if ($mode -eq 'cancel') { 'cancel' } else { 'BOOT' }))
+        $fault=$mode
+        if ($mode -eq 'tamper') {
+            $changed=Get-Content -LiteralPath $done -Raw -Encoding UTF8 | ConvertFrom-Json
+            $changed.source.Networks[0].MacAddress='020304050609'
+            Save-TestJson $done $changed
+        }
+        if ($mode -eq 'keep-local') {
+            Invoke-PreparedRecovery
+            Check ($adapter.DynamicMacAddressEnabled -and 'static' -notin $events) 'BOOT keeps the local address'
+        } elseif ($mode -eq 'opt-in') {
+            Invoke-PreparedRecovery
+            $savedPlan=Get-Content -LiteralPath $record -Raw -Encoding UTF8 | ConvertFrom-Json
+            Check ($savedPlan.RecoveredStaticAdapter -and $savedPlan.BootAddress -ceq $savedNic.MacAddress -and
+                !$adapter.Connected -and !$adapter.DynamicMacAddressEnabled -and (Read-Phase) -ceq 'heartbeat') 'opt-in isolated boot'
+            $Action='PreparedReconnect'
+            $localVM.State='Off'
+            $savedNic.MacAddress='02030405060A'
+            Reject { Invoke-PreparedRecovery } '固定 MAC'
+            $savedNic.MacAddress='020304050608'
+            $answers.Enqueue('SOURCEOFF')
+            $answers.Enqueue('CONNECT')
+            Invoke-PreparedRecovery
+            Check ($adapter.SwitchId -eq $config04.SwitchId -and $adapter.MacAddress -ceq $savedNic.MacAddress -and
+                $localVM.State -eq 'Off') 'separate reconnect to registered local switch retains the verified address'
+        } else {
+            Reject { Invoke-PreparedRecovery } '入力|固定 MAC|隔離|Dynamic'
+            Check ('start' -notin $events -and ($mode -eq 'set-not-applied' -or 'static' -notin $events)) 'unsafe NIC change or boot'
+        }
+    }
     Set-LargerFixture 'KEEP'
     $Action='PreparedCandidates'
     Invoke-PreparedRecovery

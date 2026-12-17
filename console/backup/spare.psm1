@@ -21,7 +21,8 @@ function Get-SpareOwners {
     if ($Prepared) {
         if (!$NewHost -or $TestId -or !$Prepared.VMId -or $Prepared.VMId -eq $Source.VMId -or
             !$Prepared.VMName -or $Prepared.VMName -like 'EdgeBox-Isolated-*') { throw '構築済み VM の指定が不正です。' }
-        # This flow retains the local adapter. Never import a source MAC address.
+        # Check the actual local adapter, including any verified static setting
+        # already restored at the operator's request before isolated boot.
         $address=$Prepared.Address
         if ($Prepared.Dynamic -and $address -eq '000000000000') { $address='' }
     }
@@ -308,4 +309,4 @@ function Start-SpareBootTest {
     }
 }
 
-Export-ModuleMember -Function Get-SpareCandidate,Prepare-SpareCandidate,Start-SpareBootTest,Test-EdgeBoxPhysicalAttachment,Get-PreparedSpare
+Export-ModuleMember -Function Get-SpareCandidate,Prepare-SpareCandidate,Start-SpareBootTest,Test-EdgeBoxPhysicalAttachment,Get-PreparedSpare,Get-IsolatedAdapterAddress
