@@ -108,6 +108,7 @@ dev/tests/test_restic_pipeline.py
 dev/tests/test_transfer.py
 dev/tests/test_updater.py
 dev/tests/test_xfs_blocks.py
+dev/tools/check-restore-ssd.cmd
 dev/tools/package.py
 dev/tools/repair-04-lan.cmd
 dev/ui-preview/AGENTS.md
