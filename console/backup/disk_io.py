@@ -14,16 +14,39 @@ def require(cond, message):
         raise ValueError(message)
 
 
+def _require_spare(disk):
+    require(disk.get('IsOffline') is True, '復元先 SSD がオフラインではありません。')
+    if 'MbrSignature' in disk:
+        signature = disk['MbrSignature']
+        require(type(signature) is int and 0 < signature < 0xffffffff,
+                '復元先の MBR ディスク署名が不正です。')
+        require(all(type(disk.get(key)) is int for key in ('Number', 'Size', 'LogicalSectorSize')),
+                '復元先 SSD の番号・容量・論理セクターサイズを確認できません。')
+    require(isinstance(disk.get('SerialNumber'), str) and disk['SerialNumber'].strip(),
+            '復元先 SSD のシリアル番号が指定されていません。')
+
+
+def check_empty_mbr(disk: dict) -> bool:
+    """Preflight only. The exclusive destination handle repeats every check."""
+    require('MbrSignature' in disk, '復元先の MBR ディスク署名が指定されていません。')
+    _require_spare(disk)
+    with PhysicalDisk(dict(disk, DiskNumber=disk['Number']), shared=True, destination=False) as drive:
+        drive._check_spare(disk)
+    return True
+
+
 class PhysicalDisk:
     def __init__(self, disk, *, shared=False, destination=False):
+        if destination:
+            require(not shared, '復元先 SSD には排他アクセスが必要です。')
+            _require_spare(disk)
         self.size = int(disk['Size'])
         self.sector = int(disk['LogicalSectorSize'])
         number = int(disk['Number' if destination else 'DiskNumber'])
         self.destination = destination
         require(os.name == 'nt' and self.sector in (512, 4096) and number >= 0
-                and self.size > 0 and self.size % self.sector == 0, 'Invalid disk geometry')
-        require(not destination or (not shared and disk['IsOffline'] is True),
-                'An offline spare is required')
+                and self.size > 0 and self.size % self.sector == 0,
+                'ディスク番号・容量・論理セクターサイズを確認できません。')
         k = self.k = c.WinDLL('kernel32', use_last_error=True)
         k.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, c.c_void_p,
                                   w.DWORD, w.DWORD, w.HANDLE]
@@ -41,28 +64,50 @@ class PhysicalDisk:
         if self.handle == c.c_void_p(-1).value:
             raise c.WinError(c.get_last_error())
         try:
-            length, = struct.unpack_from('<Q', self._ioctl(0x7405c))
-            index = struct.unpack_from('<I', self._ioctl(0x2d1080), 4)[0]
+            length = self._ioctl(0x7405c)
+            index = self._ioctl(0x2d1080)
             geom = self._ioctl(0x700a0)
-            require(index == number and length == self.size and
-                    struct.unpack_from('<I', geom, 20)[0] == self.sector,
-                    'Physical disk or sector size changed')
+            require(len(length) >= 8 and len(index) >= 8 and len(geom) >= 24
+                    and struct.unpack_from('<Q', length)[0] == self.size
+                    and struct.unpack_from('<I', index, 4)[0] == number
+                    and struct.unpack_from('<I', geom, 20)[0] == self.sector,
+                    'ディスク番号・容量・論理セクターサイズが選択時と一致しません。')
             self._buffer = None
             if destination:
-                version, _, attrs = struct.unpack_from('<IIQ', self._ioctl(0x700f0))
-                require(version >= 16 and attrs & 3 == 1, 'Spare must remain offline and writable')
-                desc = self._ioctl(0x2d1400, bytes(12))
-                pos = struct.unpack_from('<I', desc, 24)[0]
-                require(36 <= pos < len(desc), 'Spare serial unavailable')
-                serial = desc[pos:].split(b'\0', 1)[0].decode('ascii').strip()
-                require(serial and serial == disk['SerialNumber'].strip(),
-                        'Spare serial changed')
-                # A RAW target must still be empty at both ends after locking.
-                for start in (0, self.size - MiB):
-                    require(not any(self.read(start, MiB)), 'Spare is not blank')
+                self._check_spare(disk)
         except BaseException:
             self.close()
             raise
+
+    def _check_spare(self, disk):
+        status = self._ioctl(0x700f0)
+        require(len(status) >= 16, '復元先 SSD の状態を取得できません。')
+        version, _, attrs = struct.unpack_from('<IIQ', status)
+        require(version >= 16 and attrs & 3 == 1,
+                '復元先 SSD がオフラインかつ書き込み可能な状態ではありません。')
+        desc = self._ioctl(0x2d1400, bytes(12))
+        require(len(desc) >= 36, '復元先 SSD の機器情報を取得できません。')
+        pos = struct.unpack_from('<I', desc, 24)[0]
+        require(36 <= pos < len(desc), '復元先 SSD のシリアル番号を取得できません。')
+        serial = desc[pos:].split(b'\0', 1)[0].strip()
+        require(serial and serial.isascii() and serial.decode('ascii') == disk['SerialNumber'].strip(),
+                '復元先 SSD のシリアル番号が選択時と一致しません。')
+
+        # The only exception to two all-zero boundaries is an explicitly
+        # selected empty MBR with its original disk signature and 55 AA marker.
+        require(self.size >= 2 * MiB, '復元先 SSD の先頭・末尾を個別に確認できません。')
+        first = self.read(0, MiB)
+        if 'MbrSignature' in disk:
+            require(first[:440] == bytes(440), 'MBR の起動コード領域にデータがあります。')
+            require(first[440:444] == struct.pack('<I', disk['MbrSignature']),
+                    'MBR ディスク署名が選択時と一致しません。')
+            require(first[444:510] == bytes(66) and first[510:512] == b'\x55\xaa',
+                    'MBR の予約領域・パーティション表または末尾の識別子が空の MBR と一致しません。')
+            require(first[512:] == bytes(MiB - 512), 'MBR に続く先頭 1 MiB 内にデータがあります。')
+        else:
+            require(first == bytes(MiB), '未初期化 SSD の先頭 1 MiB にデータがあります。')
+        require(self.read(self.size - MiB, MiB) == bytes(MiB),
+                '復元先 SSD の末尾 1 MiB が空であることを確認できません。')
 
     def _ioctl(self, code, value=b''):
         out = c.create_string_buffer(4096)

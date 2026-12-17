@@ -78,7 +78,7 @@ function Get-SpareOwners {
 }
 
 function Get-SpareInventory {
-    param($Source, [switch]$Restored, [switch]$BeforeRefresh, [string]$TestId='', [switch]$NewHost, $Prepared)
+    param($Source, [switch]$Restored, [switch]$BeforeRefresh, [string]$TestId='', [switch]$NewHost, $Prepared, $ExpectedSpare)
     $ErrorActionPreference='Stop'
     $originalId=([string]$Source.UniqueId).Trim()
     $originalSerial=([string]$Source.SerialNumber).Trim()
@@ -115,9 +115,9 @@ function Get-SpareInventory {
             $disk.LogicalSectorSize -ne $Source.LogicalSectorSize) { continue }
         # Only the disk bound during step 04 may use a different geometry.
         # The layout and filesystem must still fit before any VM changes.
+        $registered=$Prepared -and $NewHost -and $disk.Number -eq $Prepared.DiskNumber -and $id -ceq $Prepared.UniqueId
         if ($disk.Size -ne $Source.Size) {
-            if (!$Prepared -or !$NewHost -or $disk.Number -ne $Prepared.DiskNumber -or
-                $id -cne $Prepared.UniqueId -or [int64]$disk.Size -le 0 -or
+            if (!$registered -or [int64]$disk.Size -le 0 -or
                 [int64]$disk.Size % $Source.LogicalSectorSize -ne 0) { continue }
         }
         if (@($all | Where-Object { $_.Number -eq $disk.Number -or ([string]$_.UniqueId).Trim() -eq $id -or
@@ -126,7 +126,8 @@ function Get-SpareInventory {
         if ($ssd.Count -ne 1 -or $ssd[0].MediaType -ne 'SSD' -or $ssd[0].BusType -ne $disk.BusType) { continue }
         $attached=@($parts | Where-Object DiskNumber -eq $disk.Number)
         if ($Restored -and -not $disk.IsOffline) { continue }
-        if ($Restored -and -not ($BeforeRefresh -and $disk.PartitionStyle -eq 'RAW')) {
+        $mbrSignature=$null
+        if ($Restored -and (!$BeforeRefresh -or $disk.PartitionStyle -eq 'GPT')) {
             if ($disk.PartitionStyle -ne 'GPT' -or [guid]$disk.Guid -ne [guid]$Source.DiskGuid -or
                 $disk.NumberOfPartitions -lt 1 -or $attached.Count -ne $disk.NumberOfPartitions) { continue }
             foreach ($part in $attached) {
@@ -135,7 +136,16 @@ function Get-SpareInventory {
                     if ($mount -and $mount -notmatch '^\\\\\?\\Volume\{[^}]+\}\\$') { throw '復元先がマウントされています。' }
                 }
             }
-        } elseif ($disk.PartitionStyle -ne 'RAW' -or $disk.NumberOfPartitions -ne 0 -or $attached.Count) { continue }
+        } else {
+            if ($disk.NumberOfPartitions -ne 0 -or $attached.Count) { continue }
+            if ($disk.PartitionStyle -eq 'MBR' -and $registered -and $disk.IsOffline -and
+                $disk.Signature -is [uint32] -and $disk.Signature -gt 0 -and $disk.Signature -lt [uint32]::MaxValue) {
+                $mbrSignature=$disk.Signature
+            } elseif ($disk.PartitionStyle -ne 'RAW') { continue }
+            # Before Update-Disk Windows can still report the original layout.
+            # Never accept a transition between RAW and MBR or another signature.
+            if (($ExpectedSpare -or $Restored) -and [string]$ExpectedSpare.MbrSignature -cne [string]$mbrSignature) { continue }
+        }
         $why=@()
         if (-not $disk.IsOffline) { $why+='予備 SSD をオフライン化' }
         $candidate=[pscustomobject]@{
@@ -143,6 +153,7 @@ function Get-SpareInventory {
             Size=$disk.Size; LogicalSectorSize=$disk.LogicalSectorSize; IsOffline=$disk.IsOffline
             Ready=($why.Count -eq 0); Reason=($why -join '、')
         }
+        if ($mbrSignature) { $candidate | Add-Member -NotePropertyName MbrSignature -NotePropertyValue $mbrSignature }
         $matchesFound+=[pscustomobject]@{Candidate=$candidate}
     }
     if ($matchesFound.Count -gt 1) { throw '予備 SSD の候補が複数あります。対象の 1 台だけを接続してください。' }
@@ -150,14 +161,14 @@ function Get-SpareInventory {
 }
 
 function Get-PreparedSpare {
-    param([Parameter(Mandatory)]$Source,[Parameter(Mandatory)]$Prepared,[switch]$Restored,[switch]$BeforeRefresh)
+    param([Parameter(Mandatory)]$Source,[Parameter(Mandatory)]$Prepared,[switch]$Restored,[switch]$BeforeRefresh,$ExpectedSpare)
     if ($Prepared.State -ne 'Off' -and !($Restored -and $Prepared.DriveId -and $Prepared.State -eq 'Running')) {
         throw '構築済み VM の状態を確認できません。'
     }
-    $entry=Get-SpareInventory -Source $Source -NewHost -Prepared $Prepared -Restored:$Restored -BeforeRefresh:$BeforeRefresh
+    $entry=Get-SpareInventory -Source $Source -NewHost -Prepared $Prepared -Restored:$Restored -BeforeRefresh:$BeforeRefresh -ExpectedSpare $ExpectedSpare
     if (!$entry -or !$entry.Candidate.Ready -or $entry.Candidate.Number -ne $Prepared.DiskNumber -or
         $entry.Candidate.UniqueId -cne $Prepared.UniqueId) {
-        throw '構築時と同じ専用 SSD を確認できません。書き込み前は元と同じ論理セクターサイズの未初期化（RAW）内蔵 SSD をオフラインで使用してください。'
+        throw '構築時と同じ専用 SSD を確認できません。書き込み前は元と同じ論理セクターサイズの内蔵 SSD（未初期化 RAW またはパーティションのない空の MBR）をオフラインで使用してください。'
     }
     $entry.Candidate
 }

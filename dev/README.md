@@ -2,6 +2,8 @@
 
 お客様 PC にも初期設定にも使わないものをまとめたフォルダーです。GitHub にだけ置きます。`setup\99-remove-setup.cmd` は PC にあるこのフォルダーを消します。
 
+[Edge Box 新PC復元の引き継ぎ（2026年12月17日）](docs/EDGE-BOX-RESTORE-HANDOFF.md)
+
 | フォルダー・ファイル | 中身 |
 |---|---|
 | `docs` | 新しい PC の準備 (FRESH-INSTALL)、実機受入手順などの説明書 |

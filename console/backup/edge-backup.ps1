@@ -72,6 +72,22 @@ function Invoke-Worker([string[]]$Parameters) {
 function ConvertTo-Argument($Value) {
     [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($Value | ConvertTo-Json -Depth 12 -Compress)))
 }
+function Test-PreparedMbr($Disk) {
+    if ($Action -notin 'PreparedCandidates','PreparedRestore' -or !$Disk.MbrSignature -or
+        !$Disk.IsOffline -or !$Disk.Ready -or !$localConfig.FolderImage.snapshot) {
+        throw '手順 04 の専用 SSD を確認できません。'
+    }
+    $previous=$env:EDGEBOX_SPARE
+    try {
+        $env:EDGEBOX_SPARE=ConvertTo-Argument $Disk
+        $result=Invoke-Worker @('check-mbr','--snapshot',$localConfig.FolderImage.snapshot) | ConvertFrom-Json
+        if ($result.emptyMbr -isnot [bool] -or !$result.emptyMbr -or $null -eq $result.number -or
+            $result.number -ne $Disk.Number -or $result.signature -ne $Disk.MbrSignature) {
+            throw 'MBR の確認結果が一致しません。'
+        }
+        Write-Host '空の MBR の署名と SSD の先頭・末尾を読み取り確認しました。' -ForegroundColor Green
+    } finally { $env:EDGEBOX_SPARE=$previous }
+}
 function Get-VerifiedImage([string]$Id) {
     if ($Id -cnotmatch '\A[0-9a-f]{64}\z') { throw '一覧で確認した64桁の保存IDを指定してください。' }
     Write-Host "全データを読み戻しています。保存ID $Id"
