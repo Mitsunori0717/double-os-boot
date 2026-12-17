@@ -308,6 +308,14 @@ function Assert-PreparedGrowthDisk($Disk,$Growth) {
 
 function Read-PreparedReceipt($Plan,$Image) {
     $done=Read-PortableReceipt $Plan $Image
+    if ($Plan.RecoveredStaticAdapter) {
+        $saved=Get-IsolatedAdapterAddress $Image.header.source
+        if (!$saved -or $Plan.Local.Dynamic -ne $false -or $Plan.Local.Address -ne $saved -or
+            (Get-IsolatedAdapterAddress $done.source) -ne $saved -or
+            ($Plan.BootAddress -and $Plan.BootAddress -ne $saved)) {
+            throw '復元した固定 MAC と検証済みイメージまたは読み戻し記録が一致しません。'
+        }
+    }
     if ([string]$done.spare.MbrSignature -cne [string]$Plan.Spare.MbrSignature -or
         [string]$done.spare.MbrCode -cne [string]$Plan.Spare.MbrCode) {
         throw '復元記録の MBR 署名または起動コードが確認時の計画と一致しません。'
@@ -428,6 +436,38 @@ function Complete-PreparedWrite($Plan,$Image,[switch]$Resume) {
     Write-Host '読み戻し照合と再接続が完了しました。VM は停止、LAN は未接続です。次は隔離起動を選んでください。' -ForegroundColor Green
 }
 
+function Restore-PreparedAdapter($Plan,$Image) {
+    # Only the verified image supplies the address. Never replace an adapter,
+    # accept free-form input, attach a switch or edit a source receipt.
+    $source=$Image.header.source
+    $saved=Get-IsolatedAdapterAddress $source
+    $done=Read-PreparedReceipt $Plan $Image
+    if ($Plan.Phase -cne 'ready' -or !$Plan.RestoredDriveId -or !$saved -or
+        (Get-IsolatedAdapterAddress $done.source) -ne $saved -or $Plan.RecoveredStaticAdapter) {
+        throw '検証済みイメージと読み戻し記録に一致する固定 MAC が必要です。'
+    }
+    $adapters=@(Get-VMNetworkAdapter -All -ErrorAction Stop) + @(Get-NetAdapter -IncludeHidden -ErrorAction Stop)
+    foreach ($item in $adapters) {
+        if (([string]$item.MacAddress -replace '[-:.\s]','') -eq $saved) {
+            throw '元の固定 MAC がこの PC で既に使われています。'
+        }
+    }
+    $current=Get-PreparedRegistration $source Attached $Plan
+    if (!$current.Local.Dynamic -or $current.Adapter.Connected -or $current.VM.State -ne 'Off' -or
+        (Get-PortableHost $current.VM -Quiet) -cne $Plan.Computer) {
+        throw '同じ PC で VM を停止し、未接続の動的な仮想 NIC を確認してください。'
+    }
+    Save-PreparedPlan $Plan 'restoringOriginalAdapter'
+    Set-VMNetworkAdapter -VMNetworkAdapter $current.Adapter -StaticMacAddress $saved -ErrorAction Stop
+    $Plan.Local.Dynamic=$false
+    $Plan.Local.Address=$saved
+    $Plan | Add-Member -NotePropertyName RecoveredStaticAdapter -NotePropertyValue $true
+    $null=Get-PreparedRegistration $source Attached $Plan
+    $null=Read-PreparedReceipt $Plan $Image
+    Save-PreparedPlan $Plan 'ready'
+    Write-Host '元の固定 MAC を現地の仮想 NIC に引き継ぎました。LAN は未接続です。'
+}
+
 function Start-PreparedGuest($Plan,$Image) {
     $source=$Image.header.source
     $null=Read-PreparedReceipt $Plan $Image
@@ -436,7 +476,16 @@ function Start-PreparedGuest($Plan,$Image) {
     Write-Host "対象  $($Plan.Computer)  VM $($Plan.Local.VMName)  SSD $($Plan.Spare.SerialNumber)"
     Write-Warning '起動すると復元した SSD が更新されます。元の PC は停止したままにしてください。現地の仮想 NIC を未接続のまま使用します。'
     Confirm-PortableStep 'SOURCEOFF'
-    Confirm-PortableStep 'BOOT'
+    $saved=Get-IsolatedAdapterAddress $source
+    if ($saved -and $current.Local.Dynamic) {
+        Write-Warning '元の VM に固定 MAC が 1 件あります。動的 MAC のまま起動すると、ライセンスの不一致が起きる場合があります。'
+        Write-Host '同じ VM の移設で固定 MAC を引き継ぐ権限があり、元の VM が再開せず、ほかの機器と重複しない場合のみ STATIC を選べます。'
+        $choice=Read-Host '元の固定 MAC を引き継ぐ場合は STATIC、現地の動的 MAC で起動する場合は BOOT'
+        if ($choice -ceq 'STATIC') {
+            Confirm-PortableStep 'BOOT'
+            Restore-PreparedAdapter $Plan $Image
+        } elseif ($choice -cne 'BOOT') { throw '入力が一致しないため中止しました。' }
+    } else { Confirm-PortableStep 'BOOT' }
     $null=Read-PreparedReceipt $Plan $Image
     $current=Get-PreparedRegistration $source Attached $Plan
     Set-VMFirmware -VM $current.VM -FirstBootDevice $current.Drive -ErrorAction Stop
@@ -463,6 +512,7 @@ function Connect-PreparedGuest($Plan,$Image) {
     $current=Get-PreparedRegistration $source Stopped $Plan
     if ((Get-PortableHost $current.VM) -cne $Plan.Computer) { throw '復元した PC と一致しません。' }
     $switch=Get-PreparedSwitch $Plan.Local
+    if ($Plan.RecoveredStaticAdapter) { Write-Warning '元の固定 MAC を使用中です。元 VM の停止継続と MAC・IP の重複がないことを確認してください。' }
     Write-Host "接続先  $($Plan.Computer)  VM $($Plan.Local.VMName)  LAN $($switch.Name)  $($switch.Id)"
     Write-Warning '元の PC の停止、ゲストの正常終了と IP の重複がないことを確認してください。次の起動から設備との通信が再開する可能性があります。'
     Write-Host "復元した SSD（$($current.Disk.SerialNumber)）を今後のバックアップ対象として登録し、手順 04 の外部スイッチへの接続を戻します。"
