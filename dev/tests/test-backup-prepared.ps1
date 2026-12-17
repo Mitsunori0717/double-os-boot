@@ -59,6 +59,7 @@ function Reset-Fixture {
     $script:DiskNumber=0
     $script:Action='PreparedRestore'
     $script:events=@()
+    $script:mbrChecks=0
     $script:fault=''
     $script:layout=$null
     $script:geometry=$null
@@ -80,7 +81,7 @@ function Reset-Fixture {
     $script:ssd=[pscustomobject]@{
         Number=0;SerialNumber='spare-serial';UniqueId='localssd';FriendlyName='New SSD';Size=8GB
         LogicalSectorSize=512;IsOffline=$true;IsBoot=$false;IsSystem=$false;IsClustered=$false;IsReadOnly=$false
-        BusType='NVMe';MediaType='SSD';Guid=$null;PartitionStyle='RAW';NumberOfPartitions=0
+        BusType='NVMe';MediaType='SSD';Guid=$null;PartitionStyle='RAW';NumberOfPartitions=0;Signature=$null
     }
     $script:driveNow=[pscustomobject]@{Id='drive1';DiskNumber=0;ControllerType='SCSI';ControllerNumber=0;ControllerLocation=1}
     $script:config04=[pscustomobject]@{VMName='EdgeBox';VMId=$localVM.Id;DiskUniqueId='localssd';SwitchId=$adapter.SwitchId}
@@ -88,6 +89,10 @@ function Reset-Fixture {
     Save-TestJson $settingsFile $script:config04
     $env:EDGEBOX_SPARE='before'
     $env:EDGEBOX_WRITE_CONFIRM='prior'
+}
+function Set-EmptyMbr {
+    $script:ssd.PartitionStyle='MBR'
+    $script:ssd.Signature=[uint32]4045620583
 }
 function Set-LargerFixture($Choice) {
     Reset-Fixture
@@ -121,6 +126,9 @@ function Read-Host($Prompt) {
     Check ($script:answers.Count -gt 0) 'unexpected prompt'
     $a=$script:answers.Dequeue()
     if ($a -like 'ERASE*' -and $script:fault -eq 'substitution') { $script:ssd.SerialNumber='wrong' }
+    if ($a -like 'ERASE*' -and $script:fault -eq 'changed-mbr') { $script:ssd.Signature=[uint32]1 }
+    if ($a -like 'ERASE*' -and $script:fault -eq 'to-raw') { $script:ssd.PartitionStyle='RAW' }
+    if ($a -like 'ERASE*' -and $script:fault -eq 'to-mbr') { Set-EmptyMbr }
     if ($a -eq 'BOOT' -and $script:fault -eq 'lan') { $script:adapter.Connected=$true }
     if ($a -eq 'CONNECT' -and $script:fault -eq 'late-switch') { $script:fault='switch' }
     if ($a -eq 'CONNECT' -and $script:fault -eq 'late-conflict') {
@@ -142,6 +150,7 @@ function Get-VerifiedImage($Id) {
     [pscustomobject]@{digest='cd'*32;header=@{source=$script:sourceVM;partitions=$rows}}
 }
 function Get-VM {
+    if ($script:fault -eq 'no-vm') { return }
     $script:localVM
     if ($script:fault -eq 'other') { [pscustomobject]@{Id='another';Name='Other'} }
     if ($script:fault -eq 'clone') { [pscustomobject]@{Id='another';Name='EdgeBox'} }
@@ -175,12 +184,23 @@ function Get-EdgeBoxHostDisk($DiskNumber,$ExpectedUniqueId,$ExpectedSize,$Expect
 }
 function Get-Partition($DriveLetter,$DiskNumber) {
     [pscustomobject]@{DiskNumber=1;DriveLetter='C'}
+    if (!$DriveLetter -and $script:fault -eq 'hidden-part') { [pscustomobject]@{DiskNumber=0} }
     if (!$DriveLetter -and $script:ssd.NumberOfPartitions) {
         if ($script:geometry) {
             $offset=if ($script:fault -eq 'bad-offset') { $script:geometry.swapOffset+1MB } else { $script:geometry.swapOffset }
             [pscustomobject]@{DiskNumber=0;PartitionNumber=9;Guid=$script:geometry.dataGuid;Offset=1GB;Size=$script:geometry.dataSize}
             [pscustomobject]@{DiskNumber=0;PartitionNumber=10;Guid=$script:geometry.swapGuid;Offset=$offset;Size=1GB}
         } else { [pscustomobject]@{DiskNumber=0;DriveLetter=[char]0;AccessPaths=@()} }
+    }
+}
+function Test-PreparedMbr($Disk) {
+    Check ($Disk.Number -eq 0 -and $Disk.UniqueId -ceq 'localssd' -and $Disk.MbrSignature -is [uint32] -and
+        $Disk.MbrSignature -eq $script:ssd.Signature -and $Disk.IsOffline) 'only registered offline MBR'
+    Check ($script:driveNow.Id -eq 'drive1' -and $script:adapter.Connected -and ![IO.File]::Exists($record) -and
+        $script:localVM.AutomaticStartAction -eq 'StartIfRunning') 'MBR read-only probe precedes changes'
+    $script:mbrChecks++
+    if ($script:fault -eq 'bad-mbr' -or ($script:fault -eq 'late-mbr' -and $script:mbrChecks -eq 2)) {
+        throw 'unsafe MBR contents'
     }
 }
 function Set-VM($VM,$AutomaticStartAction) {
@@ -221,6 +241,16 @@ function Invoke-Worker($Parameters) {
     $script:events+='write'
     if ($script:fault -eq 'write') { throw 'write failure' }
     $receipt=[pscustomobject]@{snapshot='ab'*32;digest='cd'*32;source=$script:sourceVM;spare=($env:EDGEBOX_SPARE | ConvertFrom-Json)}
+    if ($script:ssd.PartitionStyle -eq 'MBR') {
+        Check ($receipt.spare.MbrSignature -is [int64] -and $receipt.spare.MbrSignature -eq $script:ssd.Signature -and
+            $intent.Spare.MbrSignature -eq $script:ssd.Signature) 'numeric MBR signature in plan and worker input'
+        if ($script:fault -eq 'bad-mbr-receipt') { $receipt.spare.MbrSignature=1 }
+        if ($script:fault -eq 'stale-signature') { $script:ssd.Signature=[uint32]1 }
+        if ($script:fault -eq 'stale-raw') { $script:ssd.PartitionStyle='RAW' }
+    } else {
+        Check (!$receipt.spare.PSObject.Properties['MbrSignature']) 'RAW has no signature'
+        if ($script:fault -eq 'stale-mbr') { Set-EmptyMbr }
+    }
     if ($script:layout) {
         $receipt | Add-Member -NotePropertyName 'larger' -NotePropertyValue $script:layout
         $receipt | Add-Member -NotePropertyName 'growth' -NotePropertyValue $script:geometry
@@ -231,6 +261,7 @@ function Invoke-Worker($Parameters) {
 }
 function Update-Disk($UniqueId) {
     Check ($UniqueId -eq 'localssd' -and (Read-Phase) -eq 'readback') 'refresh after readback'
+    if ($script:fault -eq 'still-mbr') { return }
     $script:ssd.PartitionStyle='GPT'
     $script:ssd.Guid=$script:sourceVM.DiskGuid
     $script:ssd.NumberOfPartitions=if ($script:geometry) { 2 } else { 1 }
@@ -294,6 +325,57 @@ try {
     $diskSelected=$true
     $DiskNumber=2
     Reject { Invoke-PreparedRecovery } '番号'
+    Reset-Fixture
+    Set-EmptyMbr
+    $Action='PreparedCandidates'
+    Invoke-PreparedRecovery
+    Check ($mbrChecks -eq 1 -and !$events.Count -and ![IO.File]::Exists($record)) 'inspect MBR without changing VM'
+    $Action='PreparedRestore'
+    Invoke-PreparedRecovery
+    Check ($mbrChecks -eq 3 -and $answers.Count -eq 2 -and (Read-Phase) -eq 'ready' -and
+        $ssd.PartitionStyle -eq 'GPT') 'recheck empty MBR after confirmation, accept cache only until refresh'
+    $Action='PreparedBoot'
+    Invoke-PreparedRecovery
+    Check ((Read-Phase) -eq 'heartbeat' -and $mbrChecks -eq 3) 'verified GPT after MBR restore'
+    Set-FitFixture 6GB
+    Set-EmptyMbr
+    Invoke-PreparedRecovery
+    Check ($mbrChecks -eq 2 -and (Read-Phase) -eq 'ready') 'MBR available on step 04 FIT path'
+    Reset-Fixture
+    Set-EmptyMbr
+    $fault='no-vm'
+    Reject { Get-SpareCandidate -Source $sourceVM -NewHost } '未初期化'
+    $fault=''
+    $localVM.Id=$sourceVM.VMId
+    $localVM.AutomaticStartAction='Nothing'
+    $driveNow=$null
+    Reject { Get-SpareCandidate -Source $sourceVM } '未初期化'
+    foreach ($case in 'zero','max','invalid','partitioned','hidden-part','other-id','bad-mbr','late-mbr','changed-mbr','to-raw','to-mbr','no-erase') {
+        Reset-Fixture
+        if ($case -ne 'to-mbr') { Set-EmptyMbr }
+        $fault=$case
+        $pattern='専用 SSD'
+        switch ($case) {
+            'zero' { $ssd.Signature=[uint32]0 }
+            'max' { $ssd.Signature=[uint32]::MaxValue }
+            'invalid' { $ssd.Signature='123' }
+            'partitioned' { $ssd.NumberOfPartitions=1 }
+            'other-id' { $ssd.UniqueId='other' }
+            'bad-mbr' { $Action='PreparedCandidates'; $pattern='unsafe MBR' }
+            'late-mbr' { $pattern='unsafe MBR' }
+            'no-erase' { $answers.Clear(); $answers.Enqueue('PREPARE'); $answers.Enqueue('NO'); $pattern='入力' }
+        }
+        Reject { Invoke-PreparedRecovery } $pattern
+        Check (!$events.Count -and ![IO.File]::Exists($record)) "no changes on $case"
+    }
+    foreach ($case in 'stale-signature','stale-raw','stale-mbr','still-mbr','bad-mbr-receipt') {
+        Reset-Fixture
+        if ($case -ne 'stale-mbr') { Set-EmptyMbr }
+        $fault=$case
+        $pattern=if ($case -eq 'bad-mbr-receipt') { 'MBR 署名' } else { '専用 SSD' }
+        Reject { Invoke-PreparedRecovery } $pattern
+        Check (!$driveNow -and !$adapter.Connected -and $events[-1] -eq 'write') "stay isolated on $case"
+    }
     foreach ($candidate in $identities) {
         Reset-Fixture
         $registration.SerialNumber='other'

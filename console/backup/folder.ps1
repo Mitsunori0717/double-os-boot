@@ -72,7 +72,7 @@ function Open-RecoveryFolder([string]$Folder) {
     Write-Host ('  作成時の検証日時 {0}    方式 {1}    元 SSD {2:N0} バイト' -f $info.verifiedLocalTime,$info.mode,$info.size)
     Write-Host "  保存 ID  $($info.snapshot)"
     Write-Host '  ここまでは記録の表示のみです。コピー後の内容は下の操作時に全量検証します。'
-    Write-Host '  新 PC の 04 で、論理セクターが同じ未初期化 SSD と VM を用意してください。'
+    Write-Host '  新 PC の 04 で、元と同じ論理セクターの空の内蔵 SSD（RAW または空の MBR）と VM を用意してください。'
     Write-Host '  VM の起動と自動起動設定は復元後に行います。元 PC と同時に運用しないでください。' -ForegroundColor Yellow
     Write-Host '  各操作の前に再検証します。復旧フォルダーは接続したままにしてください。'
     while ($true) {

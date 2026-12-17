@@ -16,7 +16,7 @@ function Save-PreparedPlan($Plan,[string]$Phase,[switch]$Create) {
 
 function Assert-PreparedIdentity($Disk,[switch]$Register) {
     # Check every path used by vm-guard.psm1, even while the destination is
-    # still RAW and Get-RegisteredBackupDisk cannot be used yet.
+    # still empty and Get-RegisteredBackupDisk cannot be used yet.
     $expected=[ordered]@{SchemaVersion=1;UniqueId=$Disk.UniqueId;SerialNumber=$Disk.SerialNumber;Size=[uint64]$Disk.Size}
     $name='field-disk.identity.json'
     $target=Join-Path $project ('console\backup\'+$name)
@@ -143,7 +143,7 @@ function Get-PreparedRegistration($Source,[ValidateSet('Original','Held','Isolat
         }
     }
     $restored=$Stage -in 'Written','Refreshed','Attached','Running','Stopped','Reconnected'
-    $spare=Get-PreparedSpare -Source $Source -Prepared $identity -Restored:$restored -BeforeRefresh:($Stage -eq 'Written')
+    $spare=Get-PreparedSpare -Source $Source -Prepared $identity -Restored:$restored -BeforeRefresh:($Stage -eq 'Written') -ExpectedSpare $Plan.Spare
     if ($Plan) { Assert-PortableDisk $Plan.Spare $spare }
     if ($Plan -and $Plan.Larger -cin 'grow','fit' -and $Stage -in 'Attached','Stopped','Reconnected') {
         Assert-PreparedGrowthDisk $spare $Plan.Growth
@@ -266,6 +266,9 @@ function Assert-PreparedGrowthDisk($Disk,$Growth) {
 
 function Read-PreparedReceipt($Plan,$Image) {
     $done=Read-PortableReceipt $Plan $Image
+    if ([string]$done.spare.MbrSignature -cne [string]$Plan.Spare.MbrSignature) {
+        throw '復元記録の MBR 署名が確認時の計画と一致しません。'
+    }
     $layouts=Get-PreparedLayouts $Image $Plan.Spare
     if (!$layouts.Same -or $Plan.Larger) {
         if ($Plan.Larger -cnotin 'keep','grow','fit' -or !$layouts.($Plan.Larger) -or $done.larger -cne $Plan.Larger -or
@@ -303,6 +306,7 @@ function Invoke-PreparedWrite($Plan,$Image,$Layouts) {
         $current=Get-PreparedRegistration $source Original $Plan
         if ((Get-PortableHost $current.VM -Quiet) -cne $Plan.Computer) { throw '復元先の PC が変わりました。' }
     }
+    if ($current.Disk.MbrSignature) { $null=Test-PreparedMbr $current.Disk }
     Save-PreparedPlan $Plan 'holding' -Create
     Set-VM -VM $current.VM -AutomaticStartAction Nothing -ErrorAction Stop
     $current=Get-PreparedRegistration $source Held $Plan
@@ -499,6 +503,11 @@ function Invoke-PreparedRecovery {
         $computer=Get-PortableHost $current.VM
         Write-Host "構築済み VM  $($current.Local.VMName)  $($current.Local.VMId)   外部スイッチ  $($current.Local.SwitchName)"
         $current.Disk | Format-List Number,FriendlyName,SerialNumber,Size,LogicalSectorSize,IsOffline | Out-Host
+        if ($current.Disk.MbrSignature) {
+            Write-Host ('手順 04 の SSD は MBR 初期化済みです。署名 0x{0:X8}、パーティション 0 件。' -f $current.Disk.MbrSignature)
+            $null=Test-PreparedMbr $current.Disk
+            Write-Warning '復元すると MBR を含む SSD 全体が上書きされます。パーティションがなくても、以前のデータが残っている可能性があります。'
+        }
         $layouts=Get-PreparedLayouts $image $current.Disk
         Show-PreparedLayouts $layouts $image $current.Disk
         if ($Action -eq 'PreparedCandidates') { return }

@@ -3,6 +3,7 @@
 dev/CHANGELOG.md
 README.md
 dev/VALIDATION.md
+dev/docs/EDGE-BOX-RESTORE-HANDOFF.md
 dev/docs/FRESH-INSTALL.md
 dev/docs/HARDWARE-ACCEPTANCE.md
 dev/package-files.txt
@@ -32,6 +33,7 @@ dev/tests/test_package.py
 dev/tools/check-restore-ssd.cmd
 dev/tools/package.py
 dev/tools/repair-04-lan.cmd
+dev/tools/update-empty-mbr.cmd
 console/windows-cpu-partition/.gitignore
 console/windows-cpu-partition/README.md
 console/windows-cpu-partition/cpu-apps.ps1
@@ -142,6 +144,7 @@ dev/tests/test_capacity.py
 dev/tests/test_db_archive.py
 dev/tests/test_db_btrfs.py
 dev/tests/test_transfer.py
+dev/tests/test_disk_io.py
 dev/tests/test_ext_blocks.py
 dev/tests/test_fit_cache.py
 dev/tests/test_fit_host.py
@@ -149,6 +152,7 @@ dev/tests/test_fit_image.py
 dev/tests/test_gpt_expand.py
 dev/tests/test_growth_host.py
 dev/tests/test_image_stream.py
+dev/tests/test_prepared_mbr.py
 dev/tests/test_restic_pipeline.py
 dev/tests/test_xfs_blocks.py
 start.cmd

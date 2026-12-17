@@ -253,6 +253,32 @@ class Repository:
         self.report(dict(stage='verified', snapshot=sid, digest=result['digest']))
         return result
 
+    def check_mbr_candidate(self, sid, spare):
+        # Only a verified recovery-folder selection is eligible for the read-only probe.
+        from disk_io import check_empty_mbr
+        require('FolderImage' in self.cfg and snapshot_id(sid) == self.cfg['FolderImage']['snapshot']
+                and spare.get('Ready') is True and spare.get('IsOffline') is True
+                and spare.get('UniqueId', '').strip() and spare.get('SerialNumber', '').strip()
+                and 'MbrSignature' in spare, 'Invalid prepared MBR candidate')
+        require(check_empty_mbr(spare) is True, 'Empty MBR was not verified')
+        return dict(emptyMbr=True, number=spare['Number'], signature=spare['MbrSignature'])
+
+    def _require_mbr_plan(self, sid, spare, expected):
+        # The legacy spare and portable paths never create a step 04 write plan.
+        require('FolderImage' in self.cfg and spare.get('Ready') is True
+                and type(spare['MbrSignature']) is int and 0 < spare['MbrSignature'] < 0xffffffff,
+                'An empty MBR is supported only for the registered step 04 SSD')
+        plan = json.loads(read_json(self.home / 'prepared.json'))
+        local = plan['Local']
+        require(plan['Phase'] == 'writing' and plan['Snapshot'] == sid and plan['Digest'] == expected['digest']
+                and local['State'] == 'Off' and local['DiskNumber'] == spare['Number']
+                and local['UniqueId'] == spare['UniqueId'] and local['DriveId']
+                and uuid.UUID(local['VMId']).int != 0
+                and uuid.UUID(local['VMId']) != uuid.UUID(expected['header']['source']['VMId'])
+                and all(plan['Spare'][key] == spare[key] for key in
+                        ('Number', 'UniqueId', 'SerialNumber', 'LogicalSectorSize', 'Size', 'MbrSignature')),
+                'The step 04 disk or the confirmed MBR signature changed')
+
     def restore(self, sid, spare, *, larger=None):
         # Revalidate the complete immutable snapshot before allowing the first write.
         expected = self.verify(sid)
@@ -271,6 +297,8 @@ class Repository:
                 and spare['UniqueId'].strip() and spare['SerialNumber'].strip()
                 and os.environ.get('EDGEBOX_WRITE_CONFIRM') == sid + ':' + spare['SerialNumber'],
                 'Spare disk has not been confirmed')
+        if 'MbrSignature' in spare:
+            self._require_mbr_plan(sid, spare, expected)
         growth = None
         with ExitStack() as context:
             if larger == 'fit':
@@ -324,7 +352,7 @@ class Repository:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('action', choices=('init', 'inspect', 'preflight', 'capture', 'emit',
-                                       'list', 'verify', 'restore', 'check', 'fit-prepare'))
+                                       'list', 'verify', 'restore', 'check', 'fit-prepare', 'check-mbr'))
     ap.add_argument('--config', required=True)
     ap.add_argument('--repository')
     ap.add_argument('--snapshot')
@@ -340,7 +368,8 @@ def main():
         print(json.dumps(rows))
         return
     store = Repository(opts.config, (opts.repository, opts.mode) if a == 'init' else None)
-    require('FolderImage' not in store.cfg or a in ('verify', 'restore', 'fit-prepare'), 'Recovery folders are read-only')
+    require('FolderImage' not in store.cfg or a in ('verify', 'restore', 'fit-prepare', 'check-mbr'),
+            'Recovery folders are read-only')
     if a == 'init':
         print('Repository initialized:', store.repo)
     elif a == 'emit':
@@ -381,6 +410,8 @@ def main():
             print(store.run('check', '--read-data').decode('utf-8'))
         elif a == 'verify':
             print(json.dumps(store.verify(opts.snapshot)))
+        elif a == 'check-mbr':
+            print(json.dumps(store.check_mbr_candidate(opts.snapshot, environment('SPARE'))))
         elif a == 'fit-prepare':
             from fit_host import prepare
             require('FolderImage' in store.cfg and opts.distro, 'Select a recovery folder and Linux environment')
