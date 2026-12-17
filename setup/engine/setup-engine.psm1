@@ -7,12 +7,14 @@ $script:TaskName = 'EdgeBox-Setup-Resume'
 $script:RunDir = $null
 $script:Settings = @{}
 $script:ResumeMode = $false
+$script:HyperVFeatures = @('Microsoft-Hyper-V-All','Microsoft-Hyper-V-Management-PowerShell')
+$script:HyperVRestart = $null
 $script:SettingsLoadError = ''
 
 function Get-SetupSteps {
     @(
         @{ Id='14'; Name='BIOS を最新にする'; Order='01'; Batch='01-bios.cmd'; Depends=@(); Help='ASUS (標準機種 TUF GAMING B760-PLUS) は最新版を自動で照会・ダウンロードし、BIOS 画面の EZ Flash 3 で書き込みます。ほかのメーカーはサポートページで確認。更新後は BIOS の仮想化 (VT-x/VT-d) を確認し、00-check-all.cmd で確認してください。' },
-        @{ Id='02'; Name='Hyper-V'; Order='03'; Batch='03-hyperv.cmd'; Depends=@(); Help='Windows 11 Pro/Enterprise/Education、BIOS の仮想化を確認。再起動後に再実行してください。' },
+        @{ Id='02'; Name='Hyper-V'; Order='03'; Batch='03-hyperv.cmd'; Depends=@(); Help='再起動待ちの場合は作業を保存して Windows を再起動し、03-hyperv.cmd を再実行します。解消しない場合は Windows のエディション、BIOS の仮想化、Hyper-V 管理ツールを確認してください。' },
         @{ Id='05'; Name='Edge Box の作成・接続'; Order='04'; Batch='04-edgebox-vm.cmd'; Depends=@('02'); Help='Edge Box の物理ディスクとライン側 LAN を確認。候補が複数なら表示された番号を選択。使用中の別 VM の接続は自動で外しません。' },
         @{ Id='06'; Name='自動サインイン'; Order='05'; Batch='05-auto-logon.cmd'; Depends=@(); Help='Windows のアカウントとパスワード（PIN ではありません）を確認し、このバッチを再実行。パスワードはログや JSON に保存しません。' },
         @{ Id='09'; Name='自動起動・左画面表示'; Order='06'; Batch='06-autostart.cmd'; Depends=@('02','05'); Help='04 の Edge Box 作成を完了してください。タスクの実行先・ユーザー・CPU 起動タスクとの整合をこのバッチで修復します。' },
@@ -302,10 +304,16 @@ function Get-SetupStepState([string]$Id) {
         if ($script:SettingsLoadError -and $Id -in @('05','09','10','11')) { return (New-SetupState Unknown $script:SettingsLoadError) }
         switch ($Id) {
             '02' {
-                $f = Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -ErrorAction Stop
-                if ([string]$f.State -match 'Pending') { return (New-SetupState RebootRequired ('Windows 機能の状態: ' + $f.State)) }
-                if ([string]$f.State -ne 'Enabled') { return (New-SetupState NeedsWork ('Windows 機能の状態: ' + $f.State)) }
-                if (-not (Get-Command Get-VM -ErrorAction SilentlyContinue)) { return (New-SetupState NeedsWork 'Hyper-V の PowerShell 管理機能がありません。') }
+                # DISM can already report Enabled before the module is available.
+                if ($script:HyperVRestart) {
+                    return (New-SetupState RebootRequired "Windows が $script:HyperVRestart の反映に再起動を要求しました。")
+                }
+                foreach ($name in $script:HyperVFeatures) {
+                    $f=Get-WindowsOptionalFeature -Online -FeatureName $name -ErrorAction Stop
+                    if ([string]$f.State -match 'Pending') { return (New-SetupState RebootRequired "$name の変更を反映するため再起動が必要です。") }
+                    if ([string]$f.State -ne 'Enabled') { return (New-SetupState NeedsWork "$name の状態は $($f.State) です。") }
+                }
+                if (-not (Get-Command Get-VM -ErrorAction SilentlyContinue)) { return (New-SetupState NeedsWork 'Hyper-V の PowerShell 管理機能は有効ですが Get-VM を読み込めません。') }
                 if (-not (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).HypervisorPresent) { return (New-SetupState RebootRequired 'Hyper-V が起動していません。BIOS の仮想化と BCD を確認してください。') }
                 if ((Get-Service vmms -ErrorAction Stop).Status -ne 'Running') { return (New-SetupState NeedsWork 'Hyper-V 管理サービスが停止しています。') }
                 $null = @(Get-VM -ErrorAction Stop)
@@ -534,10 +542,15 @@ function ConvertTo-SetupArgument([string]$Value) {
 function Invoke-SetupStep([string]$Id) {
     switch ($Id) {
         '02' {
-            $f=Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -ErrorAction Stop
-            if ([string]$f.State -ne 'Enabled') {
-                $enabled=Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -All -NoRestart -ErrorAction Stop
-                if ($enabled.RestartNeeded) { return }
+            foreach ($name in $script:HyperVFeatures) {
+                $f=Get-WindowsOptionalFeature -Online -FeatureName $name -ErrorAction Stop
+                if ([string]$f.State -match 'Pending') { $script:HyperVRestart=$name; return }
+                if ([string]$f.State -eq 'Enabled') { continue }
+                $enabled=Enable-WindowsOptionalFeature -Online -FeatureName $name -All -NoRestart -ErrorAction Stop
+                if ($enabled.RestartNeeded) { $script:HyperVRestart=$name; return }
+            }
+            if (-not (Get-Command Get-VM -ErrorAction SilentlyContinue)) {
+                Import-Module Hyper-V -ErrorAction Stop
             }
             if (Get-Service vmms -ErrorAction SilentlyContinue) { Start-Service vmms -ErrorAction Stop }
         }
@@ -765,6 +778,7 @@ function Invoke-EdgeBoxSetup {
     # -Check は全体診断: -Status と同じく何も変更せず、前提条件・次にクリックするバッチを表示し、setup\logs に記録する。
     if ($Check) { $Status=[switch]$true; $Step='All' }
     # 旧版の再開タスクが渡す -RestartIfNeeded は互換用に受け取り、再起動は要求しない。
+    $script:HyperVRestart=$null
     $script:RunDir=$null; $script:ResumeMode=[bool]$Resume; $script:Settings=@{}; $script:SettingsLoadError=''
     $saved=$null
     try {
@@ -829,8 +843,12 @@ function Invoke-EdgeBoxSetup {
                 }
             }
             if (-not $NoConfirm -and -not $Resume) {
-                Write-Host '未完了の設定を適用します。ディスクと LAN は候補を確認し、パスワードは必要な場合に入力します。'
-                Write-Host '対象: BIOS の確認、Hyper-V、VM、自動サインイン、CPU 分離、アイコン、自動更新・通知・スリープの抑止。'
+                if ($Step -eq 'All') {
+                    Write-Host '未完了の設定を適用します。ディスクと LAN は候補を確認し、パスワードは必要な場合に入力します。'
+                    Write-Host '対象: BIOS の確認、Hyper-V、VM、自動サインイン、CPU 分離、アイコン、自動更新・通知・スリープの抑止。'
+                } else {
+                    Write-Host ("手順 {0} の「{1}」だけを確認し、不足する設定を適用します。" -f $steps[0].Order,$steps[0].Name)
+                }
                 Write-Host '再起動が必要な場合は記録して待機します。保守時間に手動で再起動してください。'
                 [void](Read-Host 'Enter キーで開始（中止は Ctrl+C）')
             }
