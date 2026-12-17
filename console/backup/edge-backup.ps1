@@ -72,19 +72,30 @@ function Invoke-Worker([string[]]$Parameters) {
 function ConvertTo-Argument($Value) {
     [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($Value | ConvertTo-Json -Depth 12 -Compress)))
 }
-function Test-PreparedMbr($Disk) {
-    if ($Action -notin 'PreparedCandidates','PreparedRestore' -or !$Disk.MbrSignature -or
+function Test-PreparedBoundary($Disk) {
+    if ($Action -notin 'PreparedCandidates','PreparedRestore' -or
         !$Disk.IsOffline -or !$Disk.Ready -or !$localConfig.FolderImage.snapshot) {
         throw '手順 04 の専用 SSD を確認できません。'
     }
     $previous=$env:EDGEBOX_SPARE
     try {
         $env:EDGEBOX_SPARE=ConvertTo-Argument $Disk
+        if (!$Disk.PSObject.Properties['MbrSignature']) {
+            $result=Invoke-Worker @('check-raw','--snapshot',$localConfig.FolderImage.snapshot) | ConvertFrom-Json
+            if ($result.emptyRaw -isnot [bool] -or !$result.emptyRaw -or $null -eq $result.number -or
+                $result.number -ne $Disk.Number) { throw '未初期化 SSD の確認結果が一致しません。' }
+            Write-Host '未初期化 SSD の先頭・末尾を読み取り確認しました。' -ForegroundColor Green
+            return
+        }
         $result=Invoke-Worker @('check-mbr','--snapshot',$localConfig.FolderImage.snapshot) | ConvertFrom-Json
         if ($result.emptyMbr -isnot [bool] -or !$result.emptyMbr -or $null -eq $result.number -or
-            $result.number -ne $Disk.Number -or $result.signature -ne $Disk.MbrSignature) {
+            $result.number -ne $Disk.Number -or $result.signature -ne $Disk.MbrSignature -or
+            $result.code -isnot [string] -or $result.code -cnotin 'zero','windows' -or
+            ($Disk.PSObject.Properties['MbrCode'] -and $Disk.MbrCode -cne $result.code)) {
             throw 'MBR の確認結果が一致しません。'
         }
+        if (!$Disk.PSObject.Properties['MbrCode']) { $Disk | Add-Member -NotePropertyName MbrCode -NotePropertyValue $result.code }
+        if ($result.code -ceq 'windows') { Write-Host 'Windows 標準の MBR 起動コード 440 バイトと完全一致しました。' }
         Write-Host '空の MBR の署名と SSD の先頭・末尾を読み取り確認しました。' -ForegroundColor Green
     } finally { $env:EDGEBOX_SPARE=$previous }
 }

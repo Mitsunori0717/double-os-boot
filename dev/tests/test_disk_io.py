@@ -1,5 +1,6 @@
 """Memory-only spare checks. No Windows kernel or physical I/O calls."""
 from pathlib import Path
+import hashlib
 import struct
 import sys
 from types import SimpleNamespace
@@ -61,7 +62,7 @@ class SpareTests(unittest.TestCase):
                 disk = dict(self.disk, LogicalSectorSize=sector)
                 self.read.reset_mock()
                 self.api.reset_mock()
-                self.assertIs(check_empty_mbr(disk), True)
+                self.assertEqual(check_empty_mbr(disk), 'zero')
                 self.assertEqual(disk['DiskNumber'], 99)
                 with PhysicalDisk(disk, destination=True) as drive:
                     self.assertTrue(drive.destination)
@@ -85,6 +86,30 @@ class SpareTests(unittest.TestCase):
             self.last[pos] = 1
             self.assert_refused(self.disk, '末尾')
             self.last[pos] = 0
+
+    def test_only_exact_template_before_changes_and_on_exclusive_open(self):
+        # Synthetic boot code. No binary from an OS or disk is distributed.
+        template = b'W' * 440
+        self.first[:440] = template
+        self.assert_refused(self.disk, '起動コード')
+        chosen = dict(self.disk, MbrCode='windows')
+        with patch.object(disk_io, 'WINDOWS_MBR_SHA256', hashlib.sha256(template).hexdigest()):
+            self.assertEqual(check_empty_mbr(self.disk), 'windows')
+            self.assertEqual(check_empty_mbr(chosen), 'windows')
+            with PhysicalDisk(chosen, destination=True):
+                pass
+            with self.assertRaisesRegex(ValueError, '起動コード'):
+                PhysicalDisk(self.disk, destination=True)
+            self.assert_refused(dict(self.disk, MbrCode='zero'), '起動コード')
+            for pos in (0, 439, 440, 444, 446, 510, 511, 512, MiB-1):
+                self.first[pos] ^= 1
+                self.assert_refused(chosen, '起動コード|署名|予約|先頭')
+                self.first[pos] ^= 1
+            self.last[0] = 1
+            self.assert_refused(chosen, '末尾')
+            self.last[0] = 0
+            self.first[:440] = bytes(440)
+            self.assert_refused(chosen, '起動コード')
 
     def test_invalid_metadata_before_open(self):
         for signature in (None, False, True, -1, 0, 0xffffffff, 1 << 32, 1.0, '42'):
@@ -122,12 +147,23 @@ class SpareTests(unittest.TestCase):
         del raw['MbrSignature']
         with self.assertRaisesRegex(ValueError, '署名'):
             check_empty_mbr(raw)
+        with self.assertRaisesRegex(ValueError, '署名'):
+            disk_io.check_empty_raw(self.disk)
+        with self.assertRaisesRegex(ValueError, '番号'):
+            disk_io.check_empty_raw(dict(raw, Number=False))
+        self.api.CreateFileW.assert_not_called()
+        with self.assertRaisesRegex(ValueError, '先頭'):
+            disk_io.check_empty_raw(raw)
         with self.assertRaisesRegex(ValueError, '先頭'):
             PhysicalDisk(raw, destination=True)
         self.first[:] = bytes(MiB)
+        self.assertIs(disk_io.check_empty_raw(raw), True)
+        self.api.CreateFileW.assert_called_with(r'\\.\PhysicalDrive7', 0x80000000, 3, None, 3, 0, None)
         with PhysicalDisk(raw, destination=True):
             pass
         self.last[0] = 1
+        with self.assertRaisesRegex(ValueError, '末尾'):
+            disk_io.check_empty_raw(raw)
         with self.assertRaisesRegex(ValueError, '末尾'):
             PhysicalDisk(raw, destination=True)
 

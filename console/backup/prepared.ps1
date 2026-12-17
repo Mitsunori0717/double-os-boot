@@ -72,11 +72,11 @@ function Get-PreparedSwitch($Local) {
     $sw[0]
 }
 
-function Get-PreparedRegistration($Source,[ValidateSet('Original','Held','Isolated','Detached','Written','Refreshed','Attached','Running','Stopped','Reconnected')][string]$Stage,$Plan) {
+function Get-PreparedLocalRegistration([ValidateSet('Original','Held','Isolated','Detached','Written','Refreshed','Attached','Running','Stopped','Reconnected')][string]$Stage,$Plan) {
     $setup=Get-Content -LiteralPath (Join-Path $project 'setup\settings.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     if (!$setup.VMName -or !$setup.VMId -or [guid]$setup.VMId -eq [guid]::Empty -or !$setup.DiskUniqueId -or
-        [guid]$setup.VMId -eq [guid]$Source.VMId -or $setup.VMName -like 'EdgeBox-Isolated-*') {
-        throw 'この PC の手順 04 で作成した別の VM と専用 SSD の設定が必要です。'
+        $setup.VMName -like 'EdgeBox-Isolated-*') {
+        throw 'この PC の手順 04 の VM と専用 SSD が未登録です。旧 PC の設定はコピーせず、04 の結果を確認してください。'
     }
     $state=if ($Stage -eq 'Running') { 'Running' } else { 'Off' }
     $found=@(Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq $setup.VMName -or [string]$_.Id -eq $setup.VMId })
@@ -142,14 +142,56 @@ function Get-PreparedRegistration($Source,[ValidateSet('Original','Held','Isolat
             throw '読み戻し検証後に SSD の接続登録が変わりました。'
         }
     }
+    [pscustomobject]@{VM=$vm;Local=$identity;Drive=$d;Adapter=$nic}
+}
+
+# Reject incomplete setups before streaming the entire backup. This check
+# cannot approve a disk. Re-read the registration and inventory after verify.
+function Test-PreparedSetup {
+    $localVM=Get-PreparedLocalRegistration Original
+    $target=$localVM.Local
+    $found=@(Get-Disk -ErrorAction Stop | Where-Object {
+        $_.Number -eq $target.DiskNumber -or ([string]$_.UniqueId).Trim() -eq $target.UniqueId
+    })
+    $disk=$found[0]
+    if (!$target.UniqueId -or $found.Count -ne 1 -or $disk.Number -ne $target.DiskNumber -or
+        ([string]$disk.UniqueId).Trim() -cne $target.UniqueId) {
+        throw '手順 04 の専用 SSD と VM の接続先が一致しません。ディスク番号だけで選び直さず、登録と接続を確認してください。'
+    }
+    if ($disk.IsBoot -ne $false -or $disk.IsSystem -ne $false -or $disk.IsClustered -ne $false -or
+        $disk.IsOffline -ne $true -or $disk.IsReadOnly -ne $false) {
+        throw '手順 04 の専用 SSD がオフラインかつ書き込み可能で、Windows 用・クラスター用でないことを確認できません。'
+    }
+    if ($disk.PartitionStyle -notin 'RAW','MBR' -or $disk.NumberOfPartitions -ne 0) {
+        throw "専用 SSD は $($disk.PartitionStyle)、区画 $($disk.NumberOfPartitions) 件です。未初期化 RAW または区画 0 件の空の MBR が必要です。初期化・消去はせずに対象を確認してください。"
+    }
+    if ($disk.PartitionStyle -eq 'MBR' -and ($disk.Signature -isnot [uint32] -or
+        !$disk.Signature -or $disk.Signature -eq [uint32]::MaxValue)) {
+        throw '専用 SSD の MBR 署名が無効です。初期化や消去はせず、未初期化 RAW または空の MBR の専用 SSD を確認してください。'
+    }
+    if ($Action -eq 'PreparedRestore' -and (!$diskSelected -or $DiskNumber -ne $disk.Number)) {
+        throw 'ディスク番号が手順 04 と一致しません。「2」で確認してください。'
+    }
+    Write-Host "手順 04 の登録を確認しました。ディスク $($disk.Number)（$($disk.PartitionStyle)）。全量検証後に復元元と照合します。"
+}
+
+function Get-PreparedRegistration($Source,$Stage,$Plan) {
+    $registration=Get-PreparedLocalRegistration $Stage $Plan
+    $identity=$registration.Local
+    if ([guid]$identity.VMId -eq [guid]$Source.VMId) {
+        throw 'この PC の手順 04 で作成した別の VM と専用 SSD の設定が必要です。'
+    }
     $restored=$Stage -in 'Written','Refreshed','Attached','Running','Stopped','Reconnected'
     $spare=Get-PreparedSpare -Source $Source -Prepared $identity -Restored:$restored -BeforeRefresh:($Stage -eq 'Written') -ExpectedSpare $Plan.Spare
     if ($Plan) { Assert-PortableDisk $Plan.Spare $spare }
+    if ($spare.MbrSignature -and $Plan.Spare.MbrCode) {
+        $spare | Add-Member -NotePropertyName MbrCode -NotePropertyValue $Plan.Spare.MbrCode
+    }
     if ($Plan -and $Plan.Larger -cin 'grow','fit' -and $Stage -in 'Attached','Stopped','Reconnected') {
         Assert-PreparedGrowthDisk $spare $Plan.Growth
     }
     Assert-PreparedIdentity $spare
-    [pscustomobject]@{VM=$vm;Disk=$spare;Local=$identity;Drive=$d;Adapter=$nic}
+    [pscustomobject]@{VM=$registration.VM;Disk=$spare;Local=$identity;Drive=$registration.Drive;Adapter=$registration.Adapter}
 }
 
 function Get-PreparedLayouts($Image,$Disk) {
@@ -184,7 +226,7 @@ function Get-PreparedLayouts($Image,$Disk) {
 
 function Show-PreparedLayouts($Layouts,$Image,$Disk) {
     Write-Host ('元の SSD {0:N2} GiB    復元先 {1:N2} GiB' -f ($Image.header.source.Size/1GB),($Disk.Size/1GB))
-    if ($Layouts.Same) { Write-Host '同容量です。通常は元の領域構成で復元します。' }
+    if ($Layouts.Same) { Write-Host '同容量です。元の領域構成のまま復元する場合は PREPARE を使用します。WSL 2 は不要です。' }
     if ($Layouts.Fit) {
         Write-Host ('FIT    1～8 番を保ち、スワップを末尾に配置します。9 番の VAR_FIELD は {0:N2} GiB → 約 {1:N2} GiB' -f
             ($Layouts.OldDataSize/1GB),($Layouts.DataSize/1GB)) -ForegroundColor Cyan
@@ -266,8 +308,9 @@ function Assert-PreparedGrowthDisk($Disk,$Growth) {
 
 function Read-PreparedReceipt($Plan,$Image) {
     $done=Read-PortableReceipt $Plan $Image
-    if ([string]$done.spare.MbrSignature -cne [string]$Plan.Spare.MbrSignature) {
-        throw '復元記録の MBR 署名が確認時の計画と一致しません。'
+    if ([string]$done.spare.MbrSignature -cne [string]$Plan.Spare.MbrSignature -or
+        [string]$done.spare.MbrCode -cne [string]$Plan.Spare.MbrCode) {
+        throw '復元記録の MBR 署名または起動コードが確認時の計画と一致しません。'
     }
     $layouts=Get-PreparedLayouts $Image $Plan.Spare
     if (!$layouts.Same -or $Plan.Larger) {
@@ -306,7 +349,7 @@ function Invoke-PreparedWrite($Plan,$Image,$Layouts) {
         $current=Get-PreparedRegistration $source Original $Plan
         if ((Get-PortableHost $current.VM -Quiet) -cne $Plan.Computer) { throw '復元先の PC が変わりました。' }
     }
-    if ($current.Disk.MbrSignature) { $null=Test-PreparedMbr $current.Disk }
+    $null=Test-PreparedBoundary $current.Disk
     Save-PreparedPlan $Plan 'holding' -Create
     Set-VM -VM $current.VM -AutomaticStartAction Nothing -ErrorAction Stop
     $current=Get-PreparedRegistration $source Held $Plan
@@ -484,6 +527,9 @@ function Invoke-PreparedRecovery {
             }
         } else { throw '構築済み VM の復元操作を指定してください。' }
         if ($selected -cnotmatch '\A[0-9a-f]{64}\z') { throw '物理バックアップの保存 ID を 64 桁で指定してください。' }
+        if (!$resumeGrowth -and $Action -in 'PreparedCandidates','PreparedRestore') {
+            Test-PreparedSetup
+        }
         $image=Get-VerifiedImage $selected
         if ($image.digest -cnotmatch '\A[0-9a-f]{64}\z') { throw '物理バックアップの検証記録を確認できません。' }
         if ($image.header.source.State -ne 'Off' -or $image.header.source.Generation -ne 2 -or
@@ -505,12 +551,15 @@ function Invoke-PreparedRecovery {
         $current.Disk | Format-List Number,FriendlyName,SerialNumber,Size,LogicalSectorSize,IsOffline | Out-Host
         if ($current.Disk.MbrSignature) {
             Write-Host ('手順 04 の SSD は MBR 初期化済みです。署名 0x{0:X8}、パーティション 0 件。' -f $current.Disk.MbrSignature)
-            $null=Test-PreparedMbr $current.Disk
-            Write-Warning '復元すると MBR を含む SSD 全体が上書きされます。パーティションがなくても、以前のデータが残っている可能性があります。'
         }
+        $null=Test-PreparedBoundary $current.Disk
+        Write-Warning '復元すると SSD 全体が上書きされます。パーティションがなくても、以前のデータが残っている可能性があります。'
         $layouts=Get-PreparedLayouts $image $current.Disk
         Show-PreparedLayouts $layouts $image $current.Disk
-        if ($Action -eq 'PreparedCandidates') { return }
+        if ($Action -eq 'PreparedCandidates') {
+            Write-Host '確認完了。SSD への書き込みや VM の変更はありません。上書きが許可された専用 SSD か、番号・型番・シリアルを照合してください。' -ForegroundColor Green
+            return
+        }
         if (!$diskSelected -or $DiskNumber -ne $current.Disk.Number) { throw '確認した専用 SSD の番号を指定してください。' }
         $plan=[ordered]@{Version=1;Phase='';Computer=$computer;Snapshot=$selected;Digest=$image.digest;Larger=$null
             Spare=$current.Disk;Local=$current.Local;RestoredDriveId='';BootAddress='';Growth=$null;GrowthComplete=$false;Created=[datetime]::UtcNow.ToString('o')}

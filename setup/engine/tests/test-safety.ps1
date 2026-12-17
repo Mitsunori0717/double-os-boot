@@ -45,6 +45,18 @@ try {
         function Register-ScheduledTask { throw 'Tests must never register real tasks' }
         function Unregister-ScheduledTask { throw 'Tests must never remove real tasks' }
 
+        foreach ($style in 'RAW','MBR','GPT') {
+            $blank=[pscustomobject]@{Number=7;PartitionStyle=$style;NumberOfPartitions=0}
+            $message=Get-SetupFsbpText $blank
+            if ($style -eq 'GPT') {
+                Assert ($message -notmatch 'restore\.cmd' -and $message -match '消去をせず') 'do not suggest restoring onto GPT'
+            } else {
+                Assert ($message -match $style -and $message -match 'restore\.cmd → 2' -and $message -notmatch '自動で起動') 'step 04 points to inspection, not boot'
+            }
+        }
+        $script:MockPartitions=@([pscustomobject]@{Type='Basic'})
+        Assert ((Get-SetupFsbpText $blank) -match '起動可否は未確認') 'a partition alone does not prove a working guest'
+        $script:MockPartitions=@()
         $script:Settings=@{}
         Assert-Throws { Get-SetupVM } 'an unrelated passthrough VM must never be adopted automatically'
         $script:MockVm.Name='EdgeBox'

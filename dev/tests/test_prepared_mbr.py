@@ -1,6 +1,7 @@
 """Use a synthetic recovery folder, an empty MBR and a memory-only GPT disk."""
 from contextlib import nullcontext
 from io import BytesIO
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -44,20 +45,34 @@ class RegisteredMbrTest(unittest.TestCase):
             0x700f0: struct.pack('<IIQ', 16, 0, 1),
             0x2d1400: struct.pack('<24xI8x', 36) + b'SPARE\0',
         }[code]
-        self.backing._check_spare = lambda disk: disk_io.PhysicalDisk._check_spare(self.backing, disk)
+        self.backing._check_spare = lambda disk, **kw: disk_io.PhysicalDisk._check_spare(self.backing, disk, **kw)
         # Neither a shared read nor an exclusive write can reach a physical device.
         self.check = self.enterContext(patch.object(disk_io, 'check_empty_mbr', side_effect=self.preflight))
         self.open = self.enterContext(patch.object(repository, 'PhysicalDisk', side_effect=self.open_spare))
         self.enterContext(patch.object(repository, 'os', Mock(environ={'EDGEBOX_WRITE_CONFIRM': self.sid + ':SPARE'})))
 
     def preflight(self, disk):
-        self.backing._check_spare(disk)
-        return True
+        return self.backing._check_spare(disk, probe=True)
 
     def open_spare(self, disk, *, destination):
         self.assertTrue(destination)
         self.backing._check_spare(disk)
         return nullcontext(self.backing)
+
+    def test_raw_probe_is_bound_to_the_selected_folder_and_layout(self):
+        raw = self.spare.copy()
+        del raw['MbrSignature']
+        with patch.object(disk_io, 'check_empty_raw', return_value=True) as probe:
+            self.assertEqual(self.repo.check_raw_candidate(self.sid, raw), dict(emptyRaw=True, number=0))
+            for sid, disk in [('0'*64, raw), (self.sid, self.spare), (self.sid, dict(raw, Ready=False)),
+                              (self.sid, dict(raw, IsOffline=False))]:
+                with self.assertRaises(ValueError):
+                    self.repo.check_raw_candidate(sid, disk)
+            self.repo.cfg.pop('FolderImage')
+            with self.assertRaises(ValueError):
+                self.repo.check_raw_candidate(self.sid, raw)
+            probe.assert_called_once_with(raw)
+        self.open.assert_not_called()
 
     def test_verified_empty_mbr_to_gpt(self):
         self.assertTrue(self.repo.check_mbr_candidate(self.sid, self.spare)['emptyMbr'])
@@ -76,6 +91,25 @@ class RegisteredMbrTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.repo.restore(self.sid, self.spare)
         self.assertFalse(self.backing.writes)
+
+    def test_boot_code_bound_to_plan_and_receipt(self):
+        template = b'X' * 440
+        self.backing.data[:440] = template
+        with patch.object(disk_io, 'WINDOWS_MBR_SHA256', hashlib.sha256(template).hexdigest()):
+            probe = self.repo.check_mbr_candidate(self.sid, self.spare)
+            self.assertEqual(probe['code'], 'windows')
+            self.spare['MbrCode'] = probe['code']
+            self.path.write_text(json.dumps(self.plan))
+            with self.assertRaises(ValueError):
+                self.repo.restore(self.sid, self.spare)
+            self.assertFalse(self.backing.writes)
+            self.plan['Spare']['MbrCode'] = probe['code']
+            self.path.write_text(json.dumps(self.plan))
+            with patch.object(repository.os, 'replace', os.replace):
+                self.repo.restore(self.sid, self.spare)
+            self.assertEqual(self.src.data, self.backing.data)
+            saved = json.loads((self.repo.home / 'restored.json').read_text())
+            self.assertEqual(saved['spare']['MbrCode'], 'windows')
 
     def test_not_from_legacy_or_wrong_plan(self):
         with self.assertRaises(ValueError):

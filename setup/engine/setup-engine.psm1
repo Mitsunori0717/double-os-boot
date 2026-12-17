@@ -422,13 +422,18 @@ function Get-SetupDiskCandidates($Disks, $SystemDiskNumbers) {
         if (-not $mounted.Count) { [pscustomobject]@{Disk=$_;Label=("ディスク {0}: {1} ({2:N0} GB)" -f $_.Number,$_.FriendlyName,($_.Size/1GB))} }
     })
 }
-# 接続した物理ディスクに FsBP が入っているか (空のディスクなら未インストール)。表示用。
+# 区画の有無は表示用。復元可否の判定は restore.cmd の 2 で行う。
 function Get-SetupFsbpText($Disk) {
     try {
-        if ([string]$Disk.PartitionStyle -eq 'RAW') { return 'FsBP: 未インストール (空のストレージ。インストールされると自動で起動します)' }
-        $parts=@(Get-SetupPartitions $Disk.Number | Where-Object { [string]$_.Type -ne 'Reserved' })
-        if (-not $parts.Count) { return 'FsBP: 未インストール (空のストレージ。インストールされると自動で起動します)' }
-        return 'FsBP: インストール済み'
+        $style=[string]$Disk.PartitionStyle
+        $parts=@(Get-SetupPartitions $Disk.Number)
+        if (@($parts | Where-Object { [string]$_.Type -ne 'Reserved' }).Count) {
+            return 'パーティションあり。Edge Box の起動可否は未確認です。復元先には使用できません。'
+        }
+        if ($style -notin 'RAW','MBR' -or $parts.Count -or $Disk.NumberOfPartitions -ne 0) {
+            return '復元に使える空の SSD と確認できません。初期化や消去をせず、専用 SSD の構成を確認してください。'
+        }
+        return "FsBP: 未インストール（$style、区画 0 件）。移行時は VM を起動せず、SSD はオフラインのまま、復旧フォルダーの restore.cmd → 2 で確認します。"
     } catch { return 'FsBP: 確認できません' }
 }
 function Resolve-SetupDisk($VM) {

@@ -64,6 +64,31 @@ function New-RecoveryFolder {
     Write-Host 'フォルダーを丸ごと新 PC に移し、VM の構築後に restore.cmd をダブルクリックします。'
 }
 
+function Start-FolderSession($Info) {
+    Write-Host '復旧コードと保存先を照合しています。' -ForegroundColor Cyan
+    $session = Invoke-FolderTool 'bundle_import.py' @('stage','--folder',$Info.folder,
+        '--repository-id',$Info.repositoryId,'--snapshot',$Info.snapshot,'--digest',$Info.digest)
+    if (!$session.config -or $session.snapshot -cne $Info.snapshot) { throw '復旧用の設定を照合できません。' }
+    $session.config
+}
+
+# Standalone check. Never fall through to the restore menu, even on failure.
+function Test-RecoveryFolderTarget([string]$Folder) {
+    Write-Host 'Edge Box  |  復元先の確認専用（復元メニュー 2）' -ForegroundColor Cyan
+    if (!$Folder) {
+        $desktop=[Environment]::GetFolderPath('DesktopDirectory')
+        $choices=@(Get-ChildItem -LiteralPath $desktop -Directory -Filter 'EdgeBox-Recovery-*' -ErrorAction Stop |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'Verified.json') -PathType Leaf })
+        if ($choices.Count -eq 1) { $Folder=$choices[0].FullName }
+        else { $Folder=Select-RecoveryDirectory '確認する復旧フォルダーを選んでください。' }
+    }
+    if (!$Folder) { throw '確認を中止しました。' }
+    $info=Invoke-FolderTool 'bundle_import.py' @('preview','--folder',$Folder)
+    Write-Host ("  {0}  {1:N0} バイト" -f $info.folder,$info.size)
+    $settings=Start-FolderSession $info
+    Invoke-ConsoleAction 'PreparedCandidates' @('-Snapshot',$info.snapshot) $settings
+}
+
 function Open-RecoveryFolder([string]$Folder) {
     $info = Invoke-FolderTool 'bundle_import.py' @('preview','--folder',$Folder)
     Write-Host ''
@@ -104,11 +129,8 @@ function Open-RecoveryFolder([string]$Folder) {
                 if ($disk -notmatch '^(0|[1-9][0-9]{0,5})$') { throw 'ディスク番号が正しくありません。' }
                 $options += @('-DiskNumber',$disk)
             }
-            Write-Host '復旧コードと保存先を照合しています。' -ForegroundColor Cyan
-            $session = Invoke-FolderTool 'bundle_import.py' @('stage','--folder',$info.folder,
-                '--repository-id',$info.repositoryId,'--snapshot',$info.snapshot,'--digest',$info.digest)
-            if (!$session.config -or $session.snapshot -cne $info.snapshot) { throw '復旧用の設定を照合できません。' }
-            Invoke-ConsoleAction $action $options $session.config
+            $settings=Start-FolderSession $info
+            Invoke-ConsoleAction $action $options $settings
         } catch { Write-Host $_.Exception.Message -ForegroundColor Red }
     }
 }
