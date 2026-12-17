@@ -13,10 +13,17 @@
 | `07-edgebox-native-boot.cmd` | 次の 1 回だけ Edge Box を単独で起動する (その次は Windows に戻る) | |
 | `08-fix-black-screen.cmd` | 画面が黒いまま操作できないときに復旧する | |
 | `09-edgebox-backup.cmd` | [Edge Box のバックアップ・復元](backup/README.md) を開く | CORE SPLIT の **BACKUP** または **Ctrl+B** |
+| `10-fsbp.cmd` | Edge Box (FsBP) の管理画面を開く・接続先 IP を変更する | |
 
 - アイコンを消してしまったら、`01-core-split.cmd` → SETTING →「ショートカットを作り直す」で作り直せます (初期設定フォルダーを消したあとでも使えます)。
 - Windows の終了に時間がかかった理由は `windows-host\shutdown-diagnostics.ps1` で確認できます。
 - 自動再起動の禁止は `C:\Program Files\EdgeBox-WindowsUpdate-Lock\` に入っていて、このフォルダーとは別に動き続けます。状態は `C:\Program Files\EdgeBox-WindowsUpdate-Lock\<版>\12-windows-update.ps1 -Status` で確認できます。
+
+## FsBP の管理画面
+
+`10-fsbp.cmd` の初期値は `192.168.0.205` です。別の IP を使う場合は、FsBP 本体で設定した IPv4 を入力して **保存** します。**既定値に戻す** で初期値を保存できます。設定は Windows ユーザーごとに `%LOCALAPPDATA%\EdgeBox\fsbp-ip.txt` に保存します。右画面の表示設定、FsBP 本体の IP、仮想 LAN は変更しません。
+
+**管理画面を開く** を押して Windows の管理者確認に応じると、Hyper-V で VM が起動中か、仮想 LAN が接続済みか、報告された IP が一致するかを確認し、既定のブラウザーで HTTPS 接続します。未接続の隔離起動中は開けません。同じ IP の別の機器に接続しないよう、通常運用前にアドレスの重複がないことを確認してください。
 
 ## 中身
 

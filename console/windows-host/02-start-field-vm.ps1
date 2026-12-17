@@ -256,6 +256,6 @@ Write-Host ""
 Write-Host "起動しました。" -ForegroundColor Green
 Write-Host "  - コンソール窓が開きます。モニター2に移動して監視用にどうぞ"
 if ($autoCloseNote) { Write-Host $autoCloseNote }
-Write-Host "  - 管理画面 (Web UI) は、Edge Box の IP アドレスにブラウザでアクセスしてください"
+Write-Host "  - 管理画面の接続先は console\10-fsbp.cmd で確認・変更できます。"
 Write-Host "    IP の確認: Get-VMNetworkAdapter -VMName $VMName | Select -Expand IPAddresses"
 Write-Host "    (表示されるまで起動から数分かかることがあります)"

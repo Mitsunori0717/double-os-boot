@@ -51,6 +51,7 @@ setup/windows-host/00-field-launcher.ps1
 setup/windows-host/01-create-field-vm.ps1
 console/windows-host/02-start-field-vm.ps1
 console/windows-host/03-field-display-kiosk.ps1
+console/windows-host/fsbp.ps1
 console/windows-host/04-reboot-to-field-native.ps1
 console/windows-host/05-shutdown-all.ps1
 setup/windows-host/06-auto-logon.ps1
@@ -81,6 +82,7 @@ console/windows-host/cpu-boot.psm1
 console/windows-host/tests/test-cpu-preparation.ps1
 setup/windows-host/tests/test-service-restart-policy.ps1
 console/windows-host/tests/test-start-safety.ps1
+console/windows-host/tests/test-fsbp.ps1
 console/01-core-split.cmd
 console/02-edgebox-show.cmd
 console/03-edgebox-hide.cmd
@@ -90,6 +92,7 @@ console/06-edgebox-monitor.cmd
 console/07-edgebox-native-boot.cmd
 console/08-fix-black-screen.cmd
 console/09-edgebox-backup.cmd
+console/10-fsbp.cmd
 console/README.md
 setup/99-remove-setup.cmd
 setup/engine/remove-setup-files.ps1
