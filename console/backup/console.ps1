@@ -1,11 +1,11 @@
 ﻿#requires -Version 5.1
 # Edge Box の物理バックアップ。各処理の対象照合と最終確認は共通の CLI に任せる。
 [CmdletBinding()]
-param([string]$RecoveryFolder,[switch]$CheckOnly)
+param()
 $ErrorActionPreference = 'Stop'
 $env:EDGEBOX_PROGRESS = '1'
 $program = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
-$config = Join-Path $env:LOCALAPPDATA 'EdgeBoxBackup\config.json'
+$config = Join-Path $env:LOCALAPPDATA 'EdgeBoxCustomerBackup\config.json'
 
 function Invoke-ConsoleAction([string]$Action, [string[]]$Options = @(), [string]$Settings = $config) {
     $file = if ($Action -in 'Status','Preview','Register','Remove','Protect') { 'schedule.ps1' } else { 'edge-backup.ps1' }
@@ -20,16 +20,24 @@ function Read-ConsoleInput([string]$Prompt) {
     return $value.Trim()
 }
 
+function Assert-ConsoleBackupPath([string]$Path) {
+    # Only drive or UNC paths, no device paths, relative segments or embedded option delimiters.
+    if ($Path -notmatch '^(?:[a-z]:\\|\\\\[^\\]+\\[^\\]+\\).+$' -or
+        $Path -match '^\\\\[?.]\\|\\$|(?:^|\\)\.{1,2}(?:\\|$)|["<>|*?/\x00-\x1f]' -or
+        ($Path -replace '^[a-z]:','') -match ':') {
+        throw 'ドライブ文字または共有名から始まる絶対パスを指定してください。'
+    }
+}
+
 function Initialize-ConsoleBackup {
     if (Test-Path -LiteralPath $config) { throw '設定済みです。変更には「C」を使ってください。' }
-    $defaultRepo = Join-Path $HOME 'EdgeBox-Backups'
+    $defaultRepo = Join-Path $HOME 'EdgeBox-Customer-Backups'
     Write-Host "保存先の初期値  $defaultRepo" -ForegroundColor Cyan
     Write-Host '存在するフォルダーの中に、新しく作成する保存先フォルダー名を指定します。'
     Write-Host 'PC本体の故障に備えるには外付けSSDや別の機器を選んでください。'
     $repo = Read-ConsoleInput '保存先の絶対パス（Enter で初期値）'
     if (-not $repo) { $repo = $defaultRepo }
-    if ($repo -notmatch '^(?:[a-z]:\\|\\\\[^\\]+\\[^\\]+)' -or $repo -match '["<>|*?\x00-\x1f]' -or
-        $repo -match '^\\\\[?.]\\') { throw 'ドライブ文字または共有名から始まる絶対パスを指定してください。' }
+    Assert-ConsoleBackupPath $repo
     Write-Host '  1    使用領域を優先。判定できない区画は全領域を保存'
     Write-Host '  2    SSDの全領域を保存'
     $mode = switch (Read-ConsoleInput '保存方式（Enter で中止）') {
@@ -66,7 +74,7 @@ function Invoke-ConsoleBackup([switch]$DatabaseOnly) {
 }
 
 function Invoke-ConsoleSnapshot([string]$Action) {
-    $db = $Action -in 'DbVerify','DbExport'
+    $db = $Action -eq 'DbVerify'
     $listAction = if ($db) { 'DbList' } else { 'List' }
     $entries = @(Invoke-ConsoleAction $listAction)
     $ids = @()
@@ -88,31 +96,6 @@ function Invoke-ConsoleSnapshot([string]$Action) {
     }
     if ($id -notmatch '^[a-f0-9]{64}$') { throw '世代IDを省略せず入力してください。' }
     $parameters = @('-Snapshot',$id.ToLowerInvariant())
-    if ($Action -eq 'DbExport') {
-        Write-Host 'イベント DB とコモン DB の関連ファイルを暗号化せずに TAR にまとめます。' -ForegroundColor Yellow
-        Write-Host 'アクセスを制限したローカルフォルダーに保存してください。実機には書き戻しません。' -ForegroundColor Yellow
-        $tar = Read-ConsoleInput '新しい TAR ファイルの絶対パス（ファイル名を含む、Enter で中止）'
-        if (!$tar) { return }
-        if ($tar -notmatch '^[a-z]:\\[^"<>|*?:/\x00-\x1f]+$' -or $tar -match '[.\\]$' -or
-            [IO.Path]::GetFullPath($tar) -cne $tar -or
-            [IO.Path]::GetFileName($tar) -match '^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)') {
-            throw 'ローカルの絶対パスに新しいファイル名を指定してください。'
-        }
-        if (!(Test-Path -LiteralPath ([IO.Path]::GetDirectoryName($tar)) -PathType Container)) {
-            throw '保存先フォルダーが見つかりません。'
-        }
-        if (Test-Path -LiteralPath $tar) { throw '保存先に同名のファイルまたはフォルダーがあります。上書きしません。' }
-        Write-Host "非暗号化 TAR の保存先  $tar" -ForegroundColor Yellow
-        if ((Read-ConsoleInput '書き出す場合は DBEXPORT') -ne 'DBEXPORT') { return }
-        $parameters += @('-OutputTar',$tar)
-    }
-    if ($Action -eq 'TransferExport') {
-        Write-Host 'PCの故障に備え、別媒体に新しく作成するフォルダーを指定してください。'
-        Write-Host '移行用パスフレーズは別に保管してください。英字・数字・記号を含む半角16文字以上です。'
-        $path=Read-ConsoleInput '新規フォルダーの絶対パス（Enter で中止）'
-        if (!$path -or (Read-ConsoleInput 'コピーと全量照合を始める場合は COPY') -cne 'COPY') { return }
-        $parameters+=@('-Repository',$path)
-    }
     if ($Action -eq 'PrepareSwap') {
         Write-Host '元の Edge Box を正常停止し、自動起動を保留して元SSDのVM接続を外します。' -ForegroundColor Yellow
         Write-Host 'ディスク交換前の中止には「B」を使えます。' -ForegroundColor Yellow
@@ -120,7 +103,7 @@ function Invoke-ConsoleSnapshot([string]$Action) {
     }
     if ($Action -in 'Restore','PortableRestore') {
         if ($Action -eq 'Restore') { Invoke-ConsoleAction Candidates $parameters }
-        else { Write-Host '移行メニュー 3 で確認した別 PC の予備 SSD のみを指定します。' }
+        else { Write-Host '緊急復旧メニュー 3 で確認した予備 SSD のみを指定します。' }
         Write-Host '復元先のSSDは全内容が消えます。予備SSDの容量とシリアル番号を確認してください。' -ForegroundColor Red
         $disk = Read-ConsoleInput '予備SSDのディスク番号（Enter で中止）'
         if (-not $disk) { return }
@@ -178,7 +161,6 @@ function Start-DatabaseMenu {
         Write-Host '  1    読み取り用ライブラリの準備（初回）'
         Write-Host '  2    今すぐ DB を退避' -ForegroundColor Green
         Write-Host '  3    DB の世代一覧         4    1 世代を検証'
-        Write-Host '  5    非暗号化 TAR に書き出し（実機への書き戻しなし）' -ForegroundColor Yellow
         Write-Host '  6    DB の定期予約を確認・登録・解除（SSD と共通の 1 件）'
         Write-Host '  Q    前のメニューに戻る'
         $choice = Read-ConsoleInput 'DB メニュー（Enter で戻る）'
@@ -192,7 +174,6 @@ function Start-DatabaseMenu {
                 '2' { Invoke-ConsoleBackup -DatabaseOnly }
                 '3' { Invoke-ConsoleAction DbList }
                 '4' { Invoke-ConsoleSnapshot DbVerify }
-                '5' { Invoke-ConsoleSnapshot DbExport }
                 '6' { Set-ConsoleSchedule -DatabaseOnly }
                 'Q' { return }
                 '' { return }
@@ -203,31 +184,40 @@ function Start-DatabaseMenu {
     }
 }
 
-function Start-PortableMenu {
+function Start-EmergencyMenu {
     while ($true) {
         Write-Host ''
-        Write-Host '  Edge Box    |    PC故障に備えた移行と隔離復旧' -ForegroundColor Cyan
-        Write-Host '  元の PC で準備'
-        Write-Host '  1    物理バックアップ1世代を別の媒体へ暗号化してコピー'
-        Write-Host '  元の PC が使えないとき、新しい PC で実施'
-        Write-Host '  2    移行用コピーを読み込む（未設定の PC 専用）'
-        Write-Host '  3    復元先 PC と空の予備SSDを確認'
-        Write-Host '  4    予備SSDへ復元・全量照合'
+        Write-Host '  Edge Box    |    TPM 2.0    保存先の再登録・緊急復旧' -ForegroundColor Cyan
+        Write-Host '  元の TPM 鍵が使える場合、1 で保存先を再登録できます。'
+        Write-Host '  鍵が使えない場合、1 で申請ファイルを作成し、提供元の承認後に 2 へ進みます。'
+        Write-Host '  1    既存の保存先を開く・緊急復旧を申請'
+        Write-Host '  2    提供元の応答ファイルを適用'
+        Write-Host ''
+        Write-Host '  通常の SSD 交換は前の画面の 7 を使用します。故障時は元 VM が未登録か、停止・自動起動無効・ディスク未接続の状態が必要です。' -ForegroundColor Yellow
+        Write-Host '  3    復元先 PC と空の予備 SSD を確認'
+        Write-Host '  4    予備 SSD へ復元・全量照合'
         Write-Host '  5    隔離して起動試験'
-        Write-Host '  元の機器と同時に動かさないでください。認証の可否は試験画面で確認します。' -ForegroundColor Yellow
-        Write-Host '  単一の固定仮想NICがあれば、保存時の設定を未接続で引き継ぎます。'
-        $choice=Read-ConsoleInput '移行メニュー（Enter または Q で戻る）'
+        Write-Host '  元の機器と同時に動かさないでください。ライセンスは試験画面で確認してください。' -ForegroundColor Yellow
+        Write-Host '  単一の固定仮想 NIC があれば、保存時の設定を未接続で引き継ぎます。'
+        $choice=Read-ConsoleInput '緊急復旧メニュー（Enter または Q で戻る）'
         if (!$choice -or $choice -eq 'Q') { return }
         try {
             switch ($choice) {
-                '1' { Invoke-ConsoleSnapshot TransferExport }
+                '1' {
+                    Write-Host '保存先のフォルダー全体を用意してください。初回の restic 取得にはインターネットが必要です。'
+                    $path=Read-ConsoleInput '既存の保存先の絶対パス（Enter で中止）'
+                    if (!$path) { return }
+                    Assert-ConsoleBackupPath $path
+                    if ((Read-ConsoleInput '再登録または申請ファイルの作成に進む場合は OPEN') -ceq 'OPEN') {
+                        Invoke-ConsoleAction EmergencyRequest @('-Repository',$path)
+                    }
+                }
                 '2' {
-                    if (Test-Path -LiteralPath $config) { throw '既に設定済みです。既存の鍵や設定は上書きしません。' }
-                    Write-Host '移行用コピーを読み戻し、現在の Windows ユーザー専用の設定と復号鍵を作成します。'
-                    Write-Host '初回は restic の取得にインターネット接続が必要です。移行媒体は試験終了まで接続してください。'
-                    $path=Read-ConsoleInput '移行用フォルダーの絶対パス（Enter で中止）'
-                    if ($path -and (Read-ConsoleInput '受け取る場合は IMPORT') -ceq 'IMPORT') {
-                        Invoke-ConsoleAction TransferImport @('-Repository',$path)
+                    $path=Read-ConsoleInput '提供元の応答ファイルの絶対パス（Enter で中止）'
+                    if (!$path) { return }
+                    Assert-ConsoleBackupPath $path
+                    if ((Read-ConsoleInput 'この PC の TPM 鍵で復旧する場合は APPLY') -ceq 'APPLY') {
+                        Invoke-ConsoleAction EmergencyApply @('-Response',$path)
                     }
                 }
                 '3' { Invoke-ConsoleSnapshot PortableCandidates }
@@ -239,7 +229,7 @@ function Start-PortableMenu {
                 default { continue }
             }
         } catch { Write-Host $_.Exception.Message -ForegroundColor Red }
-        $null=Read-ConsoleInput 'Enter で移行メニューに戻る'
+        $null=Read-ConsoleInput 'Enter で緊急復旧メニューに戻る'
     }
 }
 
@@ -313,25 +303,24 @@ function Edit-ConsoleSettings {
 
 function Show-BackupMenu {
     Write-Host ''
-    Write-Host '  Edge Box    |    物理SSD バックアップ' -ForegroundColor Cyan
+    Write-Host '  Edge Box    |    TPM 2.0 対応版    物理 SSD バックアップ' -ForegroundColor Cyan
     Write-Host '  ------------------------------------------------------------' -ForegroundColor DarkGray
     if (Test-Path -LiteralPath $config -PathType Leaf) {
         Write-Host "  設定  $config" -ForegroundColor Gray
         $current=Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json
         Write-Host "  保存  $($current.Repository)    $($current.Mode) / $($current.Compression)" -ForegroundColor Gray
         Write-Host "  空き容量の確認方式  $(Get-ConsoleSpacePolicy $current)" -ForegroundColor Gray
-        Write-Host '  復号鍵 repository.key は設定ファイルと同じ場所にあります。別媒体にも保管してください。' -ForegroundColor Yellow
+        Write-Host '  復旧にはこの Windows ユーザーの TPM 鍵または提供元の承認が必要です。' -ForegroundColor Yellow
     } else {
-        Write-Host '  未設定    新規の保存先は「1」、復旧フォルダーを開くには「R → 2」です。' -ForegroundColor Yellow
+        Write-Host '  未設定    新規の保存先は「1」、既存の保存先は「E → 1」です。' -ForegroundColor Yellow
     }
     Write-Host ''
     Write-Host '  1    初期設定              2    SSDの使用量と形式を調査'
     Write-Host '  3    事前検査              4    今すぐバックアップ' -ForegroundColor Green
     Write-Host '  5    世代一覧              6    1世代を検証'
     Write-Host '  V    保管先の全データを検証'
-    Write-Host '  R    復旧フォルダーを作る・開く    構築済みの新 PC に復元' -ForegroundColor Green
-    Write-Host '  P    従来の移行用コピー・VM 未作成の別 PC で隔離試験' -ForegroundColor Cyan
-    Write-Host '  D    イベント DB・コモン DB の個別退避、検証、書き出し、予約' -ForegroundColor Cyan
+    Write-Host '  E    保存先の再登録・提供元への緊急復旧申請・隔離試験' -ForegroundColor Cyan
+    Write-Host '  D    イベント DB・コモン DB の個別退避、検証、予約' -ForegroundColor Cyan
     Write-Host ''
     Write-Host '  復旧    元のSSDと予備SSDを取り違えないようにしてください。' -ForegroundColor Yellow
     Write-Host '  7    交換準備              8    予備SSDの候補を確認'
@@ -348,8 +337,7 @@ function Start-BackupMenu {
         Show-BackupMenu
         $choice = Read-ConsoleInput 'メニュー'
         try {
-            if ($choice -eq 'R') { Start-RecoveryFolderMenu; continue }
-            if ($choice -eq 'P') { Start-PortableMenu; continue }
+            if ($choice -eq 'E') { Start-EmergencyMenu; continue }
             if ($choice -eq 'D') { Start-DatabaseMenu; continue }
             switch ($choice) {
                 '1' { Initialize-ConsoleBackup }
@@ -383,24 +371,4 @@ function Start-BackupMenu {
     }
 }
 
-. (Join-Path $PSScriptRoot 'folder.ps1')
-if ($CheckOnly) {
-    $code=0
-    try { Test-RecoveryFolderTarget $RecoveryFolder }
-    catch {
-        Write-Host $_.Exception.Message -ForegroundColor Red
-        $code=1
-    }
-    $null=Read-ConsoleInput '確認専用の画面です。Enter で閉じる'
-    exit $code
-}
-if ($RecoveryFolder) {
-    try { Open-RecoveryFolder $RecoveryFolder }
-    catch {
-        Write-Host $_.Exception.Message -ForegroundColor Red
-        $null = Read-ConsoleInput 'Enter で閉じる'
-        exit 1
-    }
-} else {
-    Start-BackupMenu
-}
+Start-BackupMenu

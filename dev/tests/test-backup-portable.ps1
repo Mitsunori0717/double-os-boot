@@ -53,9 +53,10 @@ function Reset-Fixture([switch]$Restored) {
         Number=0;SerialNumber='spare';UniqueId='replacement';FriendlyName='Test SSD';Size=8GB
         LogicalSectorSize=512;IsOffline=$true;Ready=$true
     }
-    $script:intent=[pscustomobject]@{Version=1;Computer='NewPC';Snapshot=$sid;Digest=$hash;Spare=$disk.PSObject.Copy()}
+    $script:intent=[pscustomobject]@{Version=1;NewHost=$true;Computer='NewPC';Snapshot=$sid;Digest=$hash;Spare=$disk.PSObject.Copy()}
     $script:receipt=[pscustomobject]@{snapshot=$sid;digest=$hash;source=$src.PSObject.Copy();spare=$disk.PSObject.Copy()}
     $script:bootVM=[pscustomobject]@{VMId=[guid]::NewGuid().ToString();VMName='EdgeBox-Isolated-'+$testId;State='Running';DiskNumber=0}
+    $script:original=$null
     $script:fault=''
     $env:EDGEBOX_SPARE='prior-value'
     $env:EDGEBOX_WRITE_CONFIRM='prior-confirmation'
@@ -97,7 +98,7 @@ function Get-VerifiedImage($Id) {
     [pscustomobject]@{digest=$hash;header=@{source=$script:src}}
 }
 function Get-SpareCandidate($Source,$DiskNumber,[switch]$NewHost) {
-    Check ($NewHost -and $script:verified -and $Source.UniqueId -eq 'source') 'verified source and new host only'
+    Check ([bool]$NewHost -eq (!$script:original) -and $script:verified -and $Source.UniqueId -eq 'source') 'verified source and new host only'
     if ($script:fault -eq 'unsafe') { throw 'unsafe candidate' }
     if ($PSBoundParameters.ContainsKey('DiskNumber')) { Check ($DiskNumber -eq 0 -and $script:disk.IsOffline) 'recheck selected spare' }
     $script:reads++
@@ -106,7 +107,7 @@ function Get-SpareCandidate($Source,$DiskNumber,[switch]$NewHost) {
     $copy
 }
 function Prepare-SpareCandidate($Source,$DiskNumber,$SerialNumber,$UniqueId,[switch]$NewHost) {
-    Check ($NewHost -and $DiskNumber -eq 0 -and $SerialNumber -eq 'spare' -and $UniqueId -eq 'replacement') 'offline only chosen spare'
+    Check ([bool]$NewHost -eq (!$script:original) -and $DiskNumber -eq 0 -and $SerialNumber -eq 'spare' -and $UniqueId -eq 'replacement') 'offline only chosen spare'
     $script:actions+='offline'
     $script:disk.IsOffline=$script:disk.Ready=$true
 }
@@ -121,7 +122,7 @@ function Invoke-Worker($Parameters) {
     if ($script:fault -ne 'missing-receipt') { Save-Fixture $receiptFile $script:receipt }
 }
 function Start-SpareBootTest($Source,$DiskNumber,$SerialNumber,$UniqueId,[switch]$NewHost) {
-    Check ($NewHost -and $script:verified -and $Source -eq $script:src -and $script:hostReads -eq 2) 'boot verified source on new host'
+    Check ([bool]$NewHost -eq (!$script:original) -and $script:verified -and $Source -eq $script:src -and $script:hostReads -eq 2) 'boot verified source on new host'
     Check ($DiskNumber -eq 0 -and $SerialNumber -ceq 'spare' -and $UniqueId -ceq 'replacement') 'boot restored disk'
     $script:actions+='boot'
     if ($script:fault -eq 'boot') { throw 'unsafe boot' }
@@ -132,7 +133,15 @@ function Start-Process($FilePath,$ArgumentList) {
     $script:actions+='viewer'
     if ($script:fault -eq 'viewer') { throw 'launch failed' }
 }
+function Get-VMHardDiskDrive($VM) {
+    Check ($VM -eq $script:original) 'only check original VM'
+    if ($script:fault -eq 'attached') { 'drive' }
+}
 function Get-VM($Id) {
+    if (!$Id) {
+        if ($script:original) { $script:original }
+        return
+    }
     Check ($Id -ceq $script:bootVM.VMId) 'only isolated VM heartbeat'
     $script:beats++
     $status=if ($script:fault -eq 'timeout' -or $script:beats -eq 1) { 'NoContact' } else { 'OkApplicationsUnknown' }
@@ -164,6 +173,22 @@ try {
     $busy=[Threading.Mutex]::new($true,$lockName)
     try { Run-Step PortableCandidates -Reject '実行中' } finally { $busy.ReleaseMutex();$busy.Dispose() }
     Run-Step PortableCandidates
+    $script:original=[pscustomobject]@{Id=$src.VMId;Name=$src.VMName;State='Running';Generation=2;AutomaticStartAction='Nothing'}
+    Run-Step PortableCandidates -Reject '元 VM'
+    $script:original.State='Off'
+    $script:fault='attached'
+    Run-Step PortableCandidates -Reject '元 VM'
+    $script:fault=''
+    $script:original.AutomaticStartAction='Start'
+    Run-Step PortableCandidates -Reject '元 VM'
+    $script:original.AutomaticStartAction='Nothing'
+    Run-Step PortableCandidates
+    Run-Step PortableRestore 'NEWHOST' -Reject '入力'
+    Run-Step PortableRestore @('SAMEHOST','ERASE spare') 'write'
+    Run-Step PortableBoot $boot 'boot,viewer'
+    $script:original=$null
+    Run-Step PortableBoot -Reject 'PC'
+    Reset-Fixture
     Run-Step PortableCandidates -Snapshot 'x' -Reject '64'
     Run-Step PortableBoot -Reject '復元記録'
     Run-Step PortableRestore -DiskNumber 1 -Reject '番号'

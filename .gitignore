@@ -36,3 +36,16 @@ console/backup/*.key
 console/backup/*.log
 console/backup/*.tmp
 console/backup/*.ebk
+
+# Customer key custody and distribution media
+*.pem
+*.pfx
+*.p12
+*.key
+*.request.json
+*.response.json
+**/company-public.json
+**/company-id.txt
+**/edgebox-keys.json
+**/pending-device.json
+**/RecoveryCode.txt

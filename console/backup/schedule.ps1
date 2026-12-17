@@ -11,7 +11,7 @@
 .EXAMPLE
     .\schedule.ps1 -Action Register -Config C:\Protected\backup.json -Day Daily -At 02:30 -DatabaseOnly -AllowStop
 .EXAMPLE
-    .\schedule.ps1 -Action Protect -Config "$env:LOCALAPPDATA\EdgeBoxBackup\config.json"
+    .\schedule.ps1 -Action Protect -Config "$env:LOCALAPPDATA\EdgeBoxCustomerBackup\config.json"
 .NOTES
     現在の管理者がサインイン中、AC 電源使用時に開始します。実行中にサインアウトしないでください。
     予約枠は共通で一つです。-DatabaseOnly で DB 限定を選択します。どちらの方式も停止の許可は -AllowStop で指定します。
@@ -28,8 +28,8 @@ param(
     [switch]$DatabaseOnly
 )
 $ErrorActionPreference='Stop'
-$taskName='EdgeBox-PhysicalBackup'
-$marker='EdgeBox-PhysicalBackup/v1 '
+$taskName='EdgeBox-CustomerPhysicalBackup'
+$marker='EdgeBox-CustomerPhysicalBackup/v1 '
 $program=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
 $entry=Join-Path $PSScriptRoot 'edge-backup.ps1'
 
@@ -146,9 +146,9 @@ function Protect-BackupProject([string]$UserId) {
     if ($entry -ne "$root\console\backup\edge-backup.ps1") { throw "保護の対象は $root の標準配置に限定しています。" }
     Assert-LocalBackupPath $Config
     $store=[IO.Path]::GetDirectoryName($Config)
-    if ([IO.Path]::GetExtension($Config) -ne '.json' -or [IO.Path]::GetFileName($store) -ne 'EdgeBoxBackup' -or
+    if ([IO.Path]::GetExtension($Config) -ne '.json' -or [IO.Path]::GetFileName($store) -ne 'EdgeBoxCustomerBackup' -or
         $Config.StartsWith("$root\",[StringComparison]::OrdinalIgnoreCase)) {
-        throw 'プロジェクト外で初期化した EdgeBoxBackup フォルダーの設定ファイルを指定してください。'
+        throw 'プロジェクト外で初期化した EdgeBoxCustomerBackup フォルダーの設定ファイルを指定してください。'
     }
     Assert-ProtectedBackupFile $Config
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value

@@ -280,10 +280,4 @@ def main():
 
 
 if __name__ == '__main__':
-    try:
-        main()
-    except KeyboardInterrupt:
-        sys.exit('移行用セットの処理を中止しました。')
-    except Exception as exc:
-        # Never echo a subprocess environment, a password, or untrusted receipt fields.
-        sys.exit(f'移行用セットの処理に失敗しました。保存先・検証記録を確認してください。({type(exc).__name__})')
+    sys.exit('Legacy transfer is disabled in the TPM customer edition.')

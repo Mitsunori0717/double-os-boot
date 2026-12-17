@@ -104,9 +104,4 @@ def main():
 
 
 if __name__ == '__main__':
-    try:
-        main()
-    except KeyboardInterrupt:
-        sys.exit('復旧フォルダーの読み込みを中止しました。')
-    except Exception as exc:
-        sys.exit(f'復旧フォルダーを開けません。検証記録・復旧コード・同梱ファイルを確認してください。({type(exc).__name__})')
+    sys.exit('Legacy transfer is disabled in the TPM customer edition.')

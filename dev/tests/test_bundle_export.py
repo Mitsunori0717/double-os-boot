@@ -4,7 +4,6 @@ import io
 import json
 import os
 from pathlib import Path
-import shutil
 import stat
 import subprocess
 import sys
@@ -221,31 +220,13 @@ class BundleWindowsTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     bundle._local_parent(root / 'new')
 
-    @unittest.skipUnless(os.getenv('EDGEBOX_TEST_RESTIC'), 'Optional verified restic fixture')
-    def test_real_copy_of_memory_image(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d).resolve()
-            home = root / 'state'
-            (home / 'tool').mkdir(parents=True)
-            shutil.copyfile(os.environ['EDGEBOX_TEST_RESTIC'], home / 'tool' / bundle.BINARY)
-            source = bundle.Repository(home / 'config.json', (str(root / 'source'), 'Used'))
-            disk = MemoryDisk()
-            self.assertLess(disk.info['DiskNumber'], 0)
-            image, reports, digest = disk.capture('Used')
-            proc = subprocess.run([source.exe, 'backup', '--json', '--stdin', '--tag', bundle.TAG,
-                                   '--stdin-filename', bundle.IMAGE], env=source.env, input=image,
-                                  capture_output=True, check=True)
-            summary = json.loads(proc.stdout.splitlines()[-1])
-            sid = summary['snapshot_id']
-            receipt = dict(reports[-1], snapshot=sid, mode='Used', verified=True,
-                           repositoryId=source.cfg['RepositoryId'], stored=summary['data_added_packed'])
-            (home / (sid + '.json')).write_text(json.dumps(receipt), encoding='utf8')
-            self.assertEqual([r['snapshot'] for r in bundle.list_snapshots(source.path)], [sid])
-            result = bundle.create(source.path, sid, root / 'bundle')
-            self.assertEqual(result['digest'], digest)
-            self.assertNotEqual(result['repositoryId'], source.cfg['RepositoryId'])
-            self.assertNotEqual((root / 'bundle' / 'RecoveryCode.txt').read_bytes(), source.key.read_bytes())
-            self.assertEqual(bundle.physical_snapshot(source), sid)
+
+class CustomerEntryPoint(unittest.TestCase):
+    def test_standalone_bundle_export_is_disabled(self):
+        tool = Path(__file__).resolve().parents[2] / 'console/backup/bundle_export.py'
+        result = subprocess.run([sys.executable, '-I', '-B', tool, '--help'], capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'Legacy transfer is disabled', result.stderr)
 
 
 if __name__ == '__main__':

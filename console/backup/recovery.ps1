@@ -2,7 +2,7 @@
 # Loaded only by edge-backup.ps1. Recovery steps require separate confirmations.
 $swapFile=Join-Path $store 'exchange.json'
 $bootFile=Join-Path $store 'restored.json'
-$startupTasks=@('CpuPartition-Boot','CpuPartition-Pin','EdgeBox-Display-Kiosk','EdgeBox-PhysicalBackup')
+$startupTasks=@('CpuPartition-Boot','CpuPartition-Pin','EdgeBox-Display-Kiosk','EdgeBox-PhysicalBackup','EdgeBox-CustomerPhysicalBackup')
 function Confirm-BackupStep([string]$Text) {
     if ((Read-Host "続ける場合は $Text と入力") -cne $Text) { throw '入力が一致しないため中止しました。' }
 }

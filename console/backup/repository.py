@@ -8,7 +8,6 @@ import json
 import os
 from pathlib import Path
 import re
-import secrets
 import shutil
 import subprocess
 import sys
@@ -17,6 +16,7 @@ import uuid
 
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
+import customer_keys as keys
 from disk_io import PhysicalDisk, require, MiB
 from image_stream import plan, pack, consume
 from capacity import SpaceGuard, estimate, verified_history
@@ -81,21 +81,38 @@ def snapshot_id(value):
 
 
 class Repository:
-    def __init__(self, config, init=None):
+    def __init__(self, config, init=None, *, recover=None):
         self.path = Path(config).resolve()
         self.home = self.path.parent
         self.status = self.home / 'progress.json'
-        self.key = self.home / 'repository.key'
+        require(self.path == Path(os.environ['LOCALAPPDATA']).resolve() / 'EdgeBoxCustomerBackup' / 'config.json'
+                and not (self.home / 'repository.key').exists(), 'Use the dedicated customer workspace')
         self.exe = self.home / 'tool' / BINARY
         require(hashlib.sha256(self.exe.read_bytes()).hexdigest() == BINARY_HASH,
                 'restic executable does not match the verified release')
-        if init:
-            target, mode = init
+        pending = self.home / keys.PENDING
+        if recover:
+            action, arg = recover
+            if action == 'apply':
+                record = keys.read(pending)
+                target = record['repository']
+            else:
+                require(action == 'request', 'Invalid key operation')
+                target = arg
+        if init or (recover and not self.path.exists()):
+            if init:
+                target, mode = init
+            else:
+                mode = 'Used'
             self.cfg = dict(Repository=target, Mode=mode, Threads=4, Compression='auto',
-                            ReserveGiB=40, MaxMinutes=90, SpacePolicy='Adaptive')
+                            ReserveGiB=40, MaxMinutes=90, SpacePolicy='Adaptive', KeyProtection=keys.PROTECTION)
         else:
-            self.cfg = json.loads(read_json(self.path))
+            self.cfg = keys.read(self.path)
+            if recover:
+                self.cfg['Repository'] = target
         cfg = self.cfg
+        require('FolderImage' not in cfg and cfg.get('KeyProtection') == keys.PROTECTION,
+                'Only TPM-protected customer repositories can be opened')
         cfg.setdefault('SpacePolicy', 'Strict')
         require(cfg['SpacePolicy'] in ('Strict', 'Adaptive'), 'Invalid SpacePolicy')
         require(cfg['Mode'] in ('Full', 'Used') and
@@ -108,31 +125,59 @@ class Repository:
                 and not self.home.is_relative_to(self.repo.resolve())
                 and not self.repo.resolve().is_relative_to(self.home),
                 'Choose an independent absolute backup directory')
-        # A recovery folder only references its bundled code. Never copy it to
-        # the normal backup account or point normal backups at the portable set.
-        if 'FolderImage' in cfg:
-            require(self.repo.name == 'Physical' and self.home == Path(os.environ['LOCALAPPDATA']) /
-                    'EdgeBoxFolderRestore' / snapshot_id(cfg['RepositoryId']), 'Invalid recovery workspace')
-            self.key = self.repo.parent / 'RecoveryCode.txt'
-        self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith('RESTIC_')}
-        # restic already namespaces its cache by repository ID. Avoid a second
-        # 64-character component in Windows paths for folder restores.
-        cache_root = self.home.parent if 'FolderImage' in cfg else self.home
-        self.env.update(RESTIC_REPOSITORY=str(self.repo), RESTIC_PASSWORD_FILE=str(self.key),
-                        RESTIC_CACHE_DIR=str(cache_root / 'cache'), GOMAXPROCS=str(cfg['Threads']),
-                        RESTIC_COMPRESSION=cfg['Compression'])
+        self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith('RESTIC_')
+                    and k.upper() not in ('DEBUG_LOG', 'DEBUG_FILES')}
+        self.env.update(RESTIC_REPOSITORY=str(self.repo), RESTIC_CACHE_DIR=str(self.home / 'cache'),
+                        GOMAXPROCS=str(cfg['Threads']), RESTIC_COMPRESSION=cfg['Compression'])
+        location = self.repo / keys.ENVELOPE
         if init:
-            require(not self.path.exists() and not self.key.exists() and not self.repo.exists()
-                    and self.repo.parent.is_dir(), 'Use a new repository, key and settings path')
-            with self.key.open('x', encoding='ascii') as f:
-                f.write(secrets.token_urlsafe(48) + '\n')
-                f.flush()
-                os.fsync(f.fileno())
+            require(not self.path.exists() and not pending.exists() and not os.path.lexists(self.repo)
+                    and self.repo.parent.is_dir(), 'Use a new repository and settings path')
+            meta, self._secret = keys.provision()
             self.run('init', '--repository-version', '2')
             cfg['RepositoryId'] = self.identity()
+            save(location, keys.finish(meta, self._secret, cfg['RepositoryId']))
+            require(keys.unlock(keys.read(location)) == self._secret, 'Key metadata verification failed')
             save(self.path, cfg)
+            return
+
+        original = keys.validate(keys.read(location))
+        rid = original['repository_id']
+        if self.path.exists():
+            require(cfg['RepositoryId'] == rid, 'This profile already uses a different repository')
+        cfg['RepositoryId'] = rid
+        device = cfg.get('RecoveryDevice')
+        if device is not None:
+            require(isinstance(device, dict) and device.keys() == keys.DEVICE, 'Invalid recovery key')
+        if not recover:
+            self._secret = keys.unlock(dict(original, **(device or {})))
+            return
+
+        # A replacement machine writes only its local settings. No change to the
+        # backup media, no disk operation, and no fallback to a portable password.
+        if action == 'request':
+            try:
+                self._secret = keys.unlock(dict(original, **(device or {})))
+            except (keys.TpmError, ValueError):
+                req = keys.request(original)
+                filename = self.home / (req['key_name'] + '.request.json')
+                save(filename, req)
+                save(pending, dict(repository=str(self.repo), request=req))
+                self.result = dict(request=str(filename), repository_id=rid, target_id=keys.fingerprint(req['target']))
+                return
         else:
-            require(self.key.is_file() and self.repo.is_dir(), 'Key or repository is missing')
+            response = Path(arg)
+            require(response.is_absolute(), 'Select an absolute response file path')
+            cfg['RecoveryDevice'], self._secret = keys.accept(original, record['request'], keys.read(response))
+        self.check()
+        save(self.path, cfg)
+        pending.unlink(missing_ok=True)
+        self.result = dict(repository_id=rid, reopened=action == 'request')
+
+    def _password(self):
+        # With --stdin-from-command, restic can still read its password from
+        # its own private stdin. The image reader never inherits this password.
+        return base64.b64encode(self._secret) + b'\n'
 
     def report(self, fields):
         status = dict(fields, utc=datetime.now(timezone.utc).isoformat())
@@ -142,7 +187,8 @@ class Repository:
         show_progress(fields)
 
     def run(self, *args):
-        result = subprocess.run([self.exe, *args], env=self.env, stdout=subprocess.PIPE)
+        result = subprocess.run([self.exe, *args], env=self.env, input=self._password(),
+                                stdout=subprocess.PIPE)
         require(result.returncode == 0, 'restic failed: ' + args[0] + ' (' + str(result.returncode) + ')')
         return result.stdout
 
@@ -221,8 +267,10 @@ class Repository:
     @contextmanager
     def dump(self, sid, filename=IMAGE):
         p = subprocess.Popen([self.exe, 'dump', snapshot_id(sid), '/' + filename],
-                             stdout=subprocess.PIPE, env=self.env)
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=self.env)
         try:
+            with p.stdin:
+                p.stdin.write(self._password())
             yield p.stdout
         finally:
             p.stdout.close()
@@ -365,16 +413,22 @@ class Repository:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('action', choices=('init', 'inspect', 'preflight', 'capture', 'emit',
+    ap.add_argument('action', choices=('init', 'request', 'apply', 'inspect', 'preflight', 'capture', 'emit',
                                        'list', 'verify', 'restore', 'check', 'fit-prepare', 'check-mbr', 'check-raw'))
     ap.add_argument('--config', required=True)
     ap.add_argument('--repository')
+    ap.add_argument('--response')
     ap.add_argument('--snapshot')
     ap.add_argument('--larger', choices=('keep', 'grow', 'fit'))
     ap.add_argument('--distro')
     ap.add_argument('--mode', default='Used', choices=('Used', 'Full'))
     opts = ap.parse_args()
     a = opts.action
+    if a in ('request', 'apply'):
+        value = opts.repository if a == 'request' else opts.response
+        require(value, 'Specify a repository or response file')
+        print(json.dumps(Repository(opts.config, recover=(a, value)).result))
+        return
     if a == 'inspect':
         target = environment('SOURCE')
         with PhysicalDisk(target, shared=True) as disk:
@@ -385,7 +439,7 @@ def main():
     require('FolderImage' not in store.cfg or a in ('verify', 'restore', 'fit-prepare', 'check-mbr', 'check-raw'),
             'Recovery folders are read-only')
     if a == 'init':
-        print('Repository initialized:', store.repo)
+        print('Repository ID:', store.cfg['RepositoryId'])
     elif a == 'emit':
         source = environment('SOURCE')
         require(source['State'] == 'Off', 'An offline VM is required')

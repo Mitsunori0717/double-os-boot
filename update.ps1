@@ -1,35 +1,15 @@
 ﻿<#
 .SYNOPSIS
-    このツール一式を GitHub の最新版に更新します。
+    他社提供版では通常版の更新を停止します。配布元が確認した専用 ZIP を使用してください。
 
 .DESCRIPTION
-    ZIP の取得・展開・上書きを自動化します。ネットワークによっては ZIP の配信元
-    (codeload.github.com) が遮断されていることがあるため、その場合は
-    ファイルを 1 つずつ取得する方式へ自動で切り替えます。
-
-      方式 zip   : ZIP をまとめて取得 (速い。既定でまずこちらを試す)
-      方式 files : 同梱の一覧（取得できない場合は GitHub API）から個別取得
-                   (ZIP が遮断されている環境でも通ることが多い)
-
-    端末ごとの設定ファイル (display-config.json / field-disk.conf /
-    cpu-partition.json / cpu-apps.json / tools\ など) は GitHub 側に無いため、
-    上書きされず、そのまま残ります。
-
-.EXAMPLE
-    update.cmd をダブルクリック     # いちばん簡単
-    .\update.ps1                    # 最新版に更新 (zip → files の順で試す)
-    .\update.ps1 -Check             # 更新される内容だけ確認 (変更しない)
-    .\update.ps1 -Method files      # 個別取得を明示 (ZIP が遮断されている環境)
-    .\update.ps1 -Diagnose          # どの取得先に到達できるか調べる
-
-.NOTES
-    管理者権限は不要です。
+    通常版の上書きで TPM 保護を失わないよう、既定の更新と提供版への更新を拒否します。
+    別の場所で個別のリポジトリとリビジョンを指定した場合だけ従来の取得処理を使用できます。
 #>
 [CmdletBinding()]
 param(
-    [string]$Repo   = "Mitsunori0717/double-os-boot",
-    [string]$Branch = "claude/windows-linux-dual-boot-lwgj28",
-    # 取得するコミット (省略時はブランチの最新)。
+    [string]$Repo = "",
+    # 取得するリビジョンを指定。
     # GitHub の配信キャッシュで古い内容が返るときは、コミット ID を指定すると確実
     [string]$Ref = "",
     [ValidateSet("auto", "zip", "files")]
@@ -41,6 +21,13 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+if (-not $Repo -or -not $Ref -or
+    $Repo -eq 'Mitsunori0717/double-os-boot' -or
+    (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'console\backup\customer_keys.py')) -or
+    (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'console\backup\company-id.txt'))) {
+    throw 'TPM 保護を維持するため、他社提供版では通常版への更新を停止しています。提供元の確認済み専用 ZIP を使用してください。'
+}
 
 # 古い既定のままだと GitHub に接続できない環境があるため明示する
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -56,7 +43,6 @@ if (-not $Token -and (Test-Path $TokenFile)) {
 }
 if ($Token) { $UA["Authorization"] = "token $Token" }
 
-if (-not $Ref) { $Ref = $Branch }
 $BranchEnc = [uri]::EscapeDataString($Ref)
 # ZIP も -Ref に従う。コミット ID (40 桁の 16 進) は archive/<sha>.zip、
 # ブランチ名 (/ を含むことがある) は archive/refs/heads/<branch>.zip で取得する

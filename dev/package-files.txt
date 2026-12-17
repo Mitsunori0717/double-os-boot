@@ -160,3 +160,12 @@ dev/tests/test_prepared_mbr.py
 dev/tests/test_restic_pipeline.py
 dev/tests/test_xfs_blocks.py
 start.cmd
+console/backup/customer-tpm.ps1
+console/backup/customer_keys.py
+dev/tests/smoke_customer_tpm.py
+dev/tests/test_customer_keys.py
+dev/tests/test_company_recovery.py
+dev/tests/test_customer_package.py
+dev/tools/company_recovery.py
+dev/tools/customer_package.py
+dev/docs/CUSTOMER-TPM.md

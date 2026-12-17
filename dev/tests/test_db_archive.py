@@ -107,8 +107,7 @@ class DatabaseTests(unittest.TestCase):
                 with db_reader.open_reader(temp):
                     self.fail('unexpected import')
 
-    @unittest.skipUnless(sys.platform == 'win32', 'Windows export semantics')
-    def test_export_never_overwrites_and_removes_partial(self):
+    def test_verify_does_not_publish_plaintext(self):
         raw, info = create()
         class Fake:
             def dump(self, sid, filename):
@@ -116,17 +115,13 @@ class DatabaseTests(unittest.TestCase):
             def report(self, fields):
                 self.last = fields
         with tempfile.TemporaryDirectory() as home:
-            store=Fake()
-            store.home=Path(home)
-            store.repo=store.home/'repo'
-            store.raw=raw
-            target=store.home/'out.tar'
-            sid='ab'*32
-            self.assertEqual(db.export_tar(store,sid,str(target)), info)
-            self.assertEqual(target.read_bytes(),raw)
-            with self.assertRaises(ValueError):
-                db.export_tar(store,sid,str(target))
-            store.raw=raw[:-512]
-            with self.assertRaises((ValueError,tarfile.TarError)):
-                db.export_tar(store,sid,str(target.with_name('bad.tar')))
-            self.assertEqual(list(store.home.iterdir()),[target])
+            store = Fake()
+            store.home = Path(home)
+            store.raw = raw
+            sid = 'ab'*32
+            self.assertEqual(db.verify(store, sid), info)
+            self.assertFalse(hasattr(db, 'export_tar'))
+            store.raw = raw[:-512]
+            with self.assertRaises((ValueError, tarfile.TarError)):
+                db.verify(store, sid)
+            self.assertEqual(list(store.home.iterdir()), [])

@@ -199,9 +199,4 @@ def main():
 
 
 if __name__ == '__main__':
-    try:
-        main()
-    except (EOFError, KeyboardInterrupt):
-        sys.exit('移行を中止しました。')
-    except Exception as exc:
-        sys.exit(f'移行処理に失敗しました。{exc}')
+    sys.exit('Legacy transfer is disabled in the TPM customer edition.')

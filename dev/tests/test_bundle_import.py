@@ -1,22 +1,17 @@
 """Only artificial files and an in-memory disk, never Windows physical drives."""
-from contextlib import nullcontext
 import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parents[1] / 'console' / 'backup'), str(HERE)]
-import bundle_export
 import bundle_import as reader
-import repository
-from test_image_stream import MemoryDisk
 
 SID, ID, DIGEST = ('a' * 64, 'b' * 64, 'd' * 64)
 
@@ -78,71 +73,13 @@ class RecoveryFolder(unittest.TestCase):
                 reader.preview(self.kit)
             temp.rename(path)
 
-    @unittest.skipUnless(os.getenv('EDGEBOX_TEST_RESTIC'), 'Optional verified restic fixture')
-    def test_independent_copy_after_move_then_restore_to_memory(self):
-        # Exercise both command paths after removing all dependency on the old repository.
-        appdata = os.environ.get('LOCALAPPDATA')
-        if appdata:
-            self.addCleanup(os.environ.__setitem__, 'LOCALAPPDATA', appdata)
-        else:
-            self.addCleanup(os.environ.pop, 'LOCALAPPDATA', None)
-        os.environ['LOCALAPPDATA'] = str(self.root)
-        home = self.root / 'EdgeBoxBackup'
-        (home / 'tool').mkdir(parents=True)
-        shutil.copyfile(os.environ['EDGEBOX_TEST_RESTIC'], home / 'tool' / repository.BINARY)
-        src = repository.Repository(home / 'config.json', (str(self.root / 'source'), 'Used'))
-        disk = MemoryDisk()
-        disk.info.update(SerialNumber='fake-original', UniqueId='fake-id')
-        image, reports, digest = disk.capture('Used')
-        proc = subprocess.run([src.exe, 'backup', '--json', '--stdin', '--tag', repository.TAG,
-                               '--stdin-filename', repository.IMAGE], env=src.env, input=image,
-                              capture_output=True, check=True)
-        sid = json.loads(proc.stdout.splitlines()[-1])['snapshot_id']
-        receipt = dict(reports[-1], snapshot=sid, mode='Used', verified=True,
-                       repositoryId=src.cfg['RepositoryId'])
-        (home / (sid + '.json')).write_text(json.dumps(receipt), encoding='utf8')
-        out = self.root / 'out'
-        record = bundle_export.create(src.path, sid, out)
-        src.repo.rename(self.root / 'unavailable')
-        orig = src.key.read_bytes(), src.path.read_bytes()
-        moved = self.root / '移動先 100% & SSD'
-        out.rename(moved)
-        copied = record['snapshot']
-        with patch.object(reader, 'BINARY_HASH', repository.BINARY_HASH):
-            args = (moved, record['repositoryId'], copied, digest)
-            result = reader.stage(*args)
-            self.assertEqual(reader.stage(*args), result)
-        repo = repository.Repository(result['config'])
-        self.assertEqual(repo.key, moved / 'RecoveryCode.txt')
-        self.assertFalse((repo.home / 'repository.key').exists())
-        self.assertEqual(repo.verify(copied)['digest'], digest)
-        self.assertEqual(orig, (src.key.read_bytes(), src.path.read_bytes()))
-        self.assertNotEqual(repo.home, home)
-        self.assertIn('restore.cmd', [p.name for p in moved.iterdir()])
-        # A forged manifest cannot reach the first write, even after successful staging.
-        repo.cfg['FolderImage']['digest'] = '0' * 64
-        with patch.object(repository, 'PhysicalDisk') as physical, self.assertRaises(ValueError):
-            repo.restore(copied, {})
-        physical.assert_not_called()
-        repo.cfg['FolderImage']['digest'] = digest
-        spare = MemoryDisk(spare=True)
-        spare.flush = Mock()
-        target = dict(IsOffline=True, Size=disk.size, LogicalSectorSize=disk.sector, Number=-2,
-                      SerialNumber='fake-spare', UniqueId='fake-new')
-        # Restoring the entire Windows environment drops empty Git configuration values.
-        key = 'EDGEBOX_WRITE_CONFIRM'
-        if key in os.environ:
-            self.addCleanup(os.environ.__setitem__, key, os.environ[key])
-        else:
-            self.addCleanup(os.environ.pop, key, None)
-        os.environ[key] = copied + ':fake-spare'
-        with patch.object(repository, 'PhysicalDisk', return_value=nullcontext(spare)):
-            repo.restore(copied, target)
-        self.assertGreater(spare.writes, 0)
-        spare.flush.assert_called_once()
-        done = json.loads((repo.home / 'restored.json').read_text(encoding='utf8'))
-        self.assertEqual(done['digest'], digest)
-        self.assertEqual(done['spare'], target)
+
+class CustomerEntryPoint(unittest.TestCase):
+    def test_standalone_bundle_import_is_disabled(self):
+        tool = Path(__file__).resolve().parents[2] / 'console/backup/bundle_import.py'
+        result = subprocess.run([sys.executable, '-I', '-B', tool, '--help'], capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'Legacy transfer is disabled', result.stderr)
 
 
 if __name__ == '__main__':

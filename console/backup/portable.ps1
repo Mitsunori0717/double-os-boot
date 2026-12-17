@@ -28,6 +28,24 @@ function Get-PortableHost($Source,[switch]$Quiet) {
     [string]$computer.Name
 }
 
+# A failed disk may have been removed before step 7. Use the existing
+# same-host checks, never detach a drive or change the VM to make it eligible.
+function Test-ReplacementHost($Source) {
+    $vms=@(Get-VM -ErrorAction Stop)
+    if (@($vms | Where-Object Name -like 'EdgeBox-Isolated-*').Count) {
+        throw '以前の隔離試験 VM が残っています。'
+    }
+    $matched=@($vms | Where-Object { [string]$_.Id -eq $Source.VMId -or $_.Name -eq $Source.VMName })
+    if (!$matched.Count) { return $true }
+    if ($matched.Count -ne 1 -or [string]$matched[0].Id -cne $Source.VMId -or
+        $matched[0].Name -cne $Source.VMName -or $matched[0].State -ne 'Off' -or
+        $matched[0].Generation -ne 2 -or $matched[0].AutomaticStartAction -ne 'Nothing' -or
+        @(Get-VMHardDiskDrive -VM $matched[0] -ErrorAction Stop).Count) {
+        throw '元 VM の登録・停止・自動起動の無効化・ディスク未接続を確認してください。'
+    }
+    return $false
+}
+
 function Assert-PortableDisk($Expected,$Actual) {
     foreach ($key in 'Number','SerialNumber','UniqueId','Size','LogicalSectorSize') {
         if ([string]::IsNullOrWhiteSpace([string]$Expected.$key) -or
@@ -40,7 +58,7 @@ function Read-PortableReceipt($Plan,$Image) {
     if (!(Test-Path -LiteralPath $receiptFile -PathType Leaf)) { throw '読み戻し検証済みの復元完了記録がありません。' }
     $done=Get-Content -LiteralPath $receiptFile -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($done.snapshot -cne $Plan.Snapshot -or $done.digest -cne $Image.digest -or $Plan.Digest -cne $Image.digest) {
-        throw '別 PC への復元記録と物理バックアップの検証結果が一致しません。'
+        throw '緊急復旧の復元記録と物理バックアップの検証結果が一致しません。'
     }
     foreach ($key in 'VMId','VMName','DiskGuid','UniqueId','SerialNumber','Size','LogicalSectorSize','Generation','MemoryStartup','ProcessorCount') {
         if (!$Image.header.source.$key -or [string]$done.source.$key -cne [string]$Image.header.source.$key) {
@@ -71,12 +89,12 @@ function Start-PortableTrial($Plan,$Image) {
     $done=Read-PortableReceipt $Plan $Image
     $source=$Image.header.source
     Write-Warning "復元先は予備 SSD $($done.spare.SerialNumber) です。起動すると SSD の内容が変わります。"
-    Write-Warning '正規の移設専用です。元の PC が停止していることを確認し、元 VM と同時に運用しないでください。'
+    Write-Warning '元の環境が停止していることを確認し、元 VM と同時に運用しないでください。'
     Write-Warning '単一の固定仮想 NIC は保存済みのアドレスを引き継ぎます。仮想スイッチや LAN には接続しません。'
     Confirm-PortableStep 'SOURCEOFF'
     Confirm-PortableStep 'BOOT'
     if ((Get-PortableHost $source -Quiet) -cne $Plan.Computer) { throw '復元先の PC が変わりました。' }
-    $trial=Start-SpareBootTest -Source $source -DiskNumber $done.spare.Number -SerialNumber $done.spare.SerialNumber -UniqueId $done.spare.UniqueId -NewHost
+    $trial=Start-SpareBootTest -Source $source -DiskNumber $done.spare.Number -SerialNumber $done.spare.SerialNumber -UniqueId $done.spare.UniqueId -NewHost:($Plan.NewHost)
     if ($trial.State -ne 'Running' -or $trial.VMName -notmatch '\AEdgeBox-Isolated-[a-f0-9]{32}\z' -or
         !$trial.VMId -or $trial.VMId -eq $source.VMId -or $trial.DiskNumber -ne $done.spare.Number) {
         throw '作成した隔離 VM の登録を確認できません。Hyper-V マネージャーで状態を確認してください。'
@@ -111,35 +129,37 @@ function Invoke-PortableRecovery {
                 throw 'この PC での復元記録と保存 ID が一致しません。'
             }
             $selected=$plan.Snapshot
-        } elseif ($Action -notin 'PortableCandidates','PortableRestore') { throw '別 PC の復旧操作を指定してください。' }
+        } elseif ($Action -notin 'PortableCandidates','PortableRestore') { throw '緊急復旧の操作を指定してください。' }
         if ($selected -cnotmatch '\A[0-9a-f]{64}\z') { throw '物理バックアップの保存 ID を 64 桁で指定してください。' }
         $image=Get-VerifiedImage $selected
         if ($image.digest -cnotmatch '\A[0-9a-f]{64}\z') { throw '物理バックアップの検証記録を確認できません。' }
         $source=$image.header.source
         $localName=Get-PortableHost $source
+        $newHost=Test-ReplacementHost $source
+        if (!$newHost) { Write-Warning '元 VM が停止・切断済みです。元 VM の設定を変更せず予備 SSD を使用します。' }
         if ($Action -eq 'PortableBoot') {
-            if ($localName -cne $plan.Computer) { throw '復元記録の PC が一致しません。' }
+            if ($localName -cne $plan.Computer -or $plan.NewHost -isnot [bool] -or $plan.NewHost -ne $newHost) { throw '復元記録の PC が一致しません。' }
             Start-PortableTrial $plan $image
             return
         }
-        $candidate=Get-SpareCandidate -Source $source -NewHost
+        $candidate=Get-SpareCandidate -Source $source -NewHost:$newHost
         Write-Host "バックアップ元  $($source.VMName)    元 SSD  $($source.SerialNumber)"
         $candidate | Format-List Number,FriendlyName,SerialNumber,Size,LogicalSectorSize,IsOffline,Ready,Reason | Out-Host
         if ($Action -eq 'PortableCandidates') { return }
         if (!$diskSelected -or $candidate.Number -ne $DiskNumber) { throw '確認した予備 SSD のディスク番号を指定してください。' }
-        Write-Warning '故障などで元 PC を使用できず、別の PC に正規に移設する場合に限り続けてください。'
-        Confirm-PortableStep 'NEWHOST'
+        Write-Warning '元の環境が停止しており、この PC での復旧が許可されている場合に限り続けてください。'
+        if ($newHost) { Confirm-PortableStep 'NEWHOST' } else { Confirm-PortableStep 'SAMEHOST' }
         if (!$candidate.Ready) {
             Write-Warning "予備 SSD $($candidate.SerialNumber) をオフラインにします。"
             Confirm-PortableStep 'PREPARE'
-            $null=Prepare-SpareCandidate -Source $source -DiskNumber $DiskNumber -SerialNumber $candidate.SerialNumber -UniqueId $candidate.UniqueId -NewHost
+            $null=Prepare-SpareCandidate -Source $source -DiskNumber $DiskNumber -SerialNumber $candidate.SerialNumber -UniqueId $candidate.UniqueId -NewHost:$newHost
         }
-        $ready=Get-SpareCandidate -Source $source -DiskNumber $DiskNumber -NewHost
+        $ready=Get-SpareCandidate -Source $source -DiskNumber $DiskNumber -NewHost:$newHost
         Assert-PortableDisk $candidate $ready
         Write-Warning "ディスク $DiskNumber $($ready.FriendlyName) $($ready.Size) バイトを上書きします。元に戻せません。"
         Confirm-PortableStep ("ERASE "+$ready.SerialNumber)
         if ((Get-PortableHost $source -Quiet) -cne $localName) { throw '復元先の PC が変わりました。' }
-        $spare=Get-SpareCandidate -Source $source -DiskNumber $DiskNumber -NewHost
+        $spare=Get-SpareCandidate -Source $source -DiskNumber $DiskNumber -NewHost:$newHost
         Assert-PortableDisk $ready $spare
         # A successful readback creates restored.json. An interruption cannot
         # reuse an earlier receipt, even for the same snapshot and spare.
@@ -148,7 +168,7 @@ function Invoke-PortableRecovery {
                 [IO.File]::Move($prior,($prior+'.previous-'+[guid]::NewGuid().ToString('N')))
             }
         }
-        $plan=[ordered]@{Version=1;Computer=$localName;Snapshot=$selected;Digest=$image.digest;Spare=$spare}
+        $plan=[ordered]@{Version=1;Computer=$localName;NewHost=$newHost;Snapshot=$selected;Digest=$image.digest;Spare=$spare}
         $file=[IO.File]::Open($planFile,'CreateNew','Write','None')
         try {
             $bytes=[Text.Encoding]::UTF8.GetBytes(($plan | ConvertTo-Json -Depth 8))
@@ -167,7 +187,7 @@ function Invoke-PortableRecovery {
             $env:EDGEBOX_WRITE_CONFIRM=$previousConfirmation
         }
         $null=Read-PortableReceipt $plan $image
-        Write-Host '読み戻し照合に成功しました。別 PC の隔離起動を試せます。' -ForegroundColor Green
+        Write-Host '読み戻し照合に成功しました。隔離起動を試せます。' -ForegroundColor Green
     } finally {
         $guard.ReleaseMutex()
         $guard.Dispose()

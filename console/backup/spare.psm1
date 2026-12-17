@@ -68,7 +68,7 @@ function Get-SpareOwners {
     if (!$NewHost -and !$original) { throw '交換準備を済ませた元の VM が見つかりません。' }
     # A newly installed host may have no tasks directly in the root folder.
     $active=@(Get-ScheduledTask -ErrorAction Stop | Where-Object {
-        ($_.TaskName -in 'CpuPartition-Boot','CpuPartition-Pin','EdgeBox-Display-Kiosk','EdgeBox-PhysicalBackup' -or
+        ($_.TaskName -in 'CpuPartition-Boot','CpuPartition-Pin','EdgeBox-Display-Kiosk','EdgeBox-PhysicalBackup','EdgeBox-CustomerPhysicalBackup' -or
             ($Prepared -and $_.TaskName -eq 'EdgeBox-Setup-Resume')) -and $_.State -ne 'Disabled'
     })
     if ($Prepared -and $active.Count) {

@@ -3,7 +3,6 @@ import io
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,7 +12,6 @@ from unittest.mock import Mock, patch
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parents[1] / 'console' / 'backup'), str(HERE)]
 import transfer
-from test_image_stream import MemoryDisk
 
 SECRET = 'Edge-test!%21-Test#55'
 SID = '9' * 64
@@ -143,50 +141,11 @@ function Get-Acl($LiteralPath) {
             with self.assertRaises(ValueError):
                 transfer.export_snapshot(self.config, source.repo / 'nested', SID)
 
-    @unittest.skipUnless(os.name == 'nt' and os.getenv('EDGEBOX_TEST_RESTIC'), 'Optional Windows restic binary')
-    @patch.object(transfer, 'require_private_home')
-    def test_real_copy(self, acl_check):
-        state = self.root / 'source'
-        (state / 'tool').mkdir(parents=True)
-        for directory in (state, self.home):
-            shutil.copyfile(os.environ['EDGEBOX_TEST_RESTIC'], directory / 'tool' / transfer.BINARY)
-        source = transfer.Repository(state / 'config.json', (str(self.root / 'original'), 'Used'))
-        disk = MemoryDisk()
-        self.assertLess(disk.info['DiskNumber'], 0)
-
-        def store():
-            image, _, digest = disk.capture('Used')
-            proc = subprocess.run([source.exe, 'backup', '--json', '--stdin', '--tag', transfer.TAG,
-                                   '--stdin-filename', transfer.IMAGE], env=source.env, input=image,
-                                  capture_output=True, check=True)
-            return json.loads(proc.stdout.splitlines()[-1])['snapshot_id'], digest
-
-        first, digest = store()
-        disk.data[128] ^= 1
-        second, _ = store()
-        self.assertNotEqual(first, second)
-        with patch.object(transfer, 'ask_password', return_value=SECRET):
-            result = transfer.export_snapshot(source.path, self.target, first)
-        self.assertEqual(result['digest'], digest)
-        self.assertEqual(result['sourceSnapshot'], first)
-        self.assertNotEqual(result['repositoryId'], source.cfg['RepositoryId'])
-        self.assertFalse((self.home / 'repository.key').exists())
-        self.assertNotIn(SECRET, json.dumps(result))
-        self.assertEqual(len(json.loads(source.run('snapshots', '--json'))), 2)
-        with patch.object(transfer, 'ask_password', return_value=SECRET + 'x'), self.assertRaises(ValueError):
-            transfer.import_snapshot(self.config, self.target)
-        self.assertFalse(self.config.exists())
-        self.assertFalse((self.home / 'repository.key').exists())
-        with patch.object(transfer, 'ask_password', return_value=SECRET):
-            imported = transfer.import_snapshot(self.config, self.target, result['snapshot'])
-        self.assertEqual(imported['digest'], digest)
-        self.assertNotIn(SECRET, self.config.read_text(encoding='utf-8'))
-        connected = transfer.Repository(self.config)
-        connected.check()
-        self.assertEqual(transfer.physical_snapshot(connected), result['snapshot'])
-        self.assertEqual(transfer.read_image(connected, result['snapshot'])['digest'], digest)
-        self.assertNotEqual(source.key.read_bytes(), connected.key.read_bytes())
-        self.assertEqual(acl_check.call_count, 3)
+    def test_standalone_transfer_is_disabled(self):
+        tool = Path(__file__).resolve().parents[2] / 'console/backup/transfer.py'
+        result = subprocess.run([sys.executable, '-I', '-B', tool, '--help'], capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'Legacy transfer is disabled', result.stderr)
 
 
 if __name__ == '__main__':

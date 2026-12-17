@@ -19,6 +19,8 @@ console/backup/bundle_export.py
 console/backup/bundle_import.py
 console/backup/capacity.py
 console/backup/console.ps1
+console/backup/customer-tpm.ps1
+console/backup/customer_keys.py
 console/backup/db_archive.py
 console/backup/db_btrfs.py
 console/backup/db_reader.py
@@ -79,12 +81,14 @@ console/windows-host/vm-shutdown.psm1
 dev/CHANGELOG.md
 dev/README.md
 dev/VALIDATION.md
+dev/docs/CUSTOMER-TPM.md
 dev/docs/EDGE-BOX-RESTORE-HANDOFF.md
 dev/docs/FRESH-INSTALL.md
 dev/docs/HARDWARE-ACCEPTANCE.md
 dev/package-files.txt
 dev/release.json
 dev/tests/run-all.ps1
+dev/tests/smoke_customer_tpm.py
 dev/tests/test-backup-console.ps1
 dev/tests/test-backup-folder.ps1
 dev/tests/test-backup-portable.ps1
@@ -97,6 +101,9 @@ dev/tests/test_btrfs_blocks.py
 dev/tests/test_bundle_export.py
 dev/tests/test_bundle_import.py
 dev/tests/test_capacity.py
+dev/tests/test_company_recovery.py
+dev/tests/test_customer_keys.py
+dev/tests/test_customer_package.py
 dev/tests/test_db_archive.py
 dev/tests/test_db_btrfs.py
 dev/tests/test_deploy_lists.py
@@ -116,6 +123,8 @@ dev/tests/test_updater.py
 dev/tests/test_xfs_blocks.py
 dev/tools/check-recovery-folder.cmd
 dev/tools/check-restore-ssd.cmd
+dev/tools/company_recovery.py
+dev/tools/customer_package.py
 dev/tools/package.py
 dev/tools/repair-04-lan.cmd
 dev/tools/update-empty-mbr.cmd

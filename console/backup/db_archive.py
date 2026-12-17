@@ -232,8 +232,8 @@ def emit(store, read, source, deadline):
 
 
 class CheckedStream:
-    def __init__(self, src, target):
-        self.src, self.target = src, target
+    def __init__(self, src):
+        self.src = src
         self.tail = b''
         self.count = 0
 
@@ -241,18 +241,16 @@ class CheckedStream:
         b = self.src.read(n)
         self.tail = (self.tail + b)[-1024:]
         self.count += len(b)
-        if self.target is not None and self.target.write(b) != len(b):
-            raise OSError('Short export write')
         return b
 
 
-def verify(store, sid, target=None):
+def verify(store, sid):
     path = store.home / (snapshot_id(sid) + '.json')
     info = json.loads(read_json(path)) if path.is_file() else None
     if info:
         require(info['snapshot'] == sid and info['mode'] == 'Databases', 'Not a database snapshot')
     with store.dump(sid, NAME) as f:
-        stream = CheckedStream(f, target)
+        stream = CheckedStream(f)
         result = audit(stream)
         require(not stream.read(1) and stream.tail == bytes(1024), 'Truncated or trailing database data')
     if info:
@@ -263,37 +261,11 @@ def verify(store, sid, target=None):
     return result
 
 
-def export_tar(store, sid, dest):
-    require(re.fullmatch(r'[a-zA-Z]:\\[^:<>|?*"\x00-\x1f]+\.tar', dest, re.I),
-            'Specify a new .tar file on a local drive')
-    to = Path(dest)
-    require(to.parent.is_dir() and not to.exists() and '..' not in to.parts and not to.is_reserved()
-            and not to.resolve().is_relative_to(store.repo.resolve()), 'Unsafe export location')
-    # A failed copy is never published under the requested file name.
-    partial = to.with_suffix('.' + os.urandom(12).hex() + '.partial')
-    with partial.open('xb') as f:
-        try:
-            result = verify(store, sid, f)
-            f.flush()
-            os.fsync(f.fileno())
-        except BaseException:
-            f.close()
-            partial.unlink()
-            raise
-    try:
-        os.rename(partial, to)  # Windows: fails if to exists
-    except BaseException:
-        partial.unlink()
-        raise
-    return result
-
-
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('action', choices=['setup','preflight','capture','emit','list','verify','export'])
+    ap.add_argument('action', choices=['setup','preflight','capture','emit','list','verify'])
     ap.add_argument('--config', required=True)
     ap.add_argument('--snapshot')
-    ap.add_argument('--output')
     args = ap.parse_args()
     store = Repository(args.config)
     action = args.action
@@ -319,9 +291,7 @@ def main():
     elif action == 'list':
         store.snapshots(TAG)
     else:
-        result = (export_tar(store, args.snapshot, args.output) if action == 'export'
-                  else verify(store, args.snapshot))
-        print(json.dumps(result))
+        print(json.dumps(verify(store, args.snapshot)))
 
 
 if __name__ == '__main__':

@@ -70,7 +70,7 @@ function Reset-Fixture([switch]$Ready) {
     $script:tasks=@(
         [pscustomobject]@{TaskName='CpuPartition-Boot';State='Ready'},
         [pscustomobject]@{TaskName='EdgeBox-Display-Kiosk';State='Disabled'},
-        [pscustomobject]@{TaskName='EdgeBox-PhysicalBackup';State='Ready'},
+        [pscustomobject]@{TaskName='EdgeBox-CustomerPhysicalBackup';State='Ready'},
         [pscustomobject]@{TaskName='Other';State='Ready'}
     )
     $script:spareDisk=[pscustomobject]@{
@@ -79,7 +79,7 @@ function Reset-Fixture([switch]$Ready) {
     $script:marker=[pscustomobject]@{
         Version=2;DriveId=$driveId;WriteStarted=$false
         Source=$original.PSObject.Copy(); Snapshot=$sid; Digest=$hash; Auto=$automatic
-        Tasks=@('CpuPartition-Boot','EdgeBox-PhysicalBackup'); Phase='ready'; Created=[DateTime]::UtcNow.ToString('o')
+        Tasks=@('CpuPartition-Boot','EdgeBox-CustomerPhysicalBackup'); Phase='ready'; Created=[DateTime]::UtcNow.ToString('o')
     }
     $script:done=[pscustomobject]@{source=$source.PSObject.Copy(); snapshot=$sid; digest=$hash; spare=$spareDisk}
     $script:fault=''
@@ -281,6 +281,12 @@ try {
     $original.State='Saved'
     Run-Step PrepareSwap -Reject '不確実'
     $original.State='Running'
+    $script:tasks += [pscustomobject]@{TaskName='EdgeBox-PhysicalBackup';State='Running'}
+    Run-Step PrepareSwap -Reject 'タスク'
+    Reset-Fixture
+    $tasks[2].State='Running'
+    Run-Step PrepareSwap -Reject 'タスク'
+    Reset-Fixture
     $tasks[0].State='Running'
     Run-Step PrepareSwap -Reject 'タスク'
     foreach ($key in 'VMId','VMName','DiskGuid','UniqueId','SerialNumber','Size','LogicalSectorSize') {

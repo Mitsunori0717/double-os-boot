@@ -102,12 +102,15 @@ function Register-ScheduledTask {
 }
 function Unregister-ScheduledTask {
     param($TaskPath,$TaskName,[switch]$Confirm)
-    if ($TaskPath -ne '\' -or $TaskName -ne 'EdgeBox-PhysicalBackup') { throw 'Unexpected task' }
+    if ($TaskPath -ne '\' -or $TaskName -ne 'EdgeBox-CustomerPhysicalBackup') { throw 'Unexpected task' }
     $script:removed++;$script:existing=$null
 }
 
 $configFile='C:\Backup data\Edge Box\settings.json'
 $preview=& $schedule
+$script:existing=[pscustomobject]@{TaskName='EdgeBox-PhysicalBackup';State='Ready'}
+Check (!(& $schedule -Action Remove).Registered -and $script:existing -and !$script:removed) 'leave original edition task alone'
+$script:existing=$null
 Check ($preview.Preview -and -not $preview.AllowStop -and $preview.Day -eq 'Sunday' -and $script:registered -eq 0) 'default preview'
 $monthlyPreview=& $schedule -Day Monthly -At 02:00 -Config $configFile
 Check ($monthlyPreview.Preview -and $monthlyPreview.Trigger.Contains('毎月1日 02:00') -and
@@ -164,7 +167,7 @@ Check ($script:existing.Trigger.Daily -and $script:existing.Actions[0].Arguments
 & {
     $fixturePath='C:\double-os-boot\console\backup'
     $root='C:\double-os-boot'
-    $request=@{Action='Protect';Config='C:\Private\EdgeBoxBackup\config.json'}
+    $request=@{Action='Protect';Config='C:\Private\EdgeBoxCustomerBackup\config.json'}
     $dirRules='D:AI(A;OICIID;FA;;;BA)(A;OICIID;FA;;;SY)(A;OICIID;0x1200a9;;;BU)(A;ID;0x1301bf;;;AU)(A;OICIIOID;SDGXGWGR;;;AU)'
     $fileRules='D:AI(A;ID;FA;;;BA)(A;ID;FA;;;SY)(A;ID;0x1200a9;;;BU)(A;ID;0x1301bf;;;AU)'
     $operatorSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -215,7 +218,7 @@ Check ($script:existing.Trigger.Daily -and $script:existing.Actions[0].Arguments
     $fixturePath='C:\Other\console\backup'
     Refuses { & $schedule @request } 'no other installs'
     $fixturePath="$root\console\backup"
-    Refuses { & $schedule -Action Protect -Config "$root\EdgeBoxBackup\config.json" } 'external config required'
+    Refuses { & $schedule -Action Protect -Config "$root\EdgeBoxCustomerBackup\config.json" } 'external config required'
     $script:protected=$false
     Refuses { & $schedule @request } 'secure backup destination required'
     $script:protected=$true
@@ -252,7 +255,7 @@ Check ($script:existing.Trigger.Daily -and $script:existing.Actions[0].Arguments
     $done=& $schedule @request
     Check ($done.Protected -and $done.Path -eq $root -and $fx.Writes -eq 1 -and $done.Backup -eq $fx.Destination) 'one root ACL change'
     Check ($fx.Saved.Dacl -ceq $dirRules -and $fx.Saved.Path -eq $root -and
-        $done.Backup -like 'C:\Private\EdgeBoxBackup\project-dacl-*.json') 'DACL saved outside root'
+        $done.Backup -like 'C:\Private\EdgeBoxCustomerBackup\project-dacl-*.json') 'DACL saved outside root'
     Check ($fx.Applied.StartsWith('D:P') -and -not $fx.Applied.Contains(';;;AU)') -and
         $fx.Applied.Contains("(A;OICI;0x1301bf;;;$operatorSid)") -and $fx.Applied.Contains('(A;OICI;0x1200a9;;;BU)') -and
         $fx.Applied.Contains('(A;OICI;FA;;;BA)') -and $fx.Applied.Contains('(A;OICI;FA;;;SY)')) 'only requested access'
@@ -265,7 +268,7 @@ Check ($script:existing.Trigger.Daily -and $script:existing.Actions[0].Arguments
 
 # An already existing physical task can be queried and removed without selecting a mode.
 $legacy=$script:existing
-$legacy.Description='EdgeBox-PhysicalBackup/v1 Edge Box 物理バックアップ  Daily 00:00  AllowStop=True'
+$legacy.Description='EdgeBox-CustomerPhysicalBackup/v1 Edge Box 物理バックアップ  Daily 00:00  AllowStop=True'
 $legacy.Actions[0].Arguments='-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "'+
     $fixturePath+'\edge-backup.ps1" -Action Backup -Config "'+$configFile+'" -ScheduledAt 00:00 -AllowStop'
 $status=& $schedule -Action Status -DatabaseOnly
@@ -277,7 +280,7 @@ Check ($script:checkedAction -ceq 'DbPreflight' -and !$script:existing -and $scr
 $script:preflightOK=$true
 $db=& $schedule @configured -DatabaseOnly -AllowStop
 Check ($db.Registered -and $db.DatabaseOnly -and $db.AllowStop -and $db.BackupAction -ceq 'DbBackup' -and
-    $db.Description.Contains('DB') -and $db.TaskName -eq 'EdgeBox-PhysicalBackup' -and
+    $db.Description.Contains('DB') -and $db.TaskName -eq 'EdgeBox-CustomerPhysicalBackup' -and
     $script:checkedAction -ceq 'DbPreflight' -and
     $script:existing.Actions[0].Arguments.EndsWith('-Action DbBackup -Config "'+$configFile+'" -ScheduledAt 04:37 -AllowStop')) 'database registration with explicit stop'
 Refuses { & $schedule @configured } 'physical cannot replace database'
