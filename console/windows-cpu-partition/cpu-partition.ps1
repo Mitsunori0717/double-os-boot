@@ -387,6 +387,44 @@ function Invoke-CpuGroups([string]$Exe, [string[]]$CgArgs) {
     [pscustomobject]@{ Ok = ($LASTEXITCODE -eq 0); ExitCode = $LASTEXITCODE; Output = $out }
 }
 
+# minroot 後に Windows が列挙できるのはホスト用 CPU だけ。
+# 実行中のハイパーバイザーから取得した表で、ゲストの全 LP が独立した物理コアかを確認する。
+function Test-GuestCoresExclusive([string]$Table, [int[]]$HostArr, [int[]]$GuestArr) {
+    $lines = @($Table -split '\r?\n' | Where-Object { $_.Trim() })
+    if (-not $HostArr.Count -or -not $GuestArr.Count -or
+        $lines.Count -ne (2 + $HostArr.Count + $GuestArr.Count) -or
+        $lines[0] -notmatch '^\s*LpIndex\s+NodeNumber\s+PackageId\s+CoreId\s+RootVpIndex\s*$' -or
+        $lines[1] -notmatch '^\s*-+\s+-+\s+-+\s+-+\s+-+\s*$') { return $false }
+    $cores = @{}
+    $seen = @{}
+    for ($i = 2; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -notmatch '^\s*(\d+)\s+\d+\s+(\d+)\s+(\d+)\s+(-?\d+)\s*$') { return $false }
+        $lp = [int]$Matches[1]
+        $key = '{0}/{1}' -f [int]$Matches[2], [int]$Matches[3]
+        $rootVp = [int]$Matches[4]
+        if ($seen.ContainsKey($lp) -or $lp -ge $lines.Count - 2) { return $false }
+        $seen[$lp] = $true
+        $guest = $lp -in $GuestArr
+        if ($guest -eq ($lp -in $HostArr)) { return $false }
+        if ($guest) {
+            if ($rootVp -ne -1) { return $false }
+        } elseif ($rootVp -ne $lp) { return $false }
+        # ゲストとホストの共有、ゲスト内の SMT 兄弟をどちらも拒否。
+        if ($cores.ContainsKey($key) -and ($guest -or $cores[$key])) { return $false }
+        $cores[$key] = $guest
+    }
+    return $true
+}
+
+function Test-ClassicGuestLayout([int[]]$HostArr, [int[]]$GuestArr) {
+    $settings = Get-BcdHvSettings
+    if ($settings.SchedulerType -ne 'core' -or $settings.RootProc -ne $HostArr.Count) { return $false }
+    $tool = Find-CpuGroupsExe
+    if (-not $tool) { return $false }
+    $live = Invoke-CpuGroups $tool @('GetCpuTopology')
+    return ($live.Ok -and (Test-GuestCoresExclusive $live.Output $HostArr $GuestArr))
+}
+
 # --- CpuGroups.exe の取得 (Microsoft Download Center)。戻り値: パス (取れなければ $null) ---
 function Get-CpuGroupsExe {
     $exe = Find-CpuGroupsExe
@@ -472,7 +510,7 @@ function Start-AfterMemoryChange($ExpectedVM) {
 # --- CPU グループを作り直して Edge Box を固定する (何度呼んでも同じ結果になる) ---
 # 所属と実際の LP の両方を確認する。変更は停止中だけ、他 VM の使うグループは変更しない。
 # 戻り値: @{ Bound = 成立したか; Message = 説明 }
-function Invoke-FullBind([string]$Exe, [int[]]$GuestArr, $VmObj) {
+function Invoke-FullBind([string]$Exe, [int[]]$GuestArr, $VmObj, [switch]$VerifyOnly) {
     if (-not $Exe) { return [pscustomobject]@{ Bound = $false; Message = "CpuGroups.exe がありません" } }
     if (-not $VmObj) {
         $names = @(Get-VM -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
@@ -491,7 +529,7 @@ function Invoke-FullBind([string]$Exe, [int[]]$GuestArr, $VmObj) {
         if ($cur -eq $GroupId -and $affinityMatches) {
             return [pscustomobject]@{ Bound = $true; Message = "Edge Box は CPU グループ (CPU $lpText) に固定済み" }
         }
-        if ([string]$VmObj.State -ne 'Off') {
+        if ($VerifyOnly -or [string]$VmObj.State -ne 'Off') {
             throw "CPU グループが計画と一致しません (所属=$cur / LpIndexes=$($group.Lps -join ',') / 計画=$expectedLps)。Edge Box を正常停止してから再適用してください。"
         }
         $VmObj = Get-FullPlanVM $VmObj -RequireOff
@@ -617,14 +655,19 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
         Save-FullPlan ([pscustomobject]@{HostLps=$HostArr;GuestLps=$GuestArr}) $vm2 $cfg2 $false
         $cfg2 = Get-SavedConfig
     }
-    $topo2 = Get-CpuTopology
     $schedNow2 = Get-HvSchedulerType
     $visibleLps = [Environment]::ProcessorCount
-    # SMT なしの CPU では core 指定でも classic として動作・報告される (仕様) ため同一視する
-    $schedOk = ($schedNow2 -eq $Scheduler) -or
-        ($Scheduler -eq "core" -and $schedNow2 -eq "classic" -and $topo2.SmtPerCore -eq 1)
+    $schedOk = ($schedNow2 -eq $Scheduler)
+    $layoutVerified = $false
+    if ($Scheduler -eq 'core' -and $schedNow2 -eq 'classic' -and $visibleLps -eq $wantRootProc) {
+        $layoutVerified = Test-ClassicGuestLayout $HostArr $GuestArr
+        $schedOk = $layoutVerified
+    }
     if (-not $schedOk -or $visibleLps -ne $wantRootProc) {
         $msg = "ハイパーバイザー設定が未反映 (スケジューラ=$schedNow2 期待=$Scheduler / Windows から見える論理 CPU=$visibleLps 期待=$wantRootProc)"
+        if ($visibleLps -eq $wantRootProc -and $schedNow2 -eq 'classic' -and $Scheduler -eq 'core') {
+            $msg = 'classic 動作中にゲスト物理コアの独立性を確認できません。BCD と CpuGroups.exe GetCpuTopology を確認してください。'
+        }
         Write-FullStatus @{ MinrootOk = $false; Bound = $false; Message = $msg; HostLps = $hostText; GuestLps = $guestText; Scheduler = $schedNow2; VisibleLps = $visibleLps }
         Write-PinLog "Full: $msg"
         if ($Interactive) {
@@ -635,7 +678,7 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
             if ($schedNow2 -eq "root") {
                 Write-Host "PC をまだ再起動していない場合は、再起動してください (再起動後は起動タスクが自動で完了します)。" -ForegroundColor Yellow
             } else {
-                Write-Host "再起動済みでこの表示の場合、この PC では minroot が効いていません。" -ForegroundColor Red
+                Write-Host $msg -ForegroundColor Red
                 Write-Host "  → .\cpu-partition.ps1 -Undo で戻したうえで、-Mode runtime をご利用ください。" -ForegroundColor Red
             }
         }
@@ -643,6 +686,20 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
     }
     Say "  反映を確認: スケジューラ=$schedNow2 / Windows は論理 $visibleLps 個に封じ込め済み" "Green"
     Say "  → Windows のプロセス・割り込みは CPU $hostText の外には出られません (isolcpus 相当)"
+
+    # ログオン・タイマー・手動適用が重なっても、同一起動で完了済みの処理を繰り返さない。
+    # 稼働中は所属と実 LP を再確認する。停止中の手動操作やバックアップの準備は尊重する。
+    if ($cfg2.GroupBound -and -not $cfg2.PendingReboot -and $cfg2.ManageVmStart -and -not $PrepareOnly -and
+        [string]$cfg2.LastVmStartBootId -eq (Get-EdgeBoxCpuHostBootId) -and
+        [string]$vm2.State -eq 'Running' -and [string]$vm2.AutomaticStartAction -eq 'Nothing' -and
+        [int](Get-VMProcessor -VM $vm2 -ErrorAction Stop).Count -eq $GuestArr.Count) {
+        $existing = Invoke-FullBind (Find-CpuGroupsExe) $GuestArr $vm2 -VerifyOnly
+        if ($existing.Bound) { return $true }
+    }
+    if ([string]$vm2.State -notin 'Running','Off') {
+        throw "Edge Box が状態遷移中のため CPU 設定を変更しません ($($vm2.State))。"
+    }
+    if ($layoutVerified) { Write-PinLog "Full: core 指定 / classic 動作、CPU $guestText の各物理コアは独立、Windows の割り当てなし" }
 
     # runtime 用の自動タスク・常駐は不要 (minroot が Windows を封じ込める)
     try { Unregister-ScheduledTask -TaskName $PinTaskName -Confirm:$false -ErrorAction Stop } catch { }
@@ -748,6 +805,7 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
             return $false
         }
         try {
+            $vm2 = Get-FullPlanVM $vm2 -RequireOff
             Start-VM -VM $vm2 -ErrorAction Stop
             $vm2 = Get-FullPlanVM $vm2
             if ([string]$vm2.State -ne 'Running') { throw 'Edge Box の Running 状態を確認できません。次回の確認で再試行します。' }
@@ -2005,8 +2063,31 @@ if (-not $bcdReady) {
 # ---- 第 2 段階: 再起動後の確認と Edge Box のコア固定 (起動タスクと同じ処理を手動で行う) ----
 Write-Host ""
 Write-Host "【第 2 段階】再起動後の反映確認と Edge Box のコア固定を行います。" -ForegroundColor Cyan
-Register-BootTask   # 旧版で登録されていない場合に備えて (再登録は無害)
-Save-FullPlan $plan $vm $cfg ([Environment]::ProcessorCount -ne $wantRootProc)
+# 起動タスクが健全で同じ VM の同じ計画なら、重複登録や起動履歴の初期化を避ける。
+# 前回の中断や実際の割り当てのずれは第 2 段階で再確認する。
+$samePlan = $false
+if ($vm -and $cfg.Mode -eq 'full' -and $cfg.ManageVmStart -and $cfg.VMName -eq $VMName -and
+    $cfg.VMId -eq [string]$vm.Id -and $cfg.Scheduler -eq $Scheduler -and
+    [string]$vm.AutomaticStartAction -eq 'Nothing' -and
+    ($cfg.HostLps -join ',') -eq ($plan.HostLps -join ',') -and
+    ($cfg.GuestLps -join ',') -eq ($plan.GuestLps -join ',')) {
+    $registered = Get-ScheduledTask -TaskName $BootTaskName -TaskPath '\' -ErrorAction SilentlyContinue
+    $samePlan = $registered -and $registered.Settings.Enabled -and
+        $registered.Settings.MultipleInstances -eq 'IgnoreNew' -and
+        $registered.Principal.UserId -in 'SYSTEM','S-1-5-18','NT AUTHORITY\SYSTEM' -and
+        @($registered.Actions).Count -eq 1 -and $registered.Actions[0].Execute -eq 'powershell.exe' -and
+        $registered.Actions[0].Arguments -eq ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $PSCommandPath + '" -BootApply -Quiet') -and
+        @($registered.Triggers | Where-Object { $_.Enabled -and $_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger' }).Count -eq 1
+}
+if (-not $samePlan) {
+    Register-BootTask
+    Save-FullPlan $plan $vm $cfg ([Environment]::ProcessorCount -ne $wantRootProc)
+} elseif ($cfg.PendingReboot -and [Environment]::ProcessorCount -ne $wantRootProc) {
+    Write-Host '同じ CPU 設定は保存済みです。再起動待ちのため再適用しません。' -ForegroundColor Yellow
+    exit 0
+} else {
+    Say '同じ CPU 設定と起動タスクを確認しました。再登録せず、実際の割り当てを確認します。' 'Cyan'
+}
 $bound = Invoke-FullStage2 $plan.HostLps $plan.GuestLps $true
 Write-PinLog "Apply(full) 第2段階: groupBound=$bound"
 
