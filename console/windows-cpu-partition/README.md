@@ -47,7 +47,7 @@ Windows クライアント版の Hyper-V には、コア固定の GUI も PowerS
 Restart-Computer                                                          # 再起動 → 以後は自動
 ```
 
-- ハイパーバイザーのスケジューラを **core** に切り替え (この CPU では classic として動作・報告されます。分離の効き目はスケジューラの種類に依りません)
+- 起動設定で **core** を指定します。実際の動作が **classic** の場合は、下記の検査でゲスト用の物理コアが独立していることを確認します。
 - **minroot** で Windows を先頭 20 論理 CPU に封じ込め (タスクマネージャーで見える CPU 数自体が 20 になる)
 - **CPU グループ** で Edge Box を CPU 16-27 に固定
 - 再起動後は起動タスク `CpuPartition-Boot` が **CPU グループを作成して Edge Box を固定し、そのあと Edge Box を起動**します。
@@ -95,6 +95,16 @@ Restart-Computer                                                          # 再�
 | Windows のプロセス → Edge Box 用コア | **構造的に不可能** | 載らない (常駐が固定し続ける) |
 | Windows のカーネル・割り込み → Edge Box 用コア | **構造的に不可能** | わずかに残る (通常 1% 未満) |
 | 戻し方 | `-Undo` + 再起動 | `-Undo` (即時) |
+
+### 再起動後に Edge Box が起動しないとき
+
+1. `cpu-full-status.json` の `Scheduler`、`MinrootOk`、`Bound` を確認します。Windows の見える CPU 数が計画と一致していても、ホストから隠れたコアの構成は分かりません。
+2. 起動設定が core で実際の動作が classic の場合、登録した Windows 用 CPU 数と BCD が一致することを確認します。そのうえで Microsoft 署名済みの `CpuGroups.exe GetCpuTopology` の結果を検査します。Windows の各 LP には同じ番号の RootVpIndex が必要です。ゲストの各 LP は RootVpIndex が -1 で、同じパッケージと物理コアの組を他の LP が使っていない場合に限って次へ進みます。共有、欠落、重複、不明な形式があれば起動を保留します。classic の動作は core に変わりません。
+3. ゲスト用の vCPU 数、グループの所属と LP 一覧、VM ID を検査してから起動します。異常時は `cpu-partition-log.txt` を確認してください。CPU 分割中は Hyper-V の自動起動を個別に有効にせず、起動タスク `CpuPartition-Boot` に任せてください。
+4. 複数の操作は共通のロックで順番に処理します。同じ割り当てと有効な起動タスクがあれば再登録を省きます。起動済みの VM は実際の割り当てを再確認し、重ねて起動しません。手動停止は同じ Windows 起動中に維持します。次の Windows 起動で再び検査します。
+5. BOX Operator のデバイスステータスとイベントデータベースで、対象ごとに新しいデータが保存されたことを確認します。
+
+Windows クライアントの標準サポート対象は root スケジューラです。詳細は [Microsoft のスケジューラ解説](https://learn.microsoft.com/windows-server/virtualization/hyper-v/manage/manage-hyper-v-scheduler-types) を参照してください。
 
 ## 設定コンソール (GUI) — 『CPU割り当て』
 
