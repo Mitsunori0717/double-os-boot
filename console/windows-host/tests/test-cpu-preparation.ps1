@@ -61,7 +61,7 @@ exit 0
     # Use real table parsing and binding functions with synthetic Hyper-V responses.
     $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'windows-cpu-partition/cpu-partition.ps1'),[ref]$null,[ref]$null)
     foreach ($f in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-                $n.Name -in @('Get-VmGroupId','Get-GuidsInText','Get-FullGroupState','Get-FullPlanVM','Invoke-FullBind','Invoke-FullStage2',
+                $n.Name -in @('Get-VmGroupId','Get-GuidsInText','Get-FullGroupState','Get-FullPlanVM','Invoke-FullBind','Invoke-FullStage2','Test-GuestCoresExclusive','Test-ClassicGuestLayout',
                     'ConvertTo-LpArray','Resolve-Plan','Assert-FullPlanTarget','Save-FullPlan','Start-AfterMemoryChange')},$false)) {
         # Extracted functions have no source path; keep optional I/O work inside the empty fixture.
         $definition=$f.Extent.Text.Replace('$PSScriptRoot','$cpu')
@@ -163,6 +163,28 @@ exit 0
     $cg.Current=$NullGroupId;$cg.ReplaceAfterBind=$true
     Check (-not (Invoke-FullBind 'fixture' @(1,2) $vm).Bound) 'same-name replacement cannot prove original VM binding'
 
+    # Hyper-V Core requested, Classic observed. Only a verified, independent guest layout is valid.
+    $validTable = "LpIndex NodeNumber PackageId CoreId RootVpIndex"+[char]10+"------- ---------- --------- ------ -----------"+[char]10+
+        (@('0 0 0 0 0','1 0 0 0 1','2 0 0 1 -1','3 0 0 2 -1') -join [char]10)
+    Check (Test-GuestCoresExclusive $validTable @(0,1) @(2,3)) 'hybrid topology with private guest cores'
+    foreach ($item in @('2 0 0 2 -1','2 0 0 0 -1','2 0 0 1 2','2 0 0 1 0','3 0 0 1 -1','4 0 0 1 -1','bad','')) {
+        Check (-not (Test-GuestCoresExclusive ($validTable.Replace('2 0 0 1 -1',$item)) @(0,1) @(2,3))) 'reject shared, duplicate, partial, or remapped LPs'
+    }
+    Check (-not (Test-GuestCoresExclusive ($validTable.Replace('1 0 0 0 1','1 0 0 0 0')) @(0,1) @(2,3))) 'root mapping mismatch'
+    Check (-not (Test-GuestCoresExclusive $validTable @(0,2) @(2,3))) 'overlap'
+    Check (-not (Test-GuestCoresExclusive ($validTable + [char]10 + '4 0 0 4 -1') @(0,1) @(2,3))) 'extra LP'
+    $classicCase = {
+        function Get-BcdHvSettings { [pscustomobject]@{SchedulerType='core';RootProc=$rootCount} }
+        function Find-CpuGroupsExe { 'fixture' }
+        function Invoke-CpuGroups { [pscustomobject]@{Ok=$ok;Output=$validTable} }
+        $ok=$true; $rootCount=2
+        Check (Test-ClassicGuestLayout @(0,1) @(2,3)) 'validated BCD and live topology'
+        $ok=$false
+        Check (-not (Test-ClassicGuestLayout @(0,1) @(2,3))) 'failed topology command must not validate'
+        $ok=$true; $rootCount=3
+        Check (-not (Test-ClassicGuestLayout @(0,1) @(2,3))) 'BCD mismatch must not validate'
+    }
+    & $classicCase
     # Execute the actual stage-two orchestration; all host mutation boundaries are mocked.
     function Get-CpuTopology { [pscustomobject]@{SmtPerCore=1} }
     function Get-HvSchedulerType { 'core' }
@@ -216,6 +238,9 @@ exit 0
     Reset-StageFixture
     Check (Invoke-FullStage2 $hostLps $guestLps $false) 'verified binding permits managed start'
     Check ($started.Count -eq 1 -and $started[0] -eq [string]$id) 'managed start must use verified original VM exactly once'
+    $beforeCalls=$bindCalls
+    Check (Invoke-FullStage2 $hostLps $guestLps $false) 'duplicate boot command verifies running VM'
+    Check ($started.Count -eq 1 -and $bindCalls -eq ($beforeCalls+1)) 'no repeated VM start for duplicate request'
     $vm.State='Off'
     Check (Invoke-FullStage2 $hostLps $guestLps $false) 'periodic validation must still work after manual shutdown'
     Check ($started.Count -eq 1 -and $vm.State -eq 'Off') 'periodic validation must respect an intentional shutdown during the same boot'
