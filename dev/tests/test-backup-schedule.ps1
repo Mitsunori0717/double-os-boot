@@ -253,8 +253,12 @@ Check ($script:existing.Trigger.Daily -and $script:existing.Actions[0].Arguments
     Check ($done.Protected -and $done.Path -eq $root -and $fx.Writes -eq 1 -and $done.Backup -eq $fx.Destination) 'one root ACL change'
     Check ($fx.Saved.Dacl -ceq $dirRules -and $fx.Saved.Path -eq $root -and
         $done.Backup -like 'C:\Private\EdgeBoxBackup\project-dacl-*.json') 'DACL saved outside root'
+    # Windows may render a built-in operator SID with a short SDDL alias.
+    $dacl = [Security.AccessControl.RawSecurityDescriptor]::new([string]$fx.Applied).DiscretionaryAcl
+    $userGrant = @($dacl | Where-Object { $_.SecurityIdentifier.Value -eq $operatorSid -and
+        $_.AceType -eq 'AccessAllowed' -and [int]$_.AceFlags -eq 3 -and $_.AccessMask -eq 0x1301bf })
     Check ($fx.Applied.StartsWith('D:P') -and -not $fx.Applied.Contains(';;;AU)') -and
-        $fx.Applied.Contains("(A;OICI;0x1301bf;;;$operatorSid)") -and $fx.Applied.Contains('(A;OICI;0x1200a9;;;BU)') -and
+        $dacl.Count -eq 4 -and $userGrant.Count -eq 1 -and $fx.Applied.Contains('(A;OICI;0x1200a9;;;BU)') -and
         $fx.Applied.Contains('(A;OICI;FA;;;BA)') -and $fx.Applied.Contains('(A;OICI;FA;;;SY)')) 'only requested access'
     Refuses { & $schedule @request } 'protected root is never rewritten'
     $fx.Applied=$null
