@@ -388,7 +388,7 @@ def main():
         print('Repository initialized:', store.repo)
     elif a == 'emit':
         source = environment('SOURCE')
-        require(source['State'] == 'Off', 'An offline VM is required')
+        require(source['State'] == 'Off', 'EdgeBox must be stopped')
         def report(fields):
             store.report(fields)
             if fields['stage'] == 'captured':

@@ -76,7 +76,7 @@ function Get-PreparedLocalRegistration([ValidateSet('Original','Held','Isolated'
     $setup=Get-Content -LiteralPath (Join-Path $project 'setup\settings.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     if (!$setup.VMName -or !$setup.VMId -or [guid]$setup.VMId -eq [guid]::Empty -or !$setup.DiskUniqueId -or
         $setup.VMName -like 'EdgeBox-Isolated-*') {
-        throw 'この PC の手順 04 の VM と専用 SSD が未登録です。旧 PC の設定はコピーせず、04 の結果を確認してください。'
+        throw 'この PC で手順 04 の EdgeBox と専用 SSD が未登録です。旧 PC の設定はコピーせず、04 の結果を確認してください。'
     }
     $state=if ($Stage -eq 'Running') { 'Running' } else { 'Off' }
     $found=@(Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq $setup.VMName -or [string]$_.Id -eq $setup.VMId })
@@ -88,7 +88,7 @@ function Get-PreparedLocalRegistration([ValidateSet('Original','Held','Isolated'
         $vm.MemoryStartup -lt 512MB -or $vm.ProcessorCount -lt 1 -or
         (Get-VMFirmware -VM $vm -ErrorAction Stop).SecureBoot -ne 'Off' -or
         @(Get-VMDvdDrive -VM $vm -ErrorAction Stop | Where-Object Path).Count) {
-        throw "手順 04 の VM の識別情報、状態 ($state)、起動・終了設定を確認できません。"
+        throw "手順 04 で作成した EdgeBox の識別情報、状態 ($state)、起動・終了設定を確認できません。"
     }
 
     $cards=@(Get-VMNetworkAdapter -VM $vm -ErrorAction Stop)
@@ -96,7 +96,7 @@ function Get-PreparedLocalRegistration([ValidateSet('Original','Held','Isolated'
     if ($cards.Count -ne 1 -or !$nic.Id -or [string]$nic.MacAddressSpoofing -ne 'Off' -or
         $nic.DynamicMacAddressEnabled -isnot [bool] -or
         (!$nic.DynamicMacAddressEnabled -and ($nic.MacAddress -notmatch '^[0-9a-f][02468ace][0-9a-f]{10}$' -or $nic.MacAddress -eq '000000000000'))) {
-        throw '手順 04 の仮想 NIC が 1 本だけであること、構成と MAC スプーフィング無効を確認してください。'
+        throw '手順 04 で EdgeBox に登録したネットワークアダプターが 1 つだけか、構成と MAC スプーフィングの無効設定を確認してください。'
     }
     if (!$setup.SwitchId -or ($Plan -and [guid]$setup.SwitchId -ne [guid]$Plan.Local.SwitchId)) {
         throw '手順 04 の設定と外部スイッチの ID を照合できません。'
@@ -105,7 +105,7 @@ function Get-PreparedLocalRegistration([ValidateSet('Original','Held','Isolated'
         if ([guid]$setup.SwitchId -ne [guid]$nic.SwitchId) { throw '手順 04 の接続先を確認できません。' }
         $null=Get-PreparedSwitch $nic
     } elseif ($nic.Connected -ne $false -or $nic.SwitchName -or ($nic.SwitchId -and [guid]$nic.SwitchId -ne [guid]::Empty)) {
-        throw '隔離を確認できません。構築済み VM の仮想 NIC が未接続であることを確認してください。'
+        throw '隔離を確認できません。構築済みの EdgeBox のネットワークアダプターが未接続であることを確認してください。'
     }
 
     $drives=@(Get-VMHardDiskDrive -VM $vm -ErrorAction Stop)
@@ -136,7 +136,7 @@ function Get-PreparedLocalRegistration([ValidateSet('Original','Held','Isolated'
         if ($attached) { $keys+=@('ControllerNumber','ControllerLocation') }
         if ($Stage -in 'Original','Held','Isolated') { $keys+='DriveId' }
         foreach ($key in $keys) {
-            if ([string]$identity.$key -cne [string]$Plan.Local.$key) { throw "確認時から現地 VM の登録が変わりました ($key)。" }
+            if ([string]$identity.$key -cne [string]$Plan.Local.$key) { throw "確認時から復元先の EdgeBox の登録が変わりました ($($key -replace '^VMId$', '登録 ID' -replace '^VMName$', '登録名'))。" }
         }
         if ($Stage -in 'Attached','Running','Stopped','Reconnected' -and $Plan.RestoredDriveId -and $identity.DriveId -cne $Plan.RestoredDriveId) {
             throw '読み戻し検証後に SSD の接続登録が変わりました。'
@@ -156,7 +156,7 @@ function Test-PreparedSetup {
     $disk=$found[0]
     if (!$target.UniqueId -or $found.Count -ne 1 -or $disk.Number -ne $target.DiskNumber -or
         ([string]$disk.UniqueId).Trim() -cne $target.UniqueId) {
-        throw '手順 04 の専用 SSD と VM の接続先が一致しません。ディスク番号だけで選び直さず、登録と接続を確認してください。'
+        throw '手順 04 の専用 SSD と EdgeBox の接続先が一致しません。ディスク番号だけで選び直さず、登録と接続を確認してください。'
     }
     if ($disk.IsBoot -ne $false -or $disk.IsSystem -ne $false -or $disk.IsClustered -ne $false -or
         $disk.IsOffline -ne $true -or $disk.IsReadOnly -ne $false) {
@@ -179,7 +179,7 @@ function Get-PreparedRegistration($Source,$Stage,$Plan) {
     $registration=Get-PreparedLocalRegistration $Stage $Plan
     $identity=$registration.Local
     if ([guid]$identity.VMId -eq [guid]$Source.VMId) {
-        throw 'この PC の手順 04 で作成した別の VM と専用 SSD の設定が必要です。'
+        throw 'この PC の手順 04 で作成した別の EdgeBox と専用 SSD の設定が必要です。'
     }
     $restored=$Stage -in 'Written','Refreshed','Attached','Running','Stopped','Reconnected'
     $spare=Get-PreparedSpare -Source $Source -Prepared $identity -Restored:$restored -BeforeRefresh:($Stage -eq 'Written') -ExpectedSpare $Plan.Spare
@@ -236,7 +236,7 @@ function Show-PreparedLayouts($Layouts,$Image,$Disk) {
             }
             Write-Host 'データの配置や管理領域によって縮小できない場合があります。'
         }
-        Write-Host 'FIT では一時コピーで事前に調整・検証します。失敗した場合、VM と復元先 SSD は変更しません。'
+        Write-Host 'FIT では一時コピーで事前に調整・検証します。失敗した場合、EdgeBox と復元先 SSD は変更しません。'
     }
     if ($Layouts.Keep) { Write-Host 'KEEP   元と同じ領域に復元します。余りは未割り当てのまま残します。' }
     if ($Layouts.Grow) { Write-Host 'GROW   復元先に書き込んだ後、Linux で 9 番の Btrfs を拡張します。' }
@@ -342,7 +342,7 @@ function Read-PreparedReceipt($Plan,$Image) {
 
 function Invoke-PreparedWrite($Plan,$Image,$Layouts) {
     $source=$Image.header.source
-    Write-Warning '現地 VM の自動起動を保留し、仮想 NIC を切断し、SSD の接続登録だけを外します。自動では LAN に戻しません。'
+    Write-Warning '復元先の EdgeBox の自動起動を保留し、ネットワークアダプターを切断し、SSD の接続登録だけを外します。自動では LAN に戻しません。'
     $Plan.Larger=Select-PreparedLayout $Layouts
     if (!$Layouts.Same -or !$Layouts.Fit -or $Plan.Larger) { Confirm-PortableStep 'PREPARE' }
     Write-Warning "ディスク $($Plan.Spare.Number) $($Plan.Spare.FriendlyName) $($Plan.Spare.Size) バイトを上書きします。元に戻せません。"
@@ -416,7 +416,7 @@ function Complete-PreparedWrite($Plan,$Image,[switch]$Resume) {
         try {
             $null=Invoke-PreparedGrowth -Plan $Plan -Image $Image -Receipt $receipt
         } catch {
-            Write-Warning '拡張処理を完了できません。VM の停止と SSD の切り離しを確認後、同じ復元操作で拡張を再開できます。'
+            Write-Warning '拡張処理を完了できません。EdgeBox の停止と SSD の切り離しを確認後、同じ復元操作で拡張を再開できます。'
             throw
         }
         $current=Get-PreparedRegistration $source Refreshed $Plan
@@ -433,7 +433,7 @@ function Complete-PreparedWrite($Plan,$Image,[switch]$Resume) {
     Set-VMFirmware -VM $current.VM -FirstBootDevice $current.Drive -ErrorAction Stop
     $null=Get-PreparedRegistration $source Attached $Plan
     Save-PreparedPlan $Plan 'ready'
-    Write-Host '読み戻し照合と再接続が完了しました。VM は停止、LAN は未接続です。次は隔離起動を選んでください。' -ForegroundColor Green
+    Write-Host '読み戻し照合と再接続が完了しました。EdgeBox は停止、LAN は未接続です。次は隔離起動を選んでください。' -ForegroundColor Green
 }
 
 function Restore-PreparedAdapter($Plan,$Image) {
@@ -455,7 +455,7 @@ function Restore-PreparedAdapter($Plan,$Image) {
     $current=Get-PreparedRegistration $source Attached $Plan
     if (!$current.Local.Dynamic -or $current.Adapter.Connected -or $current.VM.State -ne 'Off' -or
         (Get-PortableHost $current.VM -Quiet) -cne $Plan.Computer) {
-        throw '同じ PC で VM を停止し、未接続の動的な仮想 NIC を確認してください。'
+        throw '同じ PC で EdgeBox を停止し、未接続で MAC アドレスが動的なネットワークアダプターを確認してください。'
     }
     Save-PreparedPlan $Plan 'restoringOriginalAdapter'
     Set-VMNetworkAdapter -VMNetworkAdapter $current.Adapter -StaticMacAddress $saved -ErrorAction Stop
@@ -465,7 +465,7 @@ function Restore-PreparedAdapter($Plan,$Image) {
     $null=Get-PreparedRegistration $source Attached $Plan
     $null=Read-PreparedReceipt $Plan $Image
     Save-PreparedPlan $Plan 'ready'
-    Write-Host '元の固定 MAC を現地の仮想 NIC に引き継ぎました。LAN は未接続です。'
+    Write-Host '元の固定 MAC を現地のネットワークアダプターに引き継ぎました。LAN は未接続です。'
 }
 
 function Start-PreparedGuest($Plan,$Image) {
@@ -473,13 +473,13 @@ function Start-PreparedGuest($Plan,$Image) {
     $null=Read-PreparedReceipt $Plan $Image
     $current=Get-PreparedRegistration $source Attached $Plan
     if ((Get-PortableHost $current.VM) -cne $Plan.Computer) { throw '復元した PC と一致しません。' }
-    Write-Host "対象  $($Plan.Computer)  VM $($Plan.Local.VMName)  SSD $($Plan.Spare.SerialNumber)"
-    Write-Warning '起動すると復元した SSD が更新されます。元の PC は停止したままにしてください。現地の仮想 NIC を未接続のまま使用します。'
+    Write-Host "対象  $($Plan.Computer)  登録名 $($Plan.Local.VMName)  SSD $($Plan.Spare.SerialNumber)"
+    Write-Warning '起動すると復元した SSD が更新されます。元の PC は停止したままにしてください。現地のネットワークアダプターを未接続のまま使用します。'
     Confirm-PortableStep 'SOURCEOFF'
     $saved=Get-IsolatedAdapterAddress $source
     if ($saved -and $current.Local.Dynamic) {
-        Write-Warning '元の VM に固定 MAC が 1 件あります。動的 MAC のまま起動すると、ライセンスの不一致が起きる場合があります。'
-        Write-Host '同じ VM の移設で固定 MAC を引き継ぐ権限があり、元の VM が再開せず、ほかの機器と重複しない場合のみ STATIC を選べます。'
+        Write-Warning '元の EdgeBox に固定 MAC が 1 件あります。動的 MAC のまま起動すると、ライセンスの不一致が起きる場合があります。'
+        Write-Host '同じ EdgeBox の移設で固定 MAC を引き継ぐ権限があり、元の EdgeBox が再開せず、ほかの機器と重複しない場合のみ STATIC を選べます。'
         $choice=Read-Host '元の固定 MAC を引き継ぐ場合は STATIC、現地の動的 MAC で起動する場合は BOOT'
         if ($choice -ceq 'STATIC') {
             Confirm-PortableStep 'BOOT'
@@ -498,12 +498,12 @@ function Start-PreparedGuest($Plan,$Image) {
     Save-PreparedPlan $Plan 'started'
     $name=$Plan.Local.VMName
     try { Start-Process -FilePath $viewer -ArgumentList @('localhost',('"'+$name.Replace('"','')+'"')) -ErrorAction Stop }
-    catch { Write-Warning 'VMConnect を開けません。Hyper-V マネージャーで画面を確認してください。' }
+    catch { Write-Warning 'EdgeBox の画面を開けません。Windows の管理ツールから接続してください。' }
     Wait-PortableGuest $Plan.Local
     $running=Get-PreparedRegistration $source Running $Plan
     $Plan.BootAddress=$running.Local.Address
     Save-PreparedPlan $Plan 'heartbeat'
-    Write-Host 'OS の応答を確認しました。画面で Edge Box とライセンスを確認後、ゲストから正常終了してください。LAN と自動起動は保留中です。' -ForegroundColor Green
+    Write-Host 'OS の応答を確認しました。画面で EdgeBox の動作とライセンスを確認後、画面内の操作で正常終了してください。LAN と自動起動は保留中です。' -ForegroundColor Green
 }
 
 function Connect-PreparedGuest($Plan,$Image) {
@@ -512,11 +512,11 @@ function Connect-PreparedGuest($Plan,$Image) {
     $current=Get-PreparedRegistration $source Stopped $Plan
     if ((Get-PortableHost $current.VM) -cne $Plan.Computer) { throw '復元した PC と一致しません。' }
     $switch=Get-PreparedSwitch $Plan.Local
-    if ($Plan.RecoveredStaticAdapter) { Write-Warning '元の固定 MAC を使用中です。元 VM の停止継続と MAC・IP の重複がないことを確認してください。' }
-    Write-Host "接続先  $($Plan.Computer)  VM $($Plan.Local.VMName)  LAN $($switch.Name)  $($switch.Id)"
-    Write-Warning '元の PC の停止、ゲストの正常終了と IP の重複がないことを確認してください。次の起動から設備との通信が再開する可能性があります。'
+    if ($Plan.RecoveredStaticAdapter) { Write-Warning '元の固定 MAC を使用中です。元の EdgeBox の停止継続と MAC・IP の重複がないことを確認してください。' }
+    Write-Host "接続先  $($Plan.Computer)  登録名 $($Plan.Local.VMName)  LAN $($switch.Name)  $($switch.Id)"
+    Write-Warning '元の PC の停止、EdgeBox の正常終了と IP の重複がないことを確認してください。次の起動から設備との通信が再開する可能性があります。'
     Write-Host "復元した SSD（$($current.Disk.SerialNumber)）を今後のバックアップ対象として登録し、手順 04 の外部スイッチへの接続を戻します。"
-    Write-Host '既存のディスク登録は上書きしません。ここでは VM の起動、自動起動や定期バックアップの設定は行いません。'
+    Write-Host '既存のディスク登録は上書きしません。ここでは EdgeBox の起動、自動起動や定期バックアップの設定は行いません。'
     Confirm-PortableStep 'SOURCEOFF'
     Confirm-PortableStep 'CONNECT'
     $null=Read-PreparedReceipt $Plan $Image
@@ -530,7 +530,7 @@ function Connect-PreparedGuest($Plan,$Image) {
     Connect-VMNetworkAdapter -VMNetworkAdapter $current.Adapter -SwitchName $switch.Name -ErrorAction Stop
     $null=Get-PreparedRegistration $source Reconnected $Plan
     Save-PreparedPlan $Plan 'connected'
-    Write-Host 'SSD のバックアップ対象登録を確認し、LAN の登録を戻しました。VM は停止、自動起動は保留中です。通常運用に移る際にセットアップの 06 と 07 を実行してください。' -ForegroundColor Green
+    Write-Host 'SSD のバックアップ対象登録を確認し、LAN の登録を戻しました。EdgeBox は停止、自動起動は保留中です。通常運用に移る際にセットアップの 06 と 07 を実行してください。' -ForegroundColor Green
 }
 
 function Invoke-PreparedRecovery {
@@ -546,7 +546,7 @@ function Invoke-PreparedRecovery {
         Import-Module (Join-Path $PSScriptRoot '..\windows-cpu-partition\cpu-tool.psm1') -Scope Local -Force
         $viewer=Join-Path $env:SystemRoot 'System32\vmconnect.exe'
         if (!(Test-Path -LiteralPath (Join-Path $project 'setup\settings.json') -PathType Leaf)) {
-            throw '復元先で setup\04-edgebox-vm.cmd を完了してください。自動起動の設定は復元後に行ってください。'
+            throw '復元先でセットアップの手順 04 を完了してください。自動起動の設定は復元後に行ってください。'
         }
         try { $setupLock=[IO.File]::Open((Join-Path $project 'setup\setup.lock'),'OpenOrCreate','ReadWrite','None') }
         catch { throw 'セットアップとの排他を確認できません。セットアップが終了してからやり直してください。' }
@@ -557,13 +557,13 @@ function Invoke-PreparedRecovery {
         $selected=$Snapshot
         $resumeGrowth=$false
         if ($Action -in 'PreparedBoot','PreparedReconnect') {
-            if (!(Test-Path -LiteralPath $planFile -PathType Leaf)) { throw '構築済み VM への復元記録がありません。' }
+            if (!(Test-Path -LiteralPath $planFile -PathType Leaf)) { throw '構築済みの EdgeBox への復元記録がありません。' }
             $plan=Get-Content -Raw -LiteralPath $planFile -Encoding UTF8 | ConvertFrom-Json
             $requiredPhase=if ($Action -eq 'PreparedBoot') { 'ready' } else { 'heartbeat' }
             if ($plan.Version -ne 1 -or $plan.Phase -cne $requiredPhase -or !$plan.RestoredDriveId -or
                 !$plan.Computer -or ($selected -and $selected -cne $plan.Snapshot)) {
-                if ($Action -eq 'PreparedReconnect') { throw 'この世代の隔離起動でゲストの応答を確認した記録が必要です。' }
-                throw '構築済み VM への復元記録が未完了、起動済み、または指定の保存 ID と異なります。'
+                if ($Action -eq 'PreparedReconnect') { throw 'この世代の隔離起動で EdgeBox の応答を確認した記録が必要です。' }
+                throw '構築済みの EdgeBox への復元記録が未完了、起動済み、または指定の保存 ID と異なります。'
             }
             $selected=$plan.Snapshot
         } elseif ($Action -in 'PreparedCandidates','PreparedRestore') {
@@ -575,7 +575,7 @@ function Invoke-PreparedRecovery {
             if (!$resumeGrowth -and ((Test-Path -LiteralPath $planFile) -or (Test-Path -LiteralPath $receiptFile))) {
                 throw "前回の復元記録が存在します。再度上書きせず、状態を確認してください。$store"
             }
-        } else { throw '構築済み VM の復元操作を指定してください。' }
+        } else { throw '構築済みの EdgeBox の復元操作を指定してください。' }
         if ($selected -cnotmatch '\A[0-9a-f]{64}\z') { throw '物理バックアップの保存 ID を 64 桁で指定してください。' }
         if (!$resumeGrowth -and $Action -in 'PreparedCandidates','PreparedRestore') {
             Test-PreparedSetup
@@ -584,7 +584,7 @@ function Invoke-PreparedRecovery {
         if ($image.digest -cnotmatch '\A[0-9a-f]{64}\z') { throw '物理バックアップの検証記録を確認できません。' }
         if ($image.header.source.State -ne 'Off' -or $image.header.source.Generation -ne 2 -or
             $image.header.source.ProcessorCount -lt 1 -or $image.header.source.MemoryStartup -lt 512MB) {
-            throw '正常停止した第 2 世代 VM の物理バックアップが必要です。'
+            throw '正常停止した第 2 世代の EdgeBox の物理バックアップが必要です。'
         }
         if ($Action -in 'PreparedBoot','PreparedReconnect') {
             if ($Action -eq 'PreparedBoot') { Start-PreparedGuest $plan $image }
@@ -597,7 +597,7 @@ function Invoke-PreparedRecovery {
         }
         $current=Get-PreparedRegistration $image.header.source Original
         $computer=Get-PortableHost $current.VM
-        Write-Host "構築済み VM  $($current.Local.VMName)  $($current.Local.VMId)   外部スイッチ  $($current.Local.SwitchName)"
+        Write-Host "構築済みの EdgeBox  $($current.Local.VMName)  $($current.Local.VMId)   外部スイッチ  $($current.Local.SwitchName)"
         $current.Disk | Format-List Number,FriendlyName,SerialNumber,Size,LogicalSectorSize,IsOffline | Out-Host
         if ($current.Disk.MbrSignature) {
             Write-Host ('手順 04 の SSD は MBR 初期化済みです。署名 0x{0:X8}、パーティション 0 件。' -f $current.Disk.MbrSignature)
@@ -607,7 +607,7 @@ function Invoke-PreparedRecovery {
         $layouts=Get-PreparedLayouts $image $current.Disk
         Show-PreparedLayouts $layouts $image $current.Disk
         if ($Action -eq 'PreparedCandidates') {
-            Write-Host '確認完了。SSD への書き込みや VM の変更はありません。上書きが許可された専用 SSD か、番号・型番・シリアルを照合してください。' -ForegroundColor Green
+            Write-Host '確認完了。SSD への書き込みや EdgeBox の変更はありません。上書きが許可された専用 SSD か、番号・型番・シリアルを照合してください。' -ForegroundColor Green
             return
         }
         if (!$diskSelected -or $DiskNumber -ne $current.Disk.Number) { throw '確認した専用 SSD の番号を指定してください。' }
@@ -616,7 +616,7 @@ function Invoke-PreparedRecovery {
         Invoke-PreparedWrite $plan $image $layouts
     } catch {
         if ([IO.File]::Exists($planFile)) {
-            Write-Warning "自動では接続・起動設定を戻しません。手順 04 や自動起動を再実行する前に VM・LAN・SSD と記録を確認してください。$planFile"
+            Write-Warning "自動では接続・起動設定を戻しません。手順 04 や自動起動を再実行する前に EdgeBox・LAN・SSD と記録を確認してください。$planFile"
         }
         throw
     } finally {

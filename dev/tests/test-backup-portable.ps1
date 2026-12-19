@@ -175,7 +175,7 @@ try {
     foreach ($case in 'hypervisor','no-host','no-viewer','vmms','cpu','ram','unsafe','verify') {
         Reset-Fixture
         $script:fault=$case
-        Run-Step PortableRestore -Reject 'Hyper-V|不足|unsafe candidate|bad image'
+        Run-Step PortableRestore -Reject 'EdgeBox の実行環境|不足|unsafe candidate|bad image'
     }
     Reset-Fixture
     $script:src.State='Running'
@@ -221,7 +221,7 @@ try {
     $script:fault='boot'
     Run-Step PortableBoot $boot boot 'unsafe boot'
     $script:fault='viewer'
-    Run-Step PortableBoot $boot 'boot,viewer' 'VMConnect'
+    Run-Step PortableBoot $boot 'boot,viewer' '画面を開けませんでした'
     $script:fault='stopped'
     Run-Step PortableBoot $boot 'boot,viewer' '稼働状態'
     $script:fault='timeout'

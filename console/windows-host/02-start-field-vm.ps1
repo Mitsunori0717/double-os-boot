@@ -152,7 +152,7 @@ function Show-DiskHelp($Problems) {
     Write-Host "     他 Edge Box の接続も外す   : .\02-start-field-vm.ps1 -Repair -DetachOthers"
     Write-Host "                            (その Edge Box とディスクの中身は消えません)"
     Write-Host "  2. WSL に接続している場合: 使用を終え、対象ディスクの ID と番号を照合してからそのディスクを切り離してください。"
-    Write-Host "  3. 他 Edge Box が使っている場合: その Edge Box を停止し、Hyper-V マネージャーでディスク接続を外す"
+    Write-Host "  3. 別の登録先が使用中なら、その登録先を正常終了し、停止を確認してから対象ディスクの接続を外してください。"
     Write-Host "  4. それでも駄目なら PC を再起動すると、掴んでいたプロセスごと解放されます"
 }
 
@@ -257,5 +257,5 @@ Write-Host "起動しました。" -ForegroundColor Green
 Write-Host "  - コンソール窓が開きます。モニター2に移動して監視用にどうぞ"
 if ($autoCloseNote) { Write-Host $autoCloseNote }
 Write-Host "  - 管理画面の接続先は console\10-fsbp.cmd で確認・変更できます。"
-Write-Host "    IP の確認: Get-VMNetworkAdapter -VMName $VMName | Select -Expand IPAddresses"
+Write-Host "    管理画面を開くときに、接続先と EdgeBox が報告した IP を照合します。"
 Write-Host "    (表示されるまで起動から数分かかることがあります)"

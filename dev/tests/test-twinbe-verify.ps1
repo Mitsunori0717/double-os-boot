@@ -131,7 +131,7 @@ $ErrorActionPreference = 'Stop'
         Check-Verification (-not @($calls | Where-Object { $_ -notin 'GetCpuTopology','GetVmGroup','GetGroups','GetGroupVms' }).Count) 'no mutation'
         if ($scenario -eq 'runtime') {
             Check-Verification ($fixture.Task -eq $PinTaskName -and -not $calls.Count) 'runtime task only'
-            Check-Verification (($lines -match '平均.*Windows 5[.,]00%') -and ($lines -match '平均.*Edge Box 2[.,]00%')) 'both directions'
+            Check-Verification (($lines -match '平均.*Windows 5[.,]00%') -and ($lines -match '平均.*EdgeBox 2[.,]00%')) 'both directions'
         } else {
             Check-Verification ($fixture.Task -eq $BootTaskName) 'full task'
         }
@@ -139,7 +139,7 @@ $ErrorActionPreference = 'Stop'
             Check-Verification (($calls -join ',') -eq 'GetCpuTopology,GetVmGroup,GetGroups,GetGroupVms') 'live checks independent of counters'
         }
         if ($scenario -eq 'ok') {
-            Check-Verification ($lines -match '平均.*Windows 0[.,]00% / Hyper-V 4[.,]00%') 'hypervisor cost is separate'
+            Check-Verification ($lines -match '平均.*Windows 0[.,]00% / 内部処理 4[.,]00%') 'hypervisor cost is separate'
         }
     }
 }

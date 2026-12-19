@@ -13,9 +13,9 @@ $script:SettingsLoadError = ''
 
 function Get-SetupSteps {
     @(
-        @{ Id='14'; Name='BIOS を最新にする'; Order='01'; Batch='01-bios.cmd'; Depends=@(); Help='ASUS (標準機種 TUF GAMING B760-PLUS) は最新版を自動で照会・ダウンロードし、BIOS 画面の EZ Flash 3 で書き込みます。ほかのメーカーはサポートページで確認。更新後は BIOS の仮想化 (VT-x/VT-d) を確認し、00-check-all.cmd で確認してください。' },
-        @{ Id='02'; Name='Hyper-V'; Order='03'; Batch='03-hyperv.cmd'; Depends=@(); Help='再起動待ちの場合は作業を保存して Windows を再起動し、03-hyperv.cmd を再実行します。解消しない場合は Windows のエディション、BIOS の仮想化、Hyper-V 管理ツールを確認してください。' },
-        @{ Id='05'; Name='Edge Box の作成・接続'; Order='04'; Batch='04-edgebox-vm.cmd'; Depends=@('02'); Help='Edge Box の物理ディスクとライン側 LAN を確認。候補が複数なら表示された番号を選択。使用中の別 VM の接続は自動で外しません。' },
+        @{ Id='14'; Name='BIOS を最新にする'; Order='01'; Batch='01-bios.cmd'; Depends=@(); Help='ASUS (標準機種 TUF GAMING B760-PLUS) は最新版を自動で照会・ダウンロードし、BIOS 画面の EZ Flash 3 で書き込みます。ほかのメーカーはサポートページで確認。更新後は BIOS で VT-x と VT-d が有効か確認し、00-check-all.cmd を実行してください。' },
+        @{ Id='02'; Name='EdgeBox の動作環境'; Order='03'; Batch='03-hyperv.cmd'; Depends=@(); Help='再起動待ちの場合は作業を保存して Windows を再起動し、手順 03 を再実行します。解消しない場合は Windows のエディション、BIOS の VT-x、EdgeBox の管理機能を確認してください。' },
+        @{ Id='05'; Name='Edge Box の作成・接続'; Order='04'; Batch='04-edgebox-vm.cmd'; Depends=@('02'); Help='Edge Box の物理ディスクとライン側 LAN を確認。候補が複数なら表示された番号を選択。別の登録先で使用中の接続は自動で外しません。' },
         @{ Id='06'; Name='自動サインイン'; Order='05'; Batch='05-auto-logon.cmd'; Depends=@(); Help='Windows のアカウントとパスワード（PIN ではありません）を確認し、このバッチを再実行。パスワードはログや JSON に保存しません。' },
         @{ Id='09'; Name='自動起動・左画面表示'; Order='06'; Batch='06-autostart.cmd'; Depends=@('02','05'); Help='04 の Edge Box 作成を完了してください。タスクの実行先・ユーザー・CPU 起動タスクとの整合をこのバッチで修復します。' },
         @{ Id='10'; Name='CPU の完全分離'; Order='07'; Batch='07-cpu-partition.cmd'; Depends=@('02','05'); Help='再起動待ちなら PC を再起動。tools\\CpuGroups.exe と cpu-partition-log.txt を確認。コア不足・構成不明なら「CPU割り当て」で計画を選んで適用後、再実行してください。' },
@@ -23,6 +23,12 @@ function Get-SetupSteps {
         @{ Id='12'; Name='Windows Update の自動再起動抑止'; Order='02'; Batch='02-windows-update-lock.cmd'; Depends=@(); Help='管理者権限と組織の更新ポリシーを確認。詳細は windows-update-lock.log。手動更新は 12-windows-update.ps1 -UpdateNow。' },
         @{ Id='13'; Name='通知・スリープの抑止'; Order='09'; Batch='09-quiet-windows.cmd'; Depends=@(); Help='組織のポリシーと電源設定を確認。13-quiet-windows.ps1 -Status でも確認できます。' }
     )
+}
+function Get-SetupBatchLabel($Step, [switch]$FullPath) {
+    # 03・04 は画面に手順番号を表示し、results.json の実行先には実ファイル名を残す。
+    if ($Step.Order -in @('03','04')) { return "手順 $($Step.Order)" }
+    if ($FullPath) { return (Join-Path $script:SetupDir $Step.Batch) }
+    return $Step.Batch
 }
 function New-SetupState([string]$State, [string]$Detail) {
     [pscustomobject]@{ State=$State; Detail=$Detail }
@@ -100,9 +106,9 @@ function Get-SetupVM {
     if ($script:SettingsLoadError) { throw $script:SettingsLoadError }
     if ($script:Settings.VMName) {
         $matches=@($all | Where-Object Name -eq $script:Settings.VMName)
-        if ($matches.Count -gt 1) { throw '同名の VM が複数あります。対象を一意にできません。' }
+        if ($matches.Count -gt 1) { throw '同名の登録が複数あり、対象を特定できません。' }
         if ($script:Settings.VMId -and ($matches.Count -ne 1 -or [string]$matches[0].Id -ne [string]$script:Settings.VMId)) {
-            throw '選択済み VM の ID が一致しないか、VM が見つかりません。別 VM を自動採用しません。'
+            throw '選択した EdgeBox の登録 ID が一致しないか、登録が見つかりません。別の登録には切り替えません。'
         }
         if ($matches.Count) {
             if (-not $script:Settings.VMId) { $script:Settings.VMId=[string]$matches[0].Id }
@@ -110,10 +116,10 @@ function Get-SetupVM {
         }
         return
     }
-    if ($script:Settings.VMId) { throw 'VMId に対応する VMName がありません。settings.json を確認してください。' }
+    if ($script:Settings.VMId) { throw 'EdgeBox の登録 ID に対応する登録名がありません。settings.json を確認してください。' }
     $named = @($all | Where-Object Name -eq 'EdgeBox')
     $found = @($all | Where-Object { @(Get-VMHardDiskDrive -VMName $_.Name -ErrorAction Stop | Where-Object { $null -ne $_.DiskNumber }).Count -gt 0 })
-    if ($named.Count -or $found.Count) { throw '既存 VM は自動採用しません。対象を確認し、setup\settings.json の VMName に名前を明示指定してください。' }
+    if ($named.Count -or $found.Count) { throw '既存の登録は自動で選択しません。対象を確認し、setup\settings.json に EdgeBox の登録名を指定してください。' }
 }
 function Assert-SetupDiskIdentity($Disk) {
     if (-not $Disk -or [string]::IsNullOrWhiteSpace([string]$Disk.UniqueId)) { throw 'ディスクの一意 ID を確認できません。自動設定を保留します。' }
@@ -156,7 +162,7 @@ function Get-SetupBcd {
 function Get-SetupScheduler {
     $ev = Get-WinEvent -FilterHashtable @{ProviderName='Microsoft-Windows-Hyper-V-Hypervisor';Id=2} -MaxEvents 1 -ErrorAction Stop
     $boot = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
-    if ($ev.TimeCreated -lt $boot.AddSeconds(-5)) { throw '今回の起動の Hyper-V イベントを確認できません。' }
+    if ($ev.TimeCreated -lt $boot.AddSeconds(-5)) { throw '今回の Windows 起動時の CPU 制御方式を確認できません。' }
     switch ([int]$ev.Properties[0].Value) { 1 {'classic'} 2 {'classic'} 3 {'core'} 4 {'root'} default {'unknown'} }
 }
 function Get-SetupCpuGroupOutput([string]$Exe, [string[]]$Arguments) {
@@ -168,10 +174,10 @@ function Get-SetupCpuState {
     $cfg = Get-SetupCpuConfig
     if (-not $cfg -or $cfg.Mode -ne 'full') { return (New-SetupState NeedsWork '完全分離が未設定です。既存の割り当てがあれば引き継ぎます。') }
     $vm = Get-SetupVM
-    if (-not $vm -or $cfg.VMName -ne $vm.Name) { return (New-SetupState NeedsWork 'CPU 計画の VM と実際の対象が一致していません。') }
-    if ($cfg.VMId -and [guid]$cfg.VMId -ne [guid]$vm.Id) { throw 'CPU 計画と選択した VM の ID が異なります。対象を確認してください。' }
+    if (-not $vm -or $cfg.VMName -ne $vm.Name) { return (New-SetupState NeedsWork 'CPU 計画の登録名と実際の対象が一致していません。') }
+    if ($cfg.VMId -and [guid]$cfg.VMId -ne [guid]$vm.Id) { throw 'CPU 計画と選択した EdgeBox の登録 ID が異なります。対象を確認してください。' }
     if (-not $cfg.VMId -or $cfg.ManageVmStart -ne $true -or [string]$vm.AutomaticStartAction -ne 'Nothing') {
-        return (New-SetupState NeedsWork 'CPU 固定後に起動するよう、対象 VM と自動起動設定を登録します。')
+        return (New-SetupState NeedsWork 'CPU の固定後に EdgeBox が起動するよう、対象と起動方法を登録します。')
     }
     $hostLps = @($cfg.HostLps | Where-Object { $null -ne $_ } | ForEach-Object { [int]$_ } | Sort-Object)
     $guestLps = @($cfg.GuestLps | Where-Object { $null -ne $_ } | ForEach-Object { [int]$_ } | Sort-Object)
@@ -203,33 +209,33 @@ function Get-SetupCpuState {
         throw 'ゲスト用の物理コアと RootVpIndex を確認できません。'
     }
     if (@(Get-VM -ErrorAction Stop | Where-Object { $_.Id -ne $vm.Id -and [string]$_.State -notin 'Off','Saved' }).Count) {
-        throw '別の VM が稼働中または状態不明です。専用機の構成を確認してください。'
+        throw '別の登録先が稼働中か、状態を確認できません。専用機の構成を確認してください。'
     }
     $membership=Get-SetupCpuGroupOutput $exe @('GetVmGroup',('/VmName:'+$vm.Name))
     if ($membership.ExitCode -ne 0) { throw 'CPU グループへの所属を照会できません。' }
     $group=Resolve-EdgeBoxVmGroupId $membership.Output ([guid]$vm.Id)
     if ($group -ne $groupId -or -not $fresh) {
-        return (New-SetupState NeedsWork '今回の起動で対象 VM の CPU グループへの固定を確認できません。')
+        return (New-SetupState NeedsWork '今回の起動で EdgeBox が CPU グループに固定されたことを確認できません。')
     }
     $groups=Get-SetupCpuGroupOutput $exe @('GetGroups')
     if ($groups.ExitCode -ne 0) { throw 'CPU グループの論理 CPU 番号を照会できません。' }
     $members=Get-SetupCpuGroupOutput $exe @('GetGroupVms',('/GroupId:'+$groupId))
     if ($members.ExitCode -ne 0 -or -not (Test-EdgeBoxGroupMembers $members.Output $groupId $vm.Id $true)) {
-        throw '対象 VM の CPU グループ専有を確認できません。'
+        throw 'EdgeBox が CPU グループを専有していることを確認できません。'
     }
     $affinity=Resolve-EdgeBoxCpuGroup $groups.Output ([guid]$groupId) $guestLps
     if (-not $affinity.Exists -or ($affinity.Lps -join ',') -ne ($guestLps -join ',') -or
         [int](Get-VMProcessor -VM $vm -ErrorAction Stop).Count -ne $guestLps.Count) {
-        return (New-SetupState NeedsWork 'CPU グループの論理 CPU 番号または VM のプロセッサ数が計画と異なります。')
+        return (New-SetupState NeedsWork 'CPU グループの論理 CPU 番号または EdgeBox のプロセッサ数が計画と異なります。')
     }
-    New-SetupState Done 'Windows の CPU 制限、対象 VM に固定した論理 CPU 番号、起動順を確認しました。'
+    New-SetupState Done 'Windows の CPU 制限、EdgeBox に割り当てた論理 CPU 番号、起動順を確認しました。'
 }
 function Get-SetupShortcutVMName {
     $vm=Get-SetupVM
     $name=if ($vm) { $vm.Name } elseif ($script:Settings.VMName) { $script:Settings.VMName } else { 'EdgeBox' }
     # 一部のアイコンだけが登録される前に、全タスクで使える名前を確かめる。
     if ([string]::IsNullOrWhiteSpace($name) -or $name -match '["\r\n]|\\$' -or [Management.Automation.WildcardPattern]::ContainsWildcardCharacters($name)) {
-        throw '対象 VM の正確な登録名を指定してください。'
+        throw 'EdgeBox の正確な登録名を指定してください。'
     }
     return $name
 }
@@ -279,7 +285,7 @@ function Get-SetupShortcutState([string]$VMName,$Shell,[string]$Desktop,[string]
         if ($d.Task -eq 'EdgeBox-Launcher') { $action='-NoProfile -ExecutionPolicy Bypass -File "'+$file+'" -NoConfirm' }
         $action+=' -VMName '+(ConvertTo-SetupArgument $VMName)+$d.Mode
         if (-not (Test-SetupTask $d.Task $d.Script -ExactAction $action)) {
-            return (New-SetupState NeedsWork ('タスク不足・実行内容または対象 VM 相違: '+$d.Task))
+            return (New-SetupState NeedsWork ('タスクが不足しているか、実行内容または登録先が異なります。'+$d.Task))
         }
         if ($d.Vbs) {
             $vbs=Join-Path $dir $d.Vbs
@@ -315,18 +321,19 @@ function Get-SetupStepState([string]$Id) {
             '02' {
                 # DISM can already report Enabled before the module is available.
                 if ($script:HyperVRestart) {
-                    return (New-SetupState RebootRequired "Windows が $script:HyperVRestart の反映に再起動を要求しました。")
+                    return (New-SetupState RebootRequired "EdgeBox の動作環境を有効にするには、Windows の再起動が必要です。")
                 }
                 foreach ($name in $script:HyperVFeatures) {
                     $f=Get-WindowsOptionalFeature -Online -FeatureName $name -ErrorAction Stop
-                    if ([string]$f.State -match 'Pending') { return (New-SetupState RebootRequired "$name の変更を反映するため再起動が必要です。") }
-                    if ([string]$f.State -ne 'Enabled') { return (New-SetupState NeedsWork "$name の状態は $($f.State) です。") }
+                    $featureLabel = if ($name -eq $script:HyperVFeatures[0]) { 'EdgeBox の実行機能' } else { 'EdgeBox の管理機能' }
+                    if ([string]$f.State -match 'Pending') { return (New-SetupState RebootRequired "${featureLabel}の変更を反映するため再起動が必要です。") }
+                    if ([string]$f.State -ne 'Enabled') { return (New-SetupState NeedsWork "${featureLabel}の状態は $($f.State) です。") }
                 }
-                if (-not (Get-Command Get-VM -ErrorAction SilentlyContinue)) { return (New-SetupState NeedsWork 'Hyper-V の PowerShell 管理機能は有効ですが Get-VM を読み込めません。') }
-                if (-not (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).HypervisorPresent) { return (New-SetupState RebootRequired 'Hyper-V が起動していません。BIOS の仮想化と BCD を確認してください。') }
-                if ((Get-Service vmms -ErrorAction Stop).Status -ne 'Running') { return (New-SetupState NeedsWork 'Hyper-V 管理サービスが停止しています。') }
+                if (-not (Get-Command Get-VM -ErrorAction SilentlyContinue)) { return (New-SetupState NeedsWork 'EdgeBox の管理機能は有効ですが、管理コマンドを読み込めません。') }
+                if (-not (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).HypervisorPresent) { return (New-SetupState RebootRequired 'EdgeBox の実行機能が起動していません。BIOS の VT-x と Windows の起動設定を確認してください。') }
+                if ((Get-Service vmms -ErrorAction Stop).Status -ne 'Running') { return (New-SetupState NeedsWork 'EdgeBox の管理サービスが停止しています。') }
                 $null = @(Get-VM -ErrorAction Stop)
-                return (New-SetupState Done 'Hyper-V の機能・サービス・管理 API が利用できます。')
+                return (New-SetupState Done 'EdgeBox の実行機能と管理サービスが利用できます。')
             }
             '05' {
                 $vm = Get-SetupVM
@@ -334,7 +341,7 @@ function Get-SetupStepState([string]$Id) {
                     if (-not $script:Settings.DiskUniqueId -and -not @(Get-SetupDiskCandidates).Count) {
                         return (New-SetupState Waiting 'Edge Box (FsBP) 用の 2 台目のストレージが見つかりません。空のストレージで構いません。つないでから、この手順をもう一度クリックしてください。')
                     }
-                    return (New-SetupState NeedsWork 'Edge Box の VM がありません。')
+                    return (New-SetupState NeedsWork 'EdgeBox が登録されていません。')
                 }
                 $d = @(Get-VMHardDiskDrive -VMName $vm.Name -ErrorAction Stop | Where-Object { $null -ne $_.DiskNumber })
                 if ($d.Count -ne 1) { return (New-SetupState NeedsWork '物理ディスクが未接続、または複数接続されています。') }
@@ -367,9 +374,9 @@ function Get-SetupStepState([string]$Id) {
                       (Test-SetupTask 'EdgeBox-Display-Kiosk' 'console\windows-host\03-field-display-kiosk.ps1' '-Background' -Logon)
                 $noSplash=-not (Get-SetupTask 'EdgeBox-Display-Kiosk-Splash')
                 $cpuOwnsStart = $vm -and $cfg -and $cfg.Mode -eq 'full' -and $cfg.VMName -eq $vm.Name
-                if ($main -and $noSplash -and $cpuOwnsStart) { return (New-SetupState Done 'サインイン時の裏起動を確認しました。完全分離時の VM 起動経路は手順 10 で確認します。') }
-                if ($main -and $noSplash -and $vm -and [string]$vm.AutomaticStartAction -eq 'Start') { return (New-SetupState Done 'サインイン時の裏起動と VM の自動起動を確認しました。') }
-                return (New-SetupState NeedsWork 'サインイン時の裏起動タスク・VM 起動経路を修復します (起動中画面は廃止)。')
+                if ($main -and $noSplash -and $cpuOwnsStart) { return (New-SetupState Done 'サインイン時の裏起動を確認しました。完全分離時の EdgeBox の起動方法は手順 07 で確認します。') }
+                if ($main -and $noSplash -and $vm -and [string]$vm.AutomaticStartAction -eq 'Start') { return (New-SetupState Done 'サインイン時の裏起動と EdgeBox の自動起動を確認しました。') }
+                return (New-SetupState NeedsWork 'サインイン時の裏起動タスクと EdgeBox の起動設定を修復します。')
             }
             '10' { return (Get-SetupCpuState) }
             '11' {
@@ -408,7 +415,7 @@ function Save-SetupSettings {
 }
 function Select-SetupItem([array]$Items, [string]$Label) {
     if ($Items.Count -eq 1) { return $Items[0] }
-    if ($script:ResumeMode -or -not [Environment]::UserInteractive) { throw "$Label の選択が必要です。04-edgebox-vm.cmd を手動で実行してください。" }
+    if ($script:ResumeMode -or -not [Environment]::UserInteractive) { throw "$Label の選択が必要です。手順 04 を手動で実行してください。" }
     for ($i=0;$i -lt $Items.Count;$i++) { Write-Host ("[$i] " + $Items[$i].Label) }
     $answer=Read-Host "$Label の番号（空欄は保留）"
     $n=0
@@ -442,14 +449,14 @@ function Get-SetupFsbpText($Disk) {
         if ($style -notin 'RAW','MBR' -or $parts.Count -or $Disk.NumberOfPartitions -ne 0) {
             return '復元に使える空の SSD と確認できません。初期化や消去をせず、専用 SSD の構成を確認してください。'
         }
-        return "FsBP: 未インストール（$style、区画 0 件）。移行時は VM を起動せず、SSD はオフラインのまま、復旧フォルダーの restore.cmd → 2 で確認します。"
+        return "FsBP: 未インストール（$style、区画 0 件）。移行時は EdgeBox を起動せず、SSD はオフラインのまま、復旧フォルダーの restore.cmd → 2 で確認します。"
     } catch { return 'FsBP: 確認できません' }
 }
 function Resolve-SetupDisk($VM) {
     $disks=@(Get-Disk -ErrorAction Stop)
     $sys=@(Get-Partition -DriveLetter $env:SystemDrive.Substring(0,1) -ErrorAction Stop | Select-Object -ExpandProperty DiskNumber)
     $attached=@(); if ($VM) { $attached=@(Get-VMHardDiskDrive -VMName $VM.Name -ErrorAction Stop | Where-Object { $null -ne $_.DiskNumber }) }
-    if ($attached.Count -gt 1) { throw '物理ディスクが複数接続されています。Hyper-V マネージャーで対象を確認してください。' }
+    if ($attached.Count -gt 1) { throw '物理ディスクが複数接続されています。EdgeBox の登録に接続されたディスクを確認してください。' }
     $disk=$null
     if ($attached.Count -eq 1) {
         $matching=@($disks | Where-Object Number -eq $attached[0].DiskNumber)
@@ -472,7 +479,7 @@ function Resolve-SetupDisk($VM) {
         throw '対象ディスクにドライブ文字またはフォルダーのマウントがあります。使用中のディスクを自動でオフラインにしません。'
     }
     foreach ($other in @(Get-VM -ErrorAction Stop | Where-Object { -not $VM -or $_.Id -ne $VM.Id })) {
-        if (@(Get-VMHardDiskDrive -VMName $other.Name -ErrorAction Stop | Where-Object DiskNumber -eq $disk.Number).Count) { throw "ディスクは別 VM '$($other.Name)' に接続済みです。接続を自動で外さず保留します。" }
+        if (@(Get-VMHardDiskDrive -VMName $other.Name -ErrorAction Stop | Where-Object DiskNumber -eq $disk.Number).Count) { throw "ディスクは別の登録先 '$($other.Name)' に接続済みです。接続を外さずに処理を保留します。" }
     }
     $script:Settings.DiskUniqueId=[string]$disk.UniqueId; Save-SetupSettings
     $disk
@@ -587,10 +594,10 @@ function Invoke-SetupStep([string]$Id) {
                 foreach ($k in $sw.Keys) { $args+=@(('-'+$k),[string]$sw[$k]) }
                 Invoke-SetupChild 'setup\windows-host\01-create-field-vm.ps1' $args
                 $created=Get-SetupVM
-                if (-not $created) { throw 'VM 作成後に対象 VM を確認できません。' }
+                if (-not $created) { throw '作成した EdgeBox の登録を確認できません。' }
                 $script:Settings.VMId=[string]$created.Id; Save-SetupSettings
             } else {
-                if ([string]$vm.State -ne 'Off') { throw 'VM が稼働中で構成が未完了です。正常終了後、この番号を再実行してください。' }
+                if ([string]$vm.State -ne 'Off') { throw 'EdgeBox が稼働中で構成が未完了です。正常終了後、この番号を再実行してください。' }
                 $d=@(Get-VMHardDiskDrive -VMName $vm.Name -ErrorAction Stop | Where-Object { $null -ne $_.DiskNumber })
                 $nets=@(Get-VMNetworkAdapter -VMName $vm.Name -ErrorAction Stop)
                 $external=@($nets | Where-Object SwitchName | ForEach-Object {Get-VMSwitch -Name $_.SwitchName -ErrorAction Stop} | Where-Object SwitchType -eq External)
@@ -693,7 +700,7 @@ function Invoke-SetupOne($Definition, [switch]$Status) {
             $d=Get-SetupStepState $dep
             if ($d.State -ne 'Done') {
                 $dd=Get-SetupSteps | Where-Object Id -eq $dep
-                return (New-SetupState Blocked ("先に $($dd.Batch) ($($dd.Name)) が必要: " + $d.Detail))
+                return (New-SetupState Blocked ("先に $(Get-SetupBatchLabel $dd) ($($dd.Name)) が必要: " + $d.Detail))
             }
         }
     }
@@ -761,15 +768,15 @@ function Get-SetupPrerequisites {
     try {
         $os=Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
         $okEd=[string]$os.Caption -match 'Pro|Enterprise|Education'
-        $rows+=Add-Row 'Windows のエディション' $okEd ([string]$os.Caption + ' (ビルド ' + [string]$os.BuildNumber + ')') 'Hyper-V は Home では使えません。Windows 11 Pro / Enterprise / Education にしてください。'
+        $rows+=Add-Row 'Windows のエディション' $okEd ([string]$os.Caption + ' (ビルド ' + [string]$os.BuildNumber + ')') 'Windows Home は EdgeBox の動作要件を満たしていません。Windows 11 Pro / Enterprise / Education にしてください。'
     } catch { $rows+=Add-Row 'Windows のエディション' $null $_.Exception.Message '' }
     try {
         $cs=Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
         $cpu=@(Get-CimInstance Win32_Processor -ErrorAction Stop) | Select-Object -First 1
-        if ($cs.HypervisorPresent) { $rows+=Add-Row 'BIOS の仮想化 (VT-x)' $true 'ハイパーバイザーが動作中です。' '' }
-        elseif ($cpu.VirtualizationFirmwareEnabled) { $rows+=Add-Row 'BIOS の仮想化 (VT-x)' $true 'BIOS で有効です。' '' }
-        else { $rows+=Add-Row 'BIOS の仮想化 (VT-x)' $false 'BIOS で仮想化が無効です。' 'BIOS (UEFI) 設定で Intel Virtualization Technology (VT-x) を有効にしてください。' }
-    } catch { $rows+=Add-Row 'BIOS の仮想化 (VT-x)' $null $_.Exception.Message '' }
+        if ($cs.HypervisorPresent) { $rows+=Add-Row 'BIOS の CPU 設定 (VT-x)' $true 'EdgeBox に必要な CPU 機能が動作中です。' '' }
+        elseif ($cpu.VirtualizationFirmwareEnabled) { $rows+=Add-Row 'BIOS の CPU 設定 (VT-x)' $true 'BIOS で有効です。' '' }
+        else { $rows+=Add-Row 'BIOS の CPU 設定 (VT-x)' $false 'BIOS で VT-x が無効です。' 'BIOS (UEFI) 設定で VT-x を有効にしてください。' }
+    } catch { $rows+=Add-Row 'BIOS の CPU 設定 (VT-x)' $null $_.Exception.Message '' }
     $missing=@(Get-SetupMissingFiles 'All')
     $rows+=Add-Row '配布ファイル' ($missing.Count -eq 0) $(if ($missing.Count) {'不足: ' + ($missing -join ', ')} else {'初期設定に必要なファイルがそろっています。'}) 'ZIP 全体を同じフォルダーへ展開し直してください (setup・windows-host・windows-cpu-partition を分けない)。'
     try {
@@ -799,10 +806,13 @@ function Invoke-EdgeBoxSetup {
         $saved=Read-SetupJson (Join-Path $script:SetupDir 'settings.json')
         if ($null -ne $saved -and $saved -isnot [pscustomobject]) { throw 'JSON オブジェクトが必要です。' }
         foreach ($key in @('VMName','VMId','DiskUniqueId','SwitchId','NetAdapterGuid')) {
-            if ($saved -and $null -ne $saved.$key -and ($saved.$key -isnot [string] -or [string]::IsNullOrWhiteSpace($saved.$key))) { throw "$key は空でない文字列で指定してください。" }
+            if ($saved -and $null -ne $saved.$key -and ($saved.$key -isnot [string] -or [string]::IsNullOrWhiteSpace($saved.$key))) {
+                $label = switch ($key) { 'VMName' { 'EdgeBox の登録名' } 'VMId' { 'EdgeBox の登録 ID' } default { $key } }
+                throw "$label は空でない文字列で指定してください。"
+            }
         }
     }
-    catch { $saved=$null; $script:SettingsLoadError='settings.json を読めません: '+$_.Exception.Message+'。内容を修正するか退避して、04-edgebox-vm.cmd を再実行してください。' }
+    catch { $saved=$null; $script:SettingsLoadError='settings.json を読めません: '+$_.Exception.Message+'。内容を修正するか退避して、手順 04 を再実行してください。' }
     if ($saved) { foreach ($p in $saved.PSObject.Properties) { $script:Settings[$p.Name]=$p.Value } }
     $steps=@(Get-SetupSteps | Where-Object { $Step -eq 'All' -or $_.Id -eq $Step })
     if ($Step -eq 'All') { $steps=@($steps | Sort-Object { $_.Order }) }
@@ -859,7 +869,7 @@ function Invoke-EdgeBoxSetup {
             if (-not $NoConfirm -and -not $Resume) {
                 if ($Step -eq 'All') {
                     Write-Host '未完了の設定を適用します。ディスクと LAN は候補を確認し、パスワードは必要な場合に入力します。'
-                    Write-Host '対象: BIOS の確認、Hyper-V、VM、自動サインイン、CPU 分離、アイコン、自動更新・通知・スリープの抑止。'
+                    Write-Host 'BIOS の確認、EdgeBox の動作環境と登録、自動サインイン、CPU 分離、アイコン、自動更新・通知・スリープの抑止を設定します。'
                 } else {
                     Write-Host ("手順 {0} の「{1}」だけを確認し、不足する設定を適用します。" -f $steps[0].Order,$steps[0].Name)
                 }
@@ -873,7 +883,7 @@ function Invoke-EdgeBoxSetup {
             $s=Invoke-SetupOne $def -Status:$Status
             if (-not $Status -and $def.Id -eq '05' -and $s.State -eq 'Done' -and $script:Settings.VMId) { Save-SetupSettings }
             Write-SetupLog ("[$($def.Order)] $($def.Name): $($labels[$s.State])`r`n  原因・状態: $($s.Detail)")
-            if ($s.State -ne 'Done') { Write-SetupLog ("  対処法: $($def.Help)`r`n  再実行: " + (Join-Path $script:SetupDir $def.Batch)) }
+            if ($s.State -ne 'Done') { Write-SetupLog ("  対処法: $($def.Help)`r`n  再実行: " + (Get-SetupBatchLabel $def -FullPath)) }
             $rows+=[pscustomobject]@{Number=$def.Id;Order=$def.Order;Batch=$def.Batch;Name=$def.Name;State=$s.State;Cause=$s.Detail;Remedy=$def.Help;RetryBatch=(Join-Path $script:SetupDir $def.Batch)}
         }
         if ($Status) {
@@ -883,19 +893,19 @@ function Invoke-EdgeBoxSetup {
                 Write-SetupLog ''
                 if ($todo.Count) {
                     Write-SetupLog '--- まだ終わっていない手順 (クリックし忘れ・やり直しが必要) ---'
-                    foreach ($r in $todo) { Write-SetupLog ("  $($r.Batch)  ($($r.Name): $($labels[$r.State]))") }
+                    foreach ($r in $todo) { Write-SetupLog ("  $(Get-SetupBatchLabel $r)  ($($r.Name): $($labels[$r.State]))") }
                     $next=$todo | Select-Object -First 1
                     Write-SetupLog ''
                     if (@($pre | Where-Object { $_.Ok -eq $false -and $_.Name -notin @('再起動待ち','旧配置からの引き継ぎ') }).Count) {
                         Write-SetupLog '>>> 先に、上の「PC の前提条件」で NG の項目を対処法どおりに直してください。そのあと 00-check-all.cmd をもう一度クリック。'
                     } elseif ($next.State -eq 'RebootRequired' -or @($pre | Where-Object Name -eq '再起動待ち').Count) {
-                        Write-SetupLog ">>> 次にすること: 作業を保存して Windows を再起動し、サインイン後に $($next.Batch) をクリック"
+                        Write-SetupLog ">>> 次にすること: 作業を保存して Windows を再起動し、サインイン後に $(Get-SetupBatchLabel $next) をクリック"
                     } elseif ($next.State -eq 'Unknown' -and -not (Test-SetupAdmin)) {
                         Write-SetupLog '>>> 次にすること: 00-check-all.cmd をもう一度クリックし、UAC で「はい」を選ぶ (管理者でないと確認できません)'
                     } elseif ($next.State -eq 'Waiting') {
-                        Write-SetupLog ">>> 次にすること: $($next.Cause)  →  $($next.Batch) をクリック"
+                        Write-SetupLog ">>> 次にすること: $($next.Cause)  →  $(Get-SetupBatchLabel $next) をクリック"
                     } else {
-                        Write-SetupLog ">>> 次にクリック: $($next.Batch)   (終わったら 00-check-all.cmd でもう一度確認)"
+                        Write-SetupLog ">>> 次にクリック: $(Get-SetupBatchLabel $next)   (終わったら 00-check-all.cmd でもう一度確認)"
                     }
                 } else { Write-SetupLog '>>> すべての手順が終わっています。環境は完成しています。' }
                 foreach ($old in @('windows-cpu-partition','windows-host')) {

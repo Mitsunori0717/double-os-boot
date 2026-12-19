@@ -82,7 +82,7 @@ function Wait-EdgeBoxShutdown {
         $vm=$matches[0];$vmId=[string]$vm.Id
         if($ExpectedVmId -and $vmId -ne $ExpectedVmId){throw '選択した Edge Box の ID が変わりました。終了を中止します。'}
         $state=[string]$vm.State
-        if ($state -notin @('Running','Stopping','Off')) { throw "VM の状態は $state です。Hyper-V マネージャーで状態を確認し、正常終了してください。" }
+        if ($state -notin @('Running','Stopping','Off')) { throw "EdgeBox の状態は $state です。状態を確認し、正常終了してください。" }
         if ($ManualStop) {
             $cpu=Join-Path (Split-Path $PSScriptRoot -Parent) 'windows-cpu-partition'
             if (Test-Path -LiteralPath (Join-Path $cpu 'cpu-partition.json')) {
@@ -90,9 +90,9 @@ function Wait-EdgeBoxShutdown {
                 Set-EdgeBoxManualCpuStop -VM $vm
                 # A CPU task that already owned the plan lock may have started this guest.
                 $current=@(Get-VM -Id $vmId -ErrorAction Stop)
-                if ($current.Count -ne 1 -or [string]$current[0].Id -ne $vmId -or $current[0].Name -ne $VMName) { throw '手動停止の準備中に対象 VM が変わりました。' }
+                if ($current.Count -ne 1 -or [string]$current[0].Id -ne $vmId -or $current[0].Name -ne $VMName) { throw '手動停止の準備中に対象の EdgeBox が変わりました。' }
                 $vm=$current[0]; $state=[string]$vm.State
-                if ($state -notin @('Off','Running','Stopping')) { throw "対象 VM の状態は $state です。正常終了できません。" }
+                if ($state -notin @('Off','Running','Stopping')) { throw "EdgeBox の状態は $state です。正常終了できません。" }
             }
         }
         if ($state -eq 'Off') { & $Log 'Edge Box は停止済みです。'; if ($PassThruId) { $vmId }; return }
@@ -113,7 +113,7 @@ function Wait-EdgeBoxShutdown {
                 if ($PassThruId) { $vmId }
                 return
             }
-            if ($job -and $job.State -eq 'Failed') { Receive-Job $job -ErrorAction Stop | Out-Null; throw 'Hyper-V が正常終了要求を受け付けませんでした。' }
+            if ($job -and $job.State -eq 'Failed') { Receive-Job $job -ErrorAction Stop | Out-Null; throw 'EdgeBox の正常終了要求が受け付けられませんでした。' }
             if ($watch.Elapsed.TotalSeconds -ge $TimeoutSec) { throw "Edge Box が $TimeoutSec 秒以内に停止しませんでした。Windows の終了を中止します。Edge Box の管理画面で停止状況を確認してください（強制電源断はしません）。" }
             Start-Sleep -Milliseconds 500
         } while ($true)
@@ -130,7 +130,7 @@ function Invoke-EdgeBoxHostRestart {
     [CmdletBinding()]
     param([string]$VMName, [string]$ExpectedVmId,
           [scriptblock]$BeforeRestart={})
-    if ($ExpectedVmId -and -not $VMName) { throw '再起動前に停止対象の VM 名を確認してください。' }
+    if ($ExpectedVmId -and -not $VMName) { throw '再起動前に停止対象の EdgeBox の登録名を確認してください。' }
     $vms=@(Get-VM -ErrorAction Stop)
     $targetId=$null
     if ($VMName) {
@@ -141,14 +141,14 @@ function Invoke-EdgeBoxHostRestart {
     }
     foreach ($vm in $vms) {
         if ($vm.State -ne 'Off' -and (-not $targetId -or [string]$vm.Id -ne $targetId)) {
-            throw "VM '$($vm.Name)' の状態は $($vm.State) です。正常終了してから再実行してください。"
+            throw "登録 '$($vm.Name)' の状態は $($vm.State) です。正常終了してから再実行してください。"
         }
     }
     if ($targetId) { Wait-EdgeBoxShutdown -VMName $VMName -ExpectedVmId $targetId -NextAction '停止を確認すると Windows を再起動します。' }
     & $BeforeRestart
     $vms=@(Get-VM -ErrorAction Stop)
     if (($targetId -and @($vms | Where-Object { $_.Name -eq $VMName -and [string]$_.Id -eq $targetId }).Count -ne 1) -or
-        @($vms | Where-Object { $_.State -ne 'Off' }).Count) { throw 'Windows の再起動直前に VM の停止を再確認できません。' }
+        @($vms | Where-Object { $_.State -ne 'Off' }).Count) { throw 'Windows の再起動直前に、すべての登録先が停止していることを再確認できません。' }
     Restart-Computer -ErrorAction Stop
 }
 # Edge Box の物理ディスクに FsBP がインストール済みか。$false = 空のディスク (未インストール)。

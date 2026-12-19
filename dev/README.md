@@ -19,8 +19,8 @@
 
 ## 必要な環境
 
-- セットアップ: Windows PowerShell 5.1、Hyper-V を利用できる Windows 11 Pro / Enterprise / Education、実行時の管理者権限。
-- CPU 完全分離: 対応する CPU 構成と Hyper-V CPU groups。必要な Microsoft 製ツールは実セットアップ時に署名を確認して取得します。
+- セットアップ: Windows PowerShell 5.1、EdgeBox の実行機能を利用できる Windows 11 Pro / Enterprise / Education、実行時の管理者権限。
+- CPU 完全分離: 対応する CPU 構成と Windows の CPU グループ機能。必要な Microsoft 製ツールは実セットアップ時に署名を確認して取得します。
 
 ## 配布 ZIP の作成と検証
 

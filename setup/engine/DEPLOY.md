@@ -23,7 +23,7 @@
 | 機能 | 対処 |
 |---|---|
 | `update.cmd` による更新 | 更新するときは、初期設定と同じ流れ (一式を上書き → 診断どおりにクリック → 99 で削除) で行う |
-| 『設定』『Edge Box 起動』アイコン | 自動サインインの変更・VM の作成を含むため初期設定側。必要なら初期設定一式を一時的に戻す |
+| 『設定』『Edge Box 起動』アイコン | 自動サインインの変更・EdgeBox の登録を含むため初期設定側。必要なら初期設定一式を一時的に戻す |
 | `12-windows-update.ps1 -Status` / `-UpdateNow` | `C:\Program Files\EdgeBox-WindowsUpdate-Lock\<版>\12-windows-update.ps1` で同じことができる |
 
 ## 消しても動き続けるもの
@@ -31,7 +31,7 @@
 - **自動再起動の禁止** (毎時の維持タスク `EdgeBox-WindowsUpdate-Lock`): 手順 02 の実行時に必要なファイルを `C:\Program Files\EdgeBox-WindowsUpdate-Lock\` へコピーし、タスクはそちらを実行します。
 - **起動ごとの CPU 固定**、**サインイン時の Edge Box 裏起動**、デスクトップの『Edge Box 画面』『Edge Box 非表示』『Edge Box 再起動』『全部シャットダウン』『CPU割り当て』『Edge Box 監視』、`console\01`〜`08`: どれも `console` だけで動きます。
 - コンソールの「ショートカットを作り直す」も `console` だけで動きます。
-- Hyper-V、VM、自動サインイン、通知・スリープ抑止などの Windows 側の設定はそのまま残ります (スクリプトを消しても設定は戻りません)。
+- EdgeBox の動作に必要な Windows の機能、EdgeBox の登録、自動サインイン、通知・スリープ抑止などの設定はそのまま残ります (スクリプトを消しても設定は戻りません)。
 
 ## 一覧を変えるとき
 

@@ -114,7 +114,7 @@ function Invoke-ConsoleSnapshot([string]$Action) {
         $parameters+=@('-Repository',$path)
     }
     if ($Action -eq 'PrepareSwap') {
-        Write-Host '元の Edge Box を正常停止し、自動起動を保留して元SSDのVM接続を外します。' -ForegroundColor Yellow
+        Write-Host '元の EdgeBox を正常停止し、自動起動を保留して元 SSD の接続登録を外します。' -ForegroundColor Yellow
         Write-Host 'ディスク交換前の中止には「B」を使えます。' -ForegroundColor Yellow
         if ((Read-ConsoleInput '交換を準備する場合は SWAP') -ne 'SWAP') { return }
     }
@@ -215,7 +215,7 @@ function Start-PortableMenu {
         Write-Host '  4    予備SSDへ復元・全量照合'
         Write-Host '  5    隔離して起動試験'
         Write-Host '  元の機器と同時に動かさないでください。認証の可否は試験画面で確認します。' -ForegroundColor Yellow
-        Write-Host '  単一の固定仮想NICがあれば、保存時の設定を未接続で引き継ぎます。'
+        Write-Host '  固定 MAC のネットワークアダプターが 1 つなら、未接続で設定を引き継ぎます。'
         $choice=Read-ConsoleInput '移行メニュー（Enter または Q で戻る）'
         if (!$choice -or $choice -eq 'Q') { return }
         try {
@@ -330,7 +330,7 @@ function Show-BackupMenu {
     Write-Host '  5    世代一覧              6    1世代を検証'
     Write-Host '  V    保管先の全データを検証'
     Write-Host '  R    復旧フォルダーを作る・開く    構築済みの新 PC に復元' -ForegroundColor Green
-    Write-Host '  P    従来の移行用コピー・VM 未作成の別 PC で隔離試験' -ForegroundColor Cyan
+    Write-Host '  P    従来の移行用コピー・EdgeBox 未構築の別 PC で隔離試験' -ForegroundColor Cyan
     Write-Host '  D    イベント DB・コモン DB の個別退避、検証、書き出し、予約' -ForegroundColor Cyan
     Write-Host ''
     Write-Host '  復旧    元のSSDと予備SSDを取り違えないようにしてください。' -ForegroundColor Yellow
@@ -370,7 +370,7 @@ function Start-BackupMenu {
                     if ((Read-ConsoleInput '起動試験に進む場合は TEST') -eq 'TEST') { Invoke-ConsoleAction BootTest }
                 }
                 'B' {
-                    Write-Host '元SSDの識別情報を確認し、元のVMへ接続を戻します。' -ForegroundColor Yellow
+                    Write-Host '元SSDの識別情報を確認し、元の EdgeBox へ接続を戻します。' -ForegroundColor Yellow
                     if ((Read-ConsoleInput '交換準備を中止する場合は CANCEL') -eq 'CANCEL') { Invoke-ConsoleAction CancelSwap }
                 }
                 'C' { Edit-ConsoleSettings }

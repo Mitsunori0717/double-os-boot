@@ -452,11 +452,11 @@ try {
             'late-raw' { 'unsafe RAW contents' }
             'other' { '専用 SSD' }
             'clone' { '識別情報' }
-            'extranIC' { '仮想 NIC' }
+            'extranIC' { 'ネットワークアダプターが 1 つだけ' }
             'substitution' { 'SerialNumber' }
             'task' { $taskState='Ready'; 'タスク' }
             'running' { $localVM.State='Running'; '識別情報' }
-            'source' { $sourceVM.VMId=$localVM.Id; '別の VM' }
+            'source' { $sourceVM.VMId=$localVM.Id; '別の EdgeBox' }
             'mbr' { $ssd.PartitionStyle='MBR'; '未初期化' }
             'wrongDisk' { $ssd.UniqueId='not04'; '専用 SSD' }
             'cancel' { $answers.Clear(); $answers.Enqueue('NO'); '入力' }

@@ -1,8 +1,8 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
 .SYNOPSIS
-    Offline CPU-only maintenance for a running full plan (PR 131 or PR 132 with original, PR 135 or current monitor, or current).
-    Use an elevated Windows PowerShell session. No downloads, boot changes or VM operations.
+    Offline CPU-only maintenance for a running full plan (PR 131, PR 132, PR 135, PR 134 or current).
+    Use an elevated Windows PowerShell session. No downloads, boot changes or EdgeBox operations.
     Inputs are local identities, never credentials. Keep the backup and log private.
 #>
 [CmdletBinding()]
@@ -33,16 +33,25 @@ function Get-CpuKitHashes {
             'cpu-tool.psm1'='baff2b9f518f3bc818e6d383a8409af53a89178a6b8bd299f73524df51ee3be4'
             'cpu-monitor.ps1'='a079afb70806a5145af1f282303918ee237a0fac92cdde0cb1568afa8ee36c24'
         }
-        'current' = @{
+        '134' = @{ # 6bfe117
             'cpu-partition.ps1'='d26175239a4e19b002257edebf6e49ad6a4d12079949a6591e2303af07e56ecc'
             'cpu-tool.psm1'='880865511e534cb3220b86f79f8840b9fa211dec42f481134959ebfc41becc81'
             'cpu-monitor.ps1'='f87f9c2e56407d6c191ce78d9501b35fb39cf0d7716072ae7dd8620aed1f0faa'
+        }
+        'current' = @{
+            'cpu-partition.ps1'='3f292189ca4d5f77dc646a9ad1794a6b12dc0c877e867657a5964514b896ff8d'
+            'cpu-tool.psm1'='61946432ba2276ca1b49e15816e1855897a9cdeb2f4f473392d3e816d7cd9082'
+            'cpu-monitor.ps1'='41effd29483f5543e798f6b464571939c0af29ada7fcf7f2e6b9034dc1181d94'
         }
     }
     # Monitor-only releases must keep the other two files from the same base kit.
     foreach ($base in @('131','132')) {
         $kits["$base-monitor-135"] = $kits[$base].Clone()
         $kits["$base-monitor-135"]['cpu-monitor.ps1'] = '597d9e7f8b9e63b2221ee6538c7600179b5173d722272baa1e3003b5b8df3291'
+        $kits["$base-monitor-134"] = $kits[$base].Clone()
+        $kits["$base-monitor-134"]['cpu-monitor.ps1'] = $kits['134']['cpu-monitor.ps1']
+    }
+    foreach ($base in @('131','132','134')) {
         $kits["$base-monitor"] = $kits[$base].Clone()
         $kits["$base-monitor"]['cpu-monitor.ps1'] = $kits['current']['cpu-monitor.ps1']
     }
@@ -116,7 +125,9 @@ function Assert-KitTarget([string]$Expected,[string[]]$Allowed) {
 function Write-KitEvent([string]$Event,[string]$Detail) {
     $entry = [ordered]@{AtUtc=[datetime]::UtcNow.ToString('o');Computer=[Environment]::MachineName;Event=$Event;Detail=$Detail}
     $entry | ConvertTo-Json -Compress | Add-Content -LiteralPath $logPath -Encoding UTF8
-    Write-Host "[$Event] $Detail"
+    # Keep the machine-readable event name and fields in result.jsonl.
+    if ($Event -eq 'vm') { Write-Host ("[EdgeBox] " + $Detail.Replace('vcpu=', 'CPU 数=')) }
+    else { Write-Host "[$Event] $Detail" }
 }
 
 $kits = Get-CpuKitHashes
@@ -154,7 +165,7 @@ try {
     $active = @(Get-VM -ErrorAction Stop | Where-Object { [string]$_.State -ne 'Off' })
     if ($active.Count -ne 1 -or $active[0].Name -ne $plan.VMName -or [string]$active[0].Id -ne $plan.VMId -or
         [string]$active[0].State -ne 'Running' -or [string]$active[0].AutomaticStartAction -ne 'Nothing' -or
-        $active[0].ProcessorCount -ne $plan.GuestLps.Count) { throw 'Running VM identity, exclusivity, auto-start action or vCPU count mismatch.' }
+        $active[0].ProcessorCount -ne $plan.GuestLps.Count) { throw 'EdgeBox の登録、単独稼働、自動起動設定、CPU 数のいずれかが一致しません。' }
     Write-KitEvent 'vm' "running id=$($plan.VMId) vcpu=$($active[0].ProcessorCount)"
     $tool = Join-Path $dir 'tools\CpuGroups.exe'
     Assert-KitPath $tool

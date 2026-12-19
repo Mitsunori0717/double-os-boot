@@ -14,8 +14,8 @@
          - 既存 Edge Box の接続 / 明示指定 / 前回の媒体ID / 確認付き自動検出 の順
          - ディスク番号だけの古い記録は自動選択に使わない
       3. ディスクの使用状況を確認する
-         - 二重接続・他の VM の接続・Windows の使用中領域は拒否する
-         - 対象 VM が停止中で、未使用媒体と再確認できた場合だけオフライン化する
+         - 二重接続・別の登録先への接続・Windows の使用中領域は拒否する
+         - EdgeBox が停止中で、未使用媒体と再確認できた場合だけオフライン化する
       4. Edge Box が無ければ作成する (01-create-field-vm.ps1 を呼ぶ)
       5. 起動してコンソールを表示する (02-start-field-vm.ps1 を呼ぶ)
 
@@ -121,7 +121,7 @@ if (-not (Test-Admin)) {
     exit 1
 }
 if (-not (Get-Command Get-VM -ErrorAction SilentlyContinue)) {
-    Write-Error "Hyper-V が有効になっていません。先に有効化して再起動してください: Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All"
+    Write-Error "EdgeBox の管理機能を利用できません。セットアップの手順 03 を実行し、再起動が必要と表示された場合は Windows を再起動してください。"
     exit 1
 }
 
@@ -300,5 +300,18 @@ try {
     Ok 'Edge Box を起動しました。'
     Warn '起動画面で Ctrl キーを押しっぱなしにしないでください (工場出荷リセットが選ばれる機種があります)。'
 }catch{
-    Fail ('安全確認または起動処理で停止しました。接続の自動切離しや別経路での再作成は行いません。'+[Environment]::NewLine+$_.Exception.Message)
+    # 内部判定の識別子は維持し、起動ダイアログでは利用者向けに説明する。
+    $detail = switch -Wildcard ($_.Exception.Message) {
+        'EXISTING_VM_REQUIRES_ONE_UNAMBIGUOUS_PHYSICAL_DISK' { 'EdgeBox に接続された物理ディスクを 1 台に特定できません。' }
+        'EXPLICIT_DISK_DOES_NOT_MATCH_SELECTED_VM' { '指定したディスクと EdgeBox に接続されたディスクが一致しません。' }
+        'CREATED_VM_NOT_UNIQUE' { '作成した EdgeBox の登録を特定できません。' }
+        'SELECTED_VM_IDENTITY_CHANGED' { '選択した EdgeBox の登録 ID が変わりました。' }
+        'DISK_OFFLINE_REQUIRES_SELECTED_VM_OFF' { 'ディスクをオフラインにする前に、EdgeBox を正常終了してください。' }
+        'VM_NAME_AMBIGUOUS' { '同名の登録が複数あり、対象を特定できません。' }
+        'SELECTED_DISK_ATTACHED_TO_MULTIPLE_VMS' { '選択したディスクが複数の登録先に接続されています。' }
+        'VM_SELECTION_REQUIRED: *' { 'EdgeBox の登録名を指定してください。候補: '+($physicalOwners.Name -join ', ') }
+        'VM_NOT_OFF_OR_RUNNING: *' { 'EdgeBox が停止中または実行中の状態ではありません。現在の状態: '+$targetVm.State }
+        default { $_ }
+    }
+    Fail ('安全確認または起動処理で停止しました。接続の自動切離しや別経路での再作成は行いません。'+[Environment]::NewLine+$detail)
 }

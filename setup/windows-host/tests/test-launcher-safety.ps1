@@ -117,6 +117,7 @@ try{
         function Confirm-Step($Text){return $true}
         $VMName='EdgeBox';$DiskNumber=$SelectedDisk;$Status=$ReadOnly;$NoConfirm=$true
         $MemoryGB=8;$CpuCount=6;$SwitchName='';$NetAdapterName=''
+        $ConsoleHost=$script:fixtureDirectory
         $DiskConf=Join-Path $script:fixtureDirectory 'field-disk.conf'
         $identityPath=Join-Path $script:fixtureDirectory 'field-disk.identity.json'
         $Script01=$createScript;$Script02='must-not-run.ps1'
@@ -126,6 +127,9 @@ try{
     Run-WorkflowFixture $true
     Check ($script:F.SetCalls -eq 0 -and $script:F.ChildCalls -eq 0) 'Status workflow performs no disk or child action'
     Check (-not(Test-Path -LiteralPath (Join-Path $temp 'field-disk.conf')) -and -not(Test-Path -LiteralPath (Join-Path $temp 'field-disk.identity.json'))) 'Status workflow writes no number or identity file'
+    $message=''
+    try {Run-WorkflowFixture $true 5} catch {$message=$_.Exception.Message}
+    Check ($message -match 'EdgeBox' -and $message -notmatch 'VM') 'disk mismatch uses a product label in the dialog'
     Reset-Fixture;$script:F.VM=$null;$script:F.ChildExit=23
     Refuses {Run-WorkflowFixture $false 4} 'full workflow stops after child refusal'
     Check ($script:F.ChildCalls -eq 1 -and $script:F.SetCalls -eq 0 -and -not(Test-Path -LiteralPath (Join-Path $temp 'field-disk.conf'))) 'failed create workflow never changes disk or persists selected number'

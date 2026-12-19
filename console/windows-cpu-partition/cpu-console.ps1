@@ -140,7 +140,7 @@ if ($Setup) {
         Show-Info "管理者権限で実行してください (右クリック →『管理者として実行』)。" "Warning"
         exit 1
     }
-    if (-not (Test-ShortcutVmName $VMName)) { throw '対象 VM の正確な登録名を指定してください。' }
+    if (-not (Test-ShortcutVmName $VMName)) { throw 'EdgeBox の正確な登録名を指定してください。' }
     $monPath = Join-Path $PSScriptRoot "cpu-monitor.ps1"
     if (-not (Test-Path -LiteralPath $monPath -PathType Leaf)) { throw 'cpu-monitor.ps1 が見つかりません。' }
     # UAC 確認なしで開けるよう、管理者権限付きタスク + それを起動するアイコンにする
@@ -1096,7 +1096,7 @@ function Update-Header {
     } elseif ($script:HyperVOk) {
         $script:lblVm.Text = "この名前の Edge Box が見つかりません"
     } else {
-        $script:lblVm.Text = "Hyper-V が有効ではありません"
+        $script:lblVm.Text = "EdgeBox の管理機能が使えません"
     }
 }
 
@@ -1109,7 +1109,7 @@ function Update-Validation {
 
     # --- 環境そのものが整っていない ---
     if (-not $script:HyperVOk) {
-        $errors += "Hyper-V が有効ではありません。先に Hyper-V を有効化して再起動してください。"
+        $errors += "EdgeBox の管理機能が使えません。初期設定の手順 03 を確認してください。"
     }
     $script:VmMissing = ($script:HyperVOk -and -not $script:Vm)
     if ($script:VmMissing) {
@@ -1327,7 +1327,7 @@ $script:btnApps.Add_Click({ Show-AppsDialog })
 
 # Edge Box の画面の表示 / 非表示。デスクトップのアイコンと同じタスクを動かす (タスクが無ければ直接実行)
 function Invoke-EdgeBoxView([string]$TaskName, [string]$Switch) {
-    if (-not (Test-ShortcutVmName $script:VmNameSel)) { Show-Info "対象 VM の正確な登録名を指定してください。" "Warning"; return }
+    if (-not (Test-ShortcutVmName $script:VmNameSel)) { Show-Info "EdgeBox の正確な登録名を指定してください。" "Warning"; return }
     $s10 = Join-Path (Split-Path $PSScriptRoot -Parent) "windows-host\10-restart-edgebox.ps1"
     if (-not (Test-Path -LiteralPath $s10)) { Show-Info "10-restart-edgebox.ps1 が見つかりません。配布 ZIP 全体を新しいフォルダーへ展開し直してください。" "Warning"; return }
     $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -1349,7 +1349,7 @@ $script:btnViewHide.Add_Click({ Invoke-EdgeBoxView "EdgeBox-Hide" "-HideOnly" })
 # 『Edge Box 起動』『設定』は初期設定用のファイルなので、残っているときだけ作り直す。
 $script:btnLinks.Add_Click({
     $name = ([string]$script:cmbVm.Text).Trim()
-    if (-not (Test-ShortcutVmName $name)) { Show-Info "対象 VM の正確な登録名を指定してください。" "Warning"; return }
+    if (-not (Test-ShortcutVmName $name)) { Show-Info "EdgeBox の正確な登録名を指定してください。" "Warning"; return }
     $root = Split-Path $PSScriptRoot -Parent
     $required = @('windows-host\10-restart-edgebox.ps1', 'windows-host\05-shutdown-all.ps1', 'windows-cpu-partition\cpu-console.ps1')
     # 旧配置では初期設定用ファイルも同じ windows-host にある。親フォルダー外の setup は参照しない。
@@ -1521,7 +1521,7 @@ $script:btnApply.Add_Click({
         $r2 = Show-Ask ("設定を書き込みました。`n`n" +
             "PC を再起動すると、Edge Box を割り当てたコアに固定してから起動します (以後、起動のたびに自動)。`n" +
             "再起動後の各コアの動きは『Edge Box 監視』で確認できます。`n`n" +
-            "『$restartVMName』を正常終了し、全 VM の停止を確認してから PC を再起動しますか?") "CPU コア割り当て"
+            "『$restartVMName』を正常終了し、すべての登録先の停止を確認してから PC を再起動しますか?") "CPU コア割り当て"
         if ($r2 -eq [System.Windows.Forms.DialogResult]::Yes) {
             try {
                 Import-Module (Join-Path (Split-Path $PSScriptRoot -Parent) 'windows-host\vm-shutdown.psm1') -ErrorAction Stop

@@ -39,12 +39,12 @@ function Save-FsAddress([string]$Path,[string]$Value) {
 function Confirm-FsConnection([string]$Value,$Vm,$Nics) {
     $address=Get-FsAddress $Value
     if ($Vm.State -ne 'Running') { throw 'Edge Box の起動後に確認してください。' }
-    if (@($Nics).Count -ne 1) { throw 'Edge Box の仮想 LAN を 1 つに特定できません。' }
+    if (@($Nics).Count -ne 1) { throw 'EdgeBox の LAN アダプターを 1 つに特定できません。' }
     $nic=@($Nics)[0]
     $ips=@($nic.IPAddresses | Where-Object { $_ -match '^[0-9.]+$' })
     $actual=if ($ips.Count) { $ips -join ', ' } else { '未取得（起動から数分後に再確認してください）' }
     if (!$nic.Connected -or !$nic.SwitchName) {
-        throw "仮想 LAN は未接続です。隔離中はブラウザーを開きません。`nEdge Box が報告した IPv4　$actual"
+        throw "EdgeBox の LAN は未接続です。隔離中はブラウザーを開きません。`n報告された IPv4　$actual"
     }
     if ($address -notin $ips) { throw "接続先を確認してください。`nEdge Box が報告した IPv4　$actual" }
 }
@@ -100,7 +100,7 @@ $field=Add-FsControl TextBox '' 20 45 238 30
 $save=Add-FsControl Button '保存' 268 42 80 32
 $reset=Add-FsControl Button '既定値に戻す' 356 42 144 32
 $status=Add-FsControl Label '' 20 86 480 46
-$null=Add-FsControl Label '保存先はこの Windows ユーザーの設定です。FsBP 本体の IP や LAN は変更しません。管理画面を開くときだけ、管理者権限で仮想 LAN と IP の一致を確認します。' 20 134 480 76
+$null=Add-FsControl Label 'この Windows ユーザー用に接続先を保存します。FsBP 本体の IP や LAN は変更しません。管理画面を開くときだけ、管理者権限で EdgeBox の LAN 接続と IP の一致を確認します。' 20 134 480 76
 $open=Add-FsControl Button '管理画面を開く' 190 221 188 36
 $close=Add-FsControl Button '閉じる' 388 221 112 36
 $close.DialogResult='Cancel'

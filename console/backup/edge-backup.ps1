@@ -107,14 +107,14 @@ function Get-VerifiedImage([string]$Id) {
     Write-Host "整合性を確認しました。SHA-256 $($verified.digest)" -ForegroundColor Green
     $nics=@($verified.header.source.Networks | Where-Object { $_ })
     if ($Action -eq 'PreparedReconnect') {
-        Write-Host '元の PC を停止したまま、隔離試験後の新しい VM と接続先を確認します。'
+        Write-Host '元の PC を停止したまま、隔離試験後の新しい EdgeBox と接続先を確認します。'
     } elseif ($Action -like 'Prepared*') {
-        Write-Host '新しい PC で構築した VM の仮想 NIC を使います。復元・起動試験では LAN に接続しません。'
+        Write-Host '新しい PC で構築した EdgeBox のネットワークアダプターを使います。復元・起動試験では LAN に接続しません。'
     } elseif ($Action -eq 'Verify') {
         Write-Host ('保存時の論理セクターサイズ  {0} バイト' -f $verified.header.source.LogicalSectorSize)
     } elseif ($nics.Count -eq 1 -and $nics[0].DynamicMacAddressEnabled -eq $false -and $nics[0].MacAddress -match '^[0-9A-F]{12}$') {
-        Write-Host '保存済みの固定仮想NICが1本あります。隔離起動の際に未接続で引き継ぎます。'
-    } else { Write-Warning '単一の固定仮想NICを確認できません。機器認証の条件を確認してください。' }
+        Write-Host '固定 MAC のネットワークアダプターが 1 つ保存されています。隔離起動の際に未接続で引き継ぎます。'
+    } else { Write-Warning '固定 MAC のネットワークアダプターが 1 つだけあることを確認できません。機器認証の条件を確認してください。' }
     $verified
 }
 function Initialize-Backup {
@@ -229,7 +229,7 @@ function Invoke-EdgeBackup {
         if (!$localConfig.FolderImage -or $localConfig.RepositoryId -cnotmatch '\A[0-9a-f]{64}\z' -or
             $store -ne (Join-Path $env:LOCALAPPDATA ('EdgeBoxFolderRestore\'+$localConfig.RepositoryId)) -or
             ($Snapshot -and $localConfig.FolderImage.snapshot -cne $Snapshot)) {
-            throw '構築済み VM への復元は、復旧フォルダーを開いて実行してください。'
+            throw '構築済みの EdgeBox への復元は、復旧フォルダーを開いて実行してください。'
         }
         . (Join-Path $PSScriptRoot 'growth.ps1')
         . (Join-Path $PSScriptRoot 'prepared.ps1')
@@ -248,7 +248,7 @@ function Invoke-EdgeBackup {
     }
     Test-BackupTime
     $target=Get-BackupTarget -ProjectRoot $project
-    Write-Host "Edge Box  VM $($target.VMName)  $($target.State)  ディスク $($target.DiskNumber)"
+    Write-Host "EdgeBox  登録名 $($target.VMName)  $($target.State)  ディスク $($target.DiskNumber)"
     $env:EDGEBOX_SOURCE=ConvertTo-Argument $target
     if ($Action -eq 'Inspect') {
         $rows=Invoke-Worker @('inspect') | ConvertFrom-Json

@@ -6,7 +6,7 @@
     1. Edge Box に ACPI シャットダウン要求を送る (物理機の電源ボタン短押しと同じ)
        → Edge Box 自身が正規の終了処理を実行する
     2. 完全に停止するのを待つ (最大3分)
-    3. Windows のシャットダウン・再起動を選んだ場合は、他の VM の停止も確かめて実行する
+    3. Windows のシャットダウン・再起動を選んだ場合は、他の登録先の停止も確かめて実行する
 
 .EXAMPLE
     .\05-shutdown-all.ps1              # 確認あり
@@ -108,7 +108,7 @@ function Assert-ShutdownTargetOff([string]$ExpectedVmId,[switch]$WholeHost) {
     if ($WholeHost) {
         $all=@(Get-VM -ErrorAction Stop)
         $active=@($all | Where-Object { [string]$_.Id -ne $ExpectedVmId -and $_.State -ne 'Off' })
-        if ($active.Count) { throw "VM '$($active[0].Name)' の状態は $($active[0].State) です。Windows の終了を保留します。" }
+        if ($active.Count) { throw "登録 '$($active[0].Name)' の状態は $($active[0].State) です。Windows の終了を保留します。" }
         $matches=@($all | Where-Object { [string]$_.Id -eq $ExpectedVmId })
     } else { $matches=@(Get-VM -Id $ExpectedVmId -ErrorAction Stop) }
     if ($matches.Count -ne 1 -or [string]$matches[0].Id -ne $ExpectedVmId -or [string]$matches[0].Name -ne $VMName -or [string]$matches[0].State -ne 'Off') {

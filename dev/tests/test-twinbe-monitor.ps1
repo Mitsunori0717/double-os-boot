@@ -1,12 +1,12 @@
 ﻿#requires -Version 5.1
-# Extract the actual sampling functions without starting Forms or contacting Hyper-V.
+# Extract the actual sampling functions without starting Forms or contacting the running system.
 $ErrorActionPreference = 'Stop'
 $dir = Join-Path $PSScriptRoot '../../console/windows-cpu-partition'
 $file = Join-Path $dir 'cpu-monitor.ps1'
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($file,[ref]$null,[ref]$errors)
 if ($errors.Count) { throw ($errors.Message -join ' / ') }
-$names = @('Get-DeltaPct','Get-VpTotal','Measure-LpLoad','Measure-CpuLoad','Get-MonitorStatus',
+$names = @('Get-Avg','Get-DeltaPct','Get-VpTotal','Measure-LpLoad','Measure-CpuLoad','Get-MonitorStatus',
     'Test-FullBound','Get-VpCounterMap','Reset-CpuSample','Get-CounterMap')
 foreach ($node in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names},$false)) {
     . ([scriptblock]::Create($node.Extent.Text))
@@ -36,11 +36,24 @@ $load = Measure-CpuLoad $a $b $plan 20
 Check ($load.Complete -and $load.RootsMatch -and -not $load.Mixed) 'full sample'
 Check ($load.RootTotal -eq 320 -and $load.VmTotal -eq 192) '20 x 16% and 8 x 24%'
 foreach ($i in 0..19) { Check ($load.Stat[$i].Win -eq 16 -and $load.Stat[$i].Vm -eq 0) "host CPU $i" }
-foreach ($i in 20..27) { Check ($load.Stat[$i].Win -eq 0 -and $load.Stat[$i].Vm -eq 24) "no blue Hyper-V time on CPU $i" }
+foreach ($i in 20..27) { Check ($load.Stat[$i].Win -eq 0 -and $load.Stat[$i].Vm -eq 24) "no blue internal time on CPU $i" }
+$script:Stat = $load.Stat
+Check ((Get-Avg $plan.Host 'Win') -eq 16 -and (Get-Avg $plan.Guest 'Vm') -eq 27) 'headings use the bars in the assigned group'
+Check ($load.Stat[0].Hv -eq 2 -and $load.Stat[20].Hv -eq 3) 'keep internal time separate on both sides'
+$a.Lp[19].PercentHypervisorRunTime = [uint64]500
+$b.Lp[19].PercentHypervisorRunTime = [uint64]550
+$load = Measure-CpuLoad $a $b $plan 20
+Check ($load.Stat[19].Hv -eq 5 -and $load.Stat[19].Vm -eq 0 -and -not $load.Mixed) 'prefer direct counter and do not double-count'
+$b.Lp[19].Remove('PercentGuestRunTime')
+$load = Measure-CpuLoad $a $b $plan 20
+$script:Stat = $load.Stat
+Check ($load.Stat[19].Hv -eq 5 -and $load.Stat[19].Partial -and -not $load.Complete -and
+    $null -eq (Get-Avg $plan.Host 'Win')) 'retain known internal time without reporting unknown Windows time as zero'
+$b.Lp[19] = Counter 2000 160 20
 $b.Lp[26] = Counter 2000 0 50
 $b.Lp[27] = Counter 2000 900 70
 $load = Measure-CpuLoad $a $b $plan 20
-Check ($load.Stat[26].Win -eq 0 -and $load.Stat[26].Vm -eq 0) 'aggregate mismatch must not fill an idle LP'
+Check ($load.Stat[26].Win -eq 0 -and $load.Stat[26].Vm -eq 0 -and $load.Stat[26].Hv -eq 5) 'internal time alone'
 Check ($load.Stat[27].Win -eq 0 -and $load.Stat[27].Vm -eq 90) 'keep load local to its LP'
 $b = Snapshot 1
 $b.Lp[0] = Counter 2000 260
@@ -64,12 +77,12 @@ $a = Snapshot 0
 $b = Snapshot 1
 $b.Rv.Remove(1)
 $load = Measure-CpuLoad $a $b $plan 20
-Check (-not $load.Complete -and -not $load.RootsMatch -and -not $load.Stat.ContainsKey(1) -and
-    -not $load.Stat.ContainsKey(20) -and $null -eq $load.RootTotal) 'missing root counter'
+Check (-not $load.Complete -and -not $load.RootsMatch -and $load.Stat[1].Partial -and
+    $load.Stat[20].Partial -and $load.Stat[20].Vm -eq 0 -and $load.Stat[20].Hv -eq 3 -and $null -eq $load.RootTotal) 'missing root counter'
 $b = Snapshot 1
 $b.Other = 1
 $load = Measure-CpuLoad $a $b $plan 20
-Check (-not $load.Complete -and -not $load.Stat.ContainsKey(20)) 'no attribution to a specific VM if there are others'
+Check (-not $load.Complete -and $load.Stat[20].Partial -and $load.Stat[20].Vm -eq 0 -and $load.Stat[20].Hv -eq 3) 'no attribution to a specific VM if there are others'
 $b = Snapshot 1
 $b.Lp.Remove(20)
 Check (-not (Measure-CpuLoad $a $b $plan 20).Complete) 'missing LP'
@@ -79,7 +92,7 @@ Check (-not (Measure-CpuLoad $a $b $plan 20).Complete) 'no target VP'
 $b = Snapshot 1
 $a.Vp['EdgeBox:Hv VP 2'] = Counter 1000 500
 $load = Measure-CpuLoad $a $b $plan 20
-Check (-not $load.Complete -and $null -eq $load.VmTotal -and -not $load.Stat.ContainsKey(20)) 'VP reset'
+Check (-not $load.Complete -and $null -eq $load.VmTotal -and $load.Stat[20].Partial -and $load.Stat[20].Vm -eq 0 -and $load.Stat[20].Hv -eq 3) 'VP reset'
 Check ($null -eq (Get-DeltaPct (Counter 2000 0) (Counter 2000 10) 'PercentGuestRunTime')) 'invalid interval'
 function Get-CimInstance($ClassName,$ErrorAction) {
     @{ Name = 'Edge[1]:Hv VP 0' }
@@ -147,11 +160,24 @@ if ($env:OS -eq 'Windows_NT') {
     try {
         Draw-LpGrid $graphics 0 0 54 153 '' @(20) 'guest' 1
         Check ($image.GetPixel(25,109).ToArgb() -eq $BrVmBar.Color.ToArgb()) 'green guest bar'
-        Check ($image.GetPixel(25,108).ToArgb() -eq $BrFree.Color.ToArgb()) 'no blue Hyper-V cap'
+        Check ($image.GetPixel(25,106).ToArgb() -eq $BrVmBar.Color.ToArgb()) 'internal time adds three green pixels'
+        Check ($image.GetPixel(25,105).ToArgb() -eq $BrFree.Color.ToArgb()) 'no double counting'
         $script:Stat[20].Win = 3.0
         Draw-LpGrid $graphics 0 0 54 153 '' @(20) 'guest' 1
-        Check ($image.GetPixel(25,108).ToArgb() -eq $BrWinBar.Color.ToArgb()) 'real Windows load stays blue'
+        Check ($image.GetPixel(25,105).ToArgb() -eq $BrWinBar.Color.ToArgb()) 'real Windows load stays blue'
         Check ($image.GetPixel(25,150).ToArgb() -eq $BrBadMark.Color.ToArgb()) 'keep red underline'
+        $graphics.Clear([CoreUi.Theme]::Bg)
+        $script:Cores = @(@{Lps=@(1);Kind='P';Label='P0'})
+        $script:Stat = @{1=@{Win=16.0; Vm=0.0; Hv=2.0}}
+        Draw-LpGrid $graphics 0 0 54 153 '' @(1) 'host' 1
+        Check ($image.GetPixel(25,132).ToArgb() -eq $BrVmBar.Color.ToArgb()) 'internal time is green on a Windows CPU'
+        Check ($image.GetPixel(25,130).ToArgb() -eq $BrWinBar.Color.ToArgb()) 'host time is blue'
+        Check ($image.GetPixel(25,150).ToArgb() -ne $BrBadMark.Color.ToArgb()) 'no warning for internal time alone'
     } finally { $graphics.Dispose(); $image.Dispose() }
     Write-Host 'PASS: original two-color monitor and warning underline'
+    $preview = Join-Path $PSScriptRoot '../ui-preview/cpu/preview-cpu.ps1'
+    if (Test-Path -LiteralPath $preview) {
+        & powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $preview -Screen Monitor -SmokeTest
+        Check ($LASTEXITCODE -eq 0) 'monitor window with preview fixtures'
+    }
 }

@@ -10,7 +10,7 @@ function Get-MatchingOriginal($Source) {
     $item=Get-BackupTarget -ProjectRoot $project
     foreach ($field in 'VMId','VMName','DiskGuid','UniqueId','SerialNumber','Size','LogicalSectorSize') {
         if (-not $Source.$field -or [string]$item.$field -cne [string]$Source.$field) {
-            throw "元の Edge Box の登録が一致しません ($field)。"
+            throw "元の EdgeBox の登録が一致しません ($($field -replace '^VMId$', '登録 ID' -replace '^VMName$', '登録名'))。"
         }
     }
     if ($item.State -notin 'Running','Off') { throw "Edge Box の状態が不確実です。$($item.State)" }
@@ -33,16 +33,16 @@ function Save-SwapRecord($Record,[switch]$Create) {
 function Get-SwapVM($Source,[switch]$Held) {
     $vms=@(Get-VM -ErrorAction Stop)
     if (@($vms | Where-Object Name -like 'EdgeBox-Isolated-*').Count) {
-        throw '隔離試験の VM が残っています。自動で接続を変更できません。'
+        throw '隔離試験用の EdgeBox が残っています。自動で接続を変更できません。'
     }
     $found=@($vms | Where-Object { [string]$_.Id -eq $Source.VMId -or $_.Name -eq $Source.VMName })
     if ($found.Count -ne 1 -or [string]$found[0].Id -cne $Source.VMId -or $found[0].Name -cne $Source.VMName -or
         $found[0].Generation -ne 2 -or $Source.Generation -ne 2 -or $found[0].State -notin 'Off','Running') {
-        throw '元 VM の ID、名前、世代、状態を確認できません。'
+        throw '元の EdgeBox の ID、名前、世代、状態を確認できません。'
     }
     if ($Held -and ($found[0].State -ne 'Off' -or $found[0].AutomaticStartAction -ne 'Nothing' -or
         @(Get-SwapTasks | Where-Object State -ne 'Disabled').Count)) {
-        throw '元 VM の停止と自動起動の保留を確認できません。'
+        throw '元の EdgeBox の停止と自動起動の保留を確認できません。'
     }
     $found[0]
 }
@@ -83,7 +83,7 @@ function Get-OriginalRegistration($Source,[switch]$Held) {
     foreach ($other in @(Get-VM -ErrorAction Stop | Where-Object { $_.Id -ne $vm.Id })) {
         foreach ($owned in @(Get-VMHardDiskDrive -VM $other -ErrorAction Stop)) {
             if ($null -ne $owned.DiskNumber -and $owned.DiskNumber -eq $disk.Number) {
-                throw '元 SSD が別の VM に登録されています。'
+                throw '元 SSD が別のシステムに登録されています。'
             }
         }
     }
@@ -93,7 +93,7 @@ function Get-OriginalRegistration($Source,[switch]$Held) {
         !$d.Id -or !(Test-EdgeBoxPhysicalAttachment $d $disk.Number) -or
         $d.ControllerType -ne $c.Type -or $d.ControllerNumber -ne $c.ControllerNumber -or
         $d.ControllerLocation -ne $c.ControllerLocation))) {
-        throw '元 VM の物理ディスクの接続または SCSI 位置が異なります。'
+        throw '元の EdgeBox の物理ディスクの接続または SCSI 位置が異なります。'
     }
     [pscustomobject]@{VM=$vm;Disk=$disk;Drive=$d}
 }
@@ -105,11 +105,11 @@ function Set-SwapHold($Image) {
     $registration=Get-OriginalRegistration $target
     if (!$registration.Drive -or $registration.VM.State -ne $target.State -or
         $registration.VM.AutomaticStartAction -notin 'Nothing','StartIfRunning','Start') {
-        throw '元 SSD の登録、VM の状態、自動起動設定を確認できません。'
+        throw '元 SSD の登録、EdgeBox の状態、自動起動設定を確認できません。'
     }
-    Write-Host "元SSD ディスク $($target.DiskNumber) / $($target.SerialNumber)   VM $($target.VMName)"
-    Write-Warning "元VMを停止し、次回の自動起動を保留します。対象タスク $($tasks.TaskName -join ', ')"
-    Write-Warning '正常停止後、元 VM から元 SSD の接続登録だけを外します。SSD の内容は変更しません。'
+    Write-Host "元SSD ディスク $($target.DiskNumber) / $($target.SerialNumber)   登録名 $($target.VMName)"
+    Write-Warning "元の EdgeBox を停止し、次回の自動起動を保留します。対象タスク $($tasks.TaskName -join ', ')"
+    Write-Warning '正常停止後、元の EdgeBox から元 SSD の接続登録だけを外します。SSD の内容は変更しません。'
     Write-Warning '復元書き込みを開始する前なら、元 SSD のみを戻して B で再接続できます。'
     Write-Warning 'Windowsは自動終了しません。元のSSDはWindowsが完全に終了した後にのみ外してください。'
     Confirm-BackupStep 'HOLD'
@@ -119,7 +119,7 @@ function Set-SwapHold($Image) {
         Phase='preparing';WriteStarted=$false}
     $current=Get-OriginalRegistration $target
     if ([string]$current.Drive.Id -cne $marker.DriveId -or $current.VM.State -ne $target.State -or
-        $current.VM.AutomaticStartAction -ne $marker.Auto) { throw '確認中に元 VM の状態が変わりました。' }
+        $current.VM.AutomaticStartAction -ne $marker.Auto) { throw '確認中に元の EdgeBox の状態が変わりました。' }
     if (Test-Path -LiteralPath $bootFile) {
         Move-Item -LiteralPath $bootFile -Destination ($bootFile+'.previous-'+[guid]::NewGuid().ToString('N'))
     }
@@ -158,7 +158,7 @@ function Undo-SwapHold($Marker) {
     $before=Get-OriginalRegistration $Marker.Source -Held:$held
     if (!$before.Drive -and !$held) { throw '元 SSD の切り離し記録がありません。' }
     if (!$before.Drive) {
-        Write-Warning "元 SSD ($($Marker.Source.SerialNumber)) を元 VM ($($Marker.Source.VMName)) の元の SCSI 位置に再接続し、起動ディスクに設定します。"
+        Write-Warning "元 SSD ($($Marker.Source.SerialNumber)) を元の EdgeBox ($($Marker.Source.VMName)) の元の SCSI 位置に再接続し、起動ディスクに設定します。"
     }
     Confirm-BackupStep 'RESUME'
     $now=Get-OriginalRegistration $Marker.Source -Held:$held
@@ -171,7 +171,7 @@ function Undo-SwapHold($Marker) {
             Save-SwapRecord $Marker
             $c=$Marker.Source.Controller
             $now=Get-OriginalRegistration $Marker.Source -Held
-            if ($now.Drive) { throw '再接続の直前に元 VM のディスク登録が変わりました。' }
+            if ($now.Drive) { throw '再接続の直前に元の EdgeBox のディスク登録が変わりました。' }
             Add-VMHardDiskDrive -VM $now.VM -DiskNumber $now.Disk.Number -ControllerType SCSI `
                 -ControllerNumber $c.ControllerNumber -ControllerLocation $c.ControllerLocation -ErrorAction Stop
             $now=Get-OriginalRegistration $Marker.Source -Held
@@ -180,7 +180,7 @@ function Undo-SwapHold($Marker) {
         if ($Marker.Phase -eq 'reconnecting') {
             Set-VMFirmware -VM $now.VM -FirstBootDevice $now.Drive -ErrorAction Stop
         }
-        if ((Get-MatchingOriginal $Marker.Source).State -ne 'Off') { throw '元 VM の停止状態を確認できません。' }
+        if ((Get-MatchingOriginal $Marker.Source).State -ne 'Off') { throw '元の EdgeBox の停止状態を確認できません。' }
         $Marker.Phase='reconnected'
         Save-SwapRecord $Marker
     }
@@ -204,7 +204,7 @@ function Undo-SwapHold($Marker) {
         throw '元の自動起動設定を確認できません。交換記録を残しました。'
     }
     Move-Item -LiteralPath $swapFile -Destination ($swapFile+'.cancelled-'+[guid]::NewGuid().ToString('N'))
-    Write-Host '元SSDの接続とVMの状態を確認し、自動起動設定を戻しました。'
+    Write-Host '元 SSD の接続と EdgeBox の状態を確認し、自動起動設定を戻しました。'
 }
 function Get-VerifiedSwapSource($Marker) {
     # Only the authenticated image header supplies VM settings, including the
@@ -213,7 +213,7 @@ function Get-VerifiedSwapSource($Marker) {
     if (!$Marker.Digest -or $Marker.Digest -cne $image.digest) { throw '交換記録と保存内容が一致しません。' }
     foreach ($key in 'VMId','VMName','DiskGuid','UniqueId','SerialNumber','Size','LogicalSectorSize','Generation') {
         if (!$Marker.Source.$key -or [string]$image.header.source.$key -cne [string]$Marker.Source.$key) {
-            throw "交換記録と保存内容が一致しません ($key)。"
+            throw "交換記録と保存内容が一致しません ($($key -replace '^VMId$', '登録 ID' -replace '^VMName$', '登録名'))。"
         }
     }
     $image.header.source
@@ -237,7 +237,7 @@ function Invoke-Recovery {
         }
         $oldVM=Get-SwapVM $hold.Source -Held
         if (@(Get-VMHardDiskDrive -VM $oldVM -ErrorAction Stop).Count) {
-            throw '交換準備後に元 VM のディスク登録が変わりました。'
+            throw '交換準備後に元の EdgeBox のディスク登録が変わりました。'
         }
         if ($Action -eq 'BootTest') {
             if (!$hold.WriteStarted) { throw '復元の完了記録を確認できません。' }
@@ -247,13 +247,13 @@ function Invoke-Recovery {
                 throw '交換記録と復元の完了記録が一致しません。'
             }
             $source=Get-VerifiedSwapSource $hold
-            Write-Warning "予備SSD $($done.spare.SerialNumber) を新しい隔離 VM で起動します。起動すると SSD の内容が変わります。"
-            Write-Warning '保存済みの固定仮想 NIC が 1 本なら、未接続のまま引き継ぎます。仮想スイッチや LAN には接続しません。'
-            Write-Warning '元 VM は停止したままにしてください。試験 VM と同時には運用できません。'
+            Write-Warning "予備SSD $($done.spare.SerialNumber) を新しい隔離試験用の EdgeBox で起動します。起動すると SSD の内容が変わります。"
+            Write-Warning '固定 MAC のネットワークアダプターが 1 つ保存されていれば、未接続のまま引き継ぎます。ネットワークスイッチや LAN には接続しません。'
+            Write-Warning '元の EdgeBox は停止したままにしてください。試験用の EdgeBox と同時には運用できません。'
             Confirm-BackupStep 'BOOT'
             $boot=Start-SpareBootTest -Source $source -DiskNumber $done.spare.Number -SerialNumber $done.spare.SerialNumber -UniqueId $done.spare.UniqueId
-            $boot | Format-List | Out-Host
-            Write-Host 'VMの電源が入りました。起動画面と認証を確認し、試験後はゲストから正常終了してください。'
+            $boot | Format-List @{N='登録名';E={$_.VMName}},@{N='登録 ID';E={$_.VMId}},State,NetworkAdapters,DiskNumber | Out-Host
+            Write-Host '試験用の EdgeBox を起動しました。起動画面と認証を確認し、試験後は EdgeBox 側から正常終了してください。'
             Start-Process -FilePath "$env:SystemRoot\System32\vmconnect.exe" -ArgumentList @('localhost',$boot.VMName)
             return
         }
@@ -266,7 +266,7 @@ function Invoke-Recovery {
         }
         $source=Get-VerifiedSwapSource $hold
         if (!$candidate.Ready) {
-            if ($candidate.NeedsDetach) { throw '元 VM のディスク登録が変わりました。' }
+            if ($candidate.NeedsDetach) { throw '元の EdgeBox のディスク登録が変わりました。' }
             Write-Warning "準備のため次の操作を行います。$($candidate.Reason)"
             Confirm-BackupStep 'PREPARE'
             $null=Prepare-SpareCandidate -Source $source -DiskNumber $DiskNumber -SerialNumber $candidate.SerialNumber -UniqueId $candidate.UniqueId
