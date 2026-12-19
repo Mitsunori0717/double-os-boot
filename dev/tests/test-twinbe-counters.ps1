@@ -50,7 +50,7 @@ $a = Read-CounterRows (New-CounterRows 0)
 $b = Read-CounterRows (New-CounterRows 1)
 $result = Measure-EdgeBoxCpuSample $a $b @plan
 Check-Counter ($result.Complete -and $result.RootExclusive -and $result.Stat.Count -eq 28) '20 Windows LPs and 8 exclusive guest LPs'
-Check-Counter ($result.RootTotal -eq 140 -and $result.VmTotal -eq 304) 'VP averages exclude hypervisor time'
+Check-Counter ($result.RootAverage -eq 7 -and $result.VmAverage -eq 38) 'VP averages exclude hypervisor time'
 foreach ($i in 20..27) {
     $s = $result.Stat[$i]
     Check-Counter ($s.Total -eq 42 -and $s.Vm -eq 38 -and $s.Hv -eq 4 -and $s.Win -eq 0 -and $s.Unknown -eq 0) "guest LP $i"
@@ -74,6 +74,7 @@ $after.Lp[0] = New-CounterRow 'Hv LP 0' 1 12 1
 $after.Root[20] = New-CounterRow 'Hv Root VP 20' 1 5
 $result = Measure-EdgeBoxCpuSample (Read-CounterRows $before) (Read-CounterRows $after) (0..19) (20..27) -Visible 28
 Check-Counter ($result.Complete -and -not $result.RootExclusive) 'valid counters do not imply minroot'
+Check-Counter ($result.RootCount -eq 28 -and $result.RootAverage -eq (145.0/28)) 'divide by observed processors'
 Check-Counter ($result.Stat[0].Vm -eq 5 -and $result.Stat[0].Win -eq 7) 'VM running on Windows LP'
 Check-Counter ($result.Stat[20].Win -eq 5 -and $result.Stat[20].Vm -eq 33 -and $result.Stat[20].Hv -eq 4) 'Windows running on guest LP'
 

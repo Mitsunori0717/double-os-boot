@@ -130,14 +130,8 @@ function Draw-All($g, [int]$W, [int]$H) {
     $m = $script:Measurement
     $winAvg = "—"
     $vmAvg = "—"
-    if ($m.RootOk) {
-        $count = if ($hostLps.Count) { $hostLps.Count } else { $script:Stat.Count }
-        if ($count) { $winAvg = "{0:N0}%" -f ($m.RootTotal / $count) }
-    }
-    if ($m.VpOk) {
-        $count = if ($guestLps.Count) { $guestLps.Count } else { $script:Stat.Count }
-        if ($count) { $vmAvg = "{0:N0}%" -f ($m.VmTotal / $count) }
-    }
+    if ($m.RootOk) { $winAvg = "{0:N0}%   (Windows 可視 {1} LP)" -f $m.RootAverage, $m.RootCount }
+    if ($m.VpOk) { $vmAvg = "{0:N0}%   ({1} vCPU)" -f $m.VmAverage, $m.VpCount }
     $l1 = "Windows   平均 $winAvg"
     $l2 = "$VMName   平均 $vmAvg   状態 $($script:Mem.VmState)"
     $legendX = [Math]::Max($pad, $W - 390)

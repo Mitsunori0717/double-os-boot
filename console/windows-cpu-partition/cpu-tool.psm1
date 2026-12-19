@@ -206,7 +206,10 @@ function Measure-EdgeBoxCpuSample($A, $B, [int[]]$HostLps, [int[]]$GuestLps, [in
         Stat=$stat; Complete=($reason -eq ''); Reason=$reason
         RootExclusive=($reason -eq '' -and $HostLps.Count -eq $Visible -and
             -not (Compare-Object $HostLps @($root.Keys)))
-        RootTotal=$rootTotal; RootOk=$rootOk; VmTotal=$vmTotal; VpOk=$vpOk
+        RootCount=$B.Root.Count; VpCount=$B.Vp.Count
+        RootAverage=$(if ($rootOk) { $rootTotal / $B.Root.Count })
+        VmAverage=$(if ($vpOk) { $vmTotal / $B.Vp.Count })
+        RootOk=$rootOk; VpOk=$vpOk
     }
 }
 

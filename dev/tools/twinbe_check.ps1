@@ -21,8 +21,9 @@ function Get-InstalledCpuDirectory {
     return (Get-Item -LiteralPath $Directory -ErrorAction Stop).FullName
 }
 if ($Monitor) {
+    $global:LASTEXITCODE = 0
     & (Join-Path $cpu 'cpu-monitor.ps1') -InspectDirectory (Get-InstalledCpuDirectory)
-    exit 0
+    exit $LASTEXITCODE
 }
 
 $report = Join-Path $PSScriptRoot ('cpu-check-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,6) + '.txt')

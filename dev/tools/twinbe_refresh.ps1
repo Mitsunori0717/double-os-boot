@@ -35,8 +35,8 @@ function Get-CpuKitHashes {
         }
         'current' = @{
             'cpu-partition.ps1'='d9b80d1e37a87da85074baeb9cb01885995124d8a6858511d1bbb2ec1e2c0d84'
-            'cpu-tool.psm1'='1d210562ce535e3606a76e49f996219e41dcd70324fe633a80b395030c1f491f'
-            'cpu-monitor.ps1'='fecd5aa1f89247be693c8bad26fe62e345493247237145699dd1d3ca6997a2e8'
+            'cpu-tool.psm1'='6e75b4df28d196e474972ca6abbe0d61671a4dfab81c17925064bcce7489d7a8'
+            'cpu-monitor.ps1'='4b3baf3895dddab07350f900c93654a337c824d22b9eb0bcc04a3d4a9ef2dd1c'
         }
     }
 }

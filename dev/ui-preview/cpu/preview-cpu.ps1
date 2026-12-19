@@ -196,7 +196,7 @@ function Set-PreviewSample {
     }
     $script:Classes = @{Lp='PreviewCounter'}
     $script:Measurement = @{Complete=$true;RootOk=$true;VpOk=$true
-        RootTotal=((Get-Avg @(0..19) 'Win') * 20);VmTotal=((Get-Avg @(20..27) 'Vm') * 8)}
+        RootCount=20;VpCount=8;RootAverage=(Get-Avg @(0..19) 'Win');VmAverage=(Get-Avg @(20..27) 'Vm')}
     $script:Mem=@{TotalGB=32.0;FreeGB=13.2;VmGB=8.0;VmState='Running';VmAssignedGB=8.0;WinCommitPct=49.0;WinPagesPerSec=0.0;VmReported=$true;VmVisibleGB=8.0;VmAvailGB=3.4;VmDemandGB=4.6;VmPressure=58;VmMemStatus='正常'}
 }
 function Show-PreviewMonitor {
