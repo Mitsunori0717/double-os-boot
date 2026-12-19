@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    Offline CPU-only maintenance for a running full plan (PR 131 or PR 132, with or without the monitor update).
+    Offline CPU-only maintenance for a running full plan (PR 131 or PR 132 with original, PR 135 or current monitor, or current).
     Use an elevated Windows PowerShell session. No downloads, boot changes or VM operations.
     Inputs are local identities, never credentials. Keep the backup and log private.
 #>
@@ -20,6 +20,35 @@ function Assert-KitPath([string]$Path) {
     }
 }
 
+function Get-CpuKitHashes {
+    # Exact ZIP bytes, including UTF-8 BOM and LF line endings.
+    $kits = @{
+        '131' = @{ # 0e33a7c
+            'cpu-partition.ps1'='2b5be46f77107ddfe431df541f34516758c0fba1b71b76cfff04340c1480cf5e'
+            'cpu-tool.psm1'='3f6c2d0bf52a4f86f86c38b0a8c672c15a56a8168d62f39ddb553f88d9c052e7'
+            'cpu-monitor.ps1'='1c8551f3b89a06616ec8b4262045c76f53c9fa0d7061db479f24c2f43376fcdb'
+        }
+        '132' = @{ # e0b80b6
+            'cpu-partition.ps1'='586da2edd80874e41d5eb4fcd769e64dc2fbdeb8b879dddfb285532f271a9582'
+            'cpu-tool.psm1'='baff2b9f518f3bc818e6d383a8409af53a89178a6b8bd299f73524df51ee3be4'
+            'cpu-monitor.ps1'='a079afb70806a5145af1f282303918ee237a0fac92cdde0cb1568afa8ee36c24'
+        }
+        'current' = @{
+            'cpu-partition.ps1'='d26175239a4e19b002257edebf6e49ad6a4d12079949a6591e2303af07e56ecc'
+            'cpu-tool.psm1'='880865511e534cb3220b86f79f8840b9fa211dec42f481134959ebfc41becc81'
+            'cpu-monitor.ps1'='f87f9c2e56407d6c191ce78d9501b35fb39cf0d7716072ae7dd8620aed1f0faa'
+        }
+    }
+    # Monitor-only releases must keep the other two files from the same base kit.
+    foreach ($base in @('131','132')) {
+        $kits["$base-monitor-135"] = $kits[$base].Clone()
+        $kits["$base-monitor-135"]['cpu-monitor.ps1'] = '597d9e7f8b9e63b2221ee6538c7600179b5173d722272baa1e3003b5b8df3291'
+        $kits["$base-monitor"] = $kits[$base].Clone()
+        $kits["$base-monitor"]['cpu-monitor.ps1'] = $kits['current']['cpu-monitor.ps1']
+    }
+    return $kits
+}
+
 function Get-CpuKitVersion([string]$Directory,[hashtable]$Kits) {
     $versions = @($Kits.Keys)
     foreach ($name in $Kits['current'].Keys) {
@@ -34,8 +63,9 @@ function Get-CpuKitVersion([string]$Directory,[hashtable]$Kits) {
 }
 
 function Install-CpuKitFiles([string]$Source,[string]$Destination,[string]$Backup,[hashtable]$Kits,[string]$Version) {
-    if ($Version -notin '131','131-monitor','132' -or (Get-CpuKitVersion $Source $Kits) -ne 'current' -or
-        (Get-CpuKitVersion $Destination $Kits) -ne $Version) { throw 'Expected current source and unchanged destination 131, 131-monitor or 132.' }
+    if ((Get-CpuKitVersion $Source $Kits) -ne 'current') { throw 'Expected the current CPU payload.' }
+    if ((Get-CpuKitVersion $Destination $Kits) -ne $Version) { throw 'Installed files changed.' }
+    if ($Version -eq 'current') { return }
     $Old = $Kits[$Version]
     $New = $Kits['current']
     Assert-KitPath $Backup
@@ -89,22 +119,7 @@ function Write-KitEvent([string]$Event,[string]$Detail) {
     Write-Host "[$Event] $Detail"
 }
 
-# Exact ZIP bytes from 0e33a7c and e0b80b6, including line endings.
-$old = @{
-    'cpu-partition.ps1'='2b5be46f77107ddfe431df541f34516758c0fba1b71b76cfff04340c1480cf5e'
-    'cpu-tool.psm1'='3f6c2d0bf52a4f86f86c38b0a8c672c15a56a8168d62f39ddb553f88d9c052e7'
-    'cpu-monitor.ps1'='1c8551f3b89a06616ec8b4262045c76f53c9fa0d7061db479f24c2f43376fcdb'
-}
-$previous = @{
-    'cpu-partition.ps1'='586da2edd80874e41d5eb4fcd769e64dc2fbdeb8b879dddfb285532f271a9582'
-    'cpu-tool.psm1'='baff2b9f518f3bc818e6d383a8409af53a89178a6b8bd299f73524df51ee3be4'
-    'cpu-monitor.ps1'='a079afb70806a5145af1f282303918ee237a0fac92cdde0cb1568afa8ee36c24'
-}
-$current = $previous.Clone()
-$current['cpu-monitor.ps1'] = '597d9e7f8b9e63b2221ee6538c7600179b5173d722272baa1e3003b5b8df3291'
-$oldWithMonitor = $old.Clone()
-$oldWithMonitor['cpu-monitor.ps1'] = $current['cpu-monitor.ps1']
-$kits = @{ '131'=$old; '131-monitor'=$oldWithMonitor; '132'=$previous; 'current'=$current }
+$kits = Get-CpuKitHashes
 $dir = 'C:\double-os-boot\console\windows-cpu-partition'
 $source = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\console\windows-cpu-partition'))
 $main = Join-Path $dir 'cpu-partition.ps1'
@@ -160,10 +175,8 @@ try {
     }
     Write-KitEvent 'backup' $case
     if ((Assert-KitTarget $ExpectedComputerName $AllowedIPv4) -ne $address) { throw 'Host address changed.' }
-    if ($version -ne 'current') {
-        Install-CpuKitFiles $source $dir $case $kits $version
-        Write-KitEvent 'updated' "CPU scripts from $version to current"
-    }
+    Install-CpuKitFiles $source $dir $case $kits $version
+    if ($version -ne 'current') { Write-KitEvent 'updated' "CPU scripts from $version to current" }
     if ((Get-CpuKitVersion $dir $kits) -ne 'current') { throw 'Cannot verify installed CPU scripts.' }
     # Nested invocation uses the same thread and re-enters the named mutex.
     Import-Module $module -Force -ErrorAction Stop

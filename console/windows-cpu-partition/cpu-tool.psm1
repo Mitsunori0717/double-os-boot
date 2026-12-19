@@ -112,6 +112,118 @@ function Test-EdgeBoxBootRepeat($Task) {
         [datetimeoffset]$timer[0].StartBoundary -le [datetimeoffset]::Now.AddMinutes(6))
 }
 
+# 利用率は配置検査と独立した推定値。GUI と -Verify で同じ 2 時点の差を使う。
+function Get-EdgeBoxCounterClasses {
+    $classes = @{}
+    foreach ($name in @('LogicalProcessor','RootVirtualProcessor','VirtualProcessor')) {
+        $c = Get-CimClass -ClassName "Win32_PerfRawData_*HyperVHypervisor$name" -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        $classes[$name] = $c.CimClassName
+    }
+    [pscustomobject]@{ Lp=$classes.LogicalProcessor; Root=$classes.RootVirtualProcessor; Vp=$classes.VirtualProcessor }
+}
+
+function Get-EdgeBoxCpuSample($Classes, [string]$VMName) {
+    $sample = @{ Lp=@{}; Root=@{}; Vp=@{}; OtherVpCount=0 }
+    foreach ($kind in @('Lp','Root','Vp')) {
+        if (-not $Classes.$kind) { continue }
+        $map = $sample[$kind]
+        foreach ($row in @(Get-CimInstance -ClassName $Classes.$kind -ErrorAction SilentlyContinue)) {
+            $name = [string]$row.Name
+            if ($name -eq '_Total') { continue }
+            if ($kind -eq 'Vp' -and -not $name.StartsWith(($VMName + ':'), [StringComparison]::OrdinalIgnoreCase)) {
+                $sample.OtherVpCount++
+                continue
+            }
+            if ($name -notmatch '(\d+)\s*$' -or $map.ContainsKey([int]$Matches[1])) {
+                # 重複した番号や読めない行のある表を、部分的に正しいものとして使わない。
+                $map.Clear()
+                break
+            }
+            $map[[int]$Matches[1]] = $row
+        }
+    }
+    [pscustomobject]$sample
+}
+
+function Get-EdgeBoxCounterDelta($A, $B, [string]$Field) {
+    if ($null -eq $A.$Field -or $null -eq $B.$Field -or
+        $null -eq $A.Timestamp_Sys100NS -or $null -eq $B.Timestamp_Sys100NS -or
+        $B.Timestamp_Sys100NS -le $A.Timestamp_Sys100NS -or $B.$Field -lt $A.$Field) { return $null }
+    $elapsed = [double]($B.Timestamp_Sys100NS - $A.Timestamp_Sys100NS)
+    return [Math]::Min(100.0, 100.0 * ($B.$Field - $A.$Field) / $elapsed)
+}
+
+function Measure-EdgeBoxCpuSample($A, $B, [int[]]$HostLps, [int[]]$GuestLps, [int]$Visible = [Environment]::ProcessorCount) {
+    $stat = @{}
+    $root = @{}
+    $vmTotal = 0.0
+    $rootTotal = 0.0
+    # ルート VP の有無を Windows の可視数とも照合。欠測を minroot の効果と取り違えない。
+    $rootOk = $Visible -gt 0 -and $A.Root.Count -eq $Visible -and $B.Root.Count -eq $Visible
+    for ($i = 0; $i -lt $Visible -and $rootOk; $i++) {
+        $value = Get-EdgeBoxCounterDelta $A.Root[$i] $B.Root[$i] 'PercentGuestRunTime'
+        if ($null -eq $value) { $rootOk = $false; break }
+        $root[$i] = $value
+        $rootTotal += $value
+    }
+    $vpOk = $B.Vp.Count -gt 0 -and $A.Vp.Count -eq $B.Vp.Count -and
+        (-not $GuestLps.Count -or $B.Vp.Count -eq $GuestLps.Count)
+    for ($i = 0; $i -lt $B.Vp.Count -and $vpOk; $i++) {
+        $value = Get-EdgeBoxCounterDelta $A.Vp[$i] $B.Vp[$i] 'PercentGuestRunTime'
+        if ($null -eq $value) { $vpOk = $false; break }
+        $vmTotal += $value
+    }
+    $other = ($A.OtherVpCount -gt 0 -or $B.OtherVpCount -gt 0)
+    foreach ($i in $B.Lp.Keys) {
+        $total = Get-EdgeBoxCounterDelta $A.Lp[$i] $B.Lp[$i] 'PercentTotalRunTime'
+        $guest = Get-EdgeBoxCounterDelta $A.Lp[$i] $B.Lp[$i] 'PercentGuestRunTime'
+        if ($null -eq $total -or $null -eq $guest -or $guest -gt $total) { continue }
+        # LP Guest は Windows と全 VM の合計。LP ごとに差し引き、別の LP や過去の差を配分しない。
+        $win = 0.0
+        $vm = 0.0
+        $skew = 0.0
+        if ($rootOk) {
+            $win = [Math]::Min($guest, [double]$root[$i])
+            if ($vpOk -and -not $other) { $vm = $guest - $win }
+            if ($root.ContainsKey($i)) {
+                $ra = $A.Root[$i]; $rb = $B.Root[$i]
+                $start = $A.Lp[$i].Timestamp_Sys100NS; $end = $B.Lp[$i].Timestamp_Sys100NS
+                if ($ra.Timestamp_Sys100NS -ge $end -or $rb.Timestamp_Sys100NS -le $start) { continue }
+                # 監視の Measure-LpLoad と同じ上限。読み取り時差で説明できる残差を独立に記録。
+                $before = [Math]::Max(0.0, [double]$ra.Timestamp_Sys100NS - [double]$start)
+                $after = [Math]::Max(0.0, [double]$end - [double]$rb.Timestamp_Sys100NS)
+                $upper = 100.0 * ([double]($rb.PercentGuestRunTime - $ra.PercentGuestRunTime) + $before + $after) / ($end - $start)
+                if ($vm -gt 0 -and $guest -le $upper) { $skew = $vm; $vm = 0.0 }
+            }
+        }
+        $stat[$i] = @{ Win=$win; Vm=$vm; Hv=($total - $guest); Skew=$skew; Unknown=($guest - $win - $vm - $skew); Total=$total }
+    }
+    $planned = @($HostLps) + @($GuestLps)
+    $lpOk = $stat.Count -ge $Visible -and $stat.Count -eq $A.Lp.Count -and $stat.Count -eq $B.Lp.Count
+    if ($planned.Count) {
+        $lpOk = $lpOk -and $planned.Count -eq $stat.Count -and
+            -not (Compare-Object $planned @($stat.Keys))
+    }
+    for ($i = 0; $i -lt $stat.Count -and $lpOk; $i++) {
+        if (-not $stat.ContainsKey($i)) { $lpOk = $false }
+    }
+    $reason = if (-not $lpOk) { '論理 CPU の計測欠落または計画不一致' }
+              elseif (-not $rootOk) { 'Windows の計測欠落またはリセット' }
+              elseif ($other) { '他の VM を検出' }
+              elseif (-not $vpOk) { '対象 VM の計測欠落・リセットまたは vCPU 数不一致' }
+              else { '' }
+    [pscustomobject]@{
+        Stat=$stat; Complete=($reason -eq ''); Reason=$reason
+        RootExclusive=($reason -eq '' -and $HostLps.Count -eq $Visible -and
+            -not (Compare-Object $HostLps @($root.Keys)))
+        RootCount=$B.Root.Count; VpCount=$B.Vp.Count
+        RootAverage=$(if ($rootOk) { $rootTotal / $B.Root.Count })
+        VmAverage=$(if ($vpOk) { $vmTotal / $B.Vp.Count })
+        RootOk=$rootOk; VpOk=$vpOk
+    }
+}
+
 function Get-EdgeBoxHypervisorLpCount([int]$Visible) {
     $counters = @(Get-CimInstance -ClassName Win32_PerfRawData_HvStats_HyperVHypervisorLogicalProcessor -Property Name -ErrorAction Stop)
     $ids = @(foreach ($counter in $counters) {
@@ -224,4 +336,5 @@ function Set-EdgeBoxManualCpuStop($VM) {
     } finally { $mutex.ReleaseMutex(); $mutex.Dispose() }
 }
 
+Export-ModuleMember -Function Get-EdgeBoxCounterClasses,Get-EdgeBoxCpuSample,Measure-EdgeBoxCpuSample
 Export-ModuleMember -Function Test-EdgeBoxBootRepeat,Test-GuestCoresExclusive,Test-EdgeBoxGroupMembers,Test-EdgeBoxFullStatus,Assert-EdgeBoxCpuTool,Resolve-EdgeBoxVmGroupId,Resolve-EdgeBoxCpuGroup,Get-EdgeBoxHypervisorLpCount,Save-EdgeBoxCpuSnapshot,Write-EdgeBoxCpuJson,Enter-EdgeBoxCpuPlanLock,Get-EdgeBoxCpuHostBootId,Set-EdgeBoxManualCpuStop

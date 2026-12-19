@@ -13,6 +13,7 @@
 .EXAMPLE
     .\cpu-monitor.ps1                    # 監視ウィンドウを開く
     .\cpu-monitor.ps1 -IntervalMs 2000   # 2 秒ごとに更新
+    .\cpu-monitor.ps1 -InspectDirectory "C:\double-os-boot\console\windows-cpu-partition"  # 運用環境を別の場所から確認
     .\cpu-monitor.ps1 -TopMost           # 常に手前に表示
 
 .NOTES
@@ -23,6 +24,7 @@
 param(
     [string]$VMName = "EdgeBox",
     [int]$IntervalMs = 1000,
+    [string]$InspectDirectory = $PSScriptRoot,  # 運用フォルダーから計画と記録だけを読む
     [switch]$TopMost
 )
 
@@ -39,14 +41,14 @@ try {
     exit 1
 }
 
-$ConfigFile   = Join-Path $PSScriptRoot "cpu-partition.json"
-$SnapshotFile = Join-Path $PSScriptRoot "cpu-topology.json"
-$FullFile     = Join-Path $PSScriptRoot "cpu-full-status.json"      # full モードの起動タスク (CpuPartition-Boot) が書く状態
+$ConfigFile   = Join-Path $InspectDirectory "cpu-partition.json"
+$SnapshotFile = Join-Path $InspectDirectory "cpu-topology.json"
+$FullFile     = Join-Path $InspectDirectory "cpu-full-status.json"      # full モードの起動タスク (CpuPartition-Boot) が書く状態
 
 # -VMName を明示していない場合は、保存済み計画の 登録名を使う
-if (-not $PSBoundParameters.ContainsKey("VMName") -and (Test-Path $ConfigFile)) {
+if (-not $PSBoundParameters.ContainsKey("VMName") -and (Test-Path -LiteralPath $ConfigFile)) {
     try {
-        $c0 = Get-Content $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        $c0 = Get-Content -LiteralPath $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($c0.VMName) { $VMName = [string]$c0.VMName }
     } catch { }
 }
@@ -54,7 +56,8 @@ if (-not $PSBoundParameters.ContainsKey("VMName") -and (Test-Path $ConfigFile)) 
 $script:VmLookupError = ""
 try {
     if (Get-Command Get-VM -ErrorAction SilentlyContinue) {
-        if (-not $PSBoundParameters.ContainsKey('VMName') -and -not (Get-VM -Name $VMName -ErrorAction SilentlyContinue)) {
+        if (-not $PSBoundParameters.ContainsKey('VMName') -and -not (Test-Path -LiteralPath $ConfigFile) -and
+            -not (Get-VM -Name $VMName -ErrorAction SilentlyContinue)) {
             $all = @(Get-VM -ErrorAction SilentlyContinue)
             $found = @($all | Where-Object { @(Get-VMHardDiskDrive -VMName $_.Name -ErrorAction SilentlyContinue | Where-Object { $null -ne $_.DiskNumber }).Count -gt 0 })
             if ($found.Count -eq 1) { $VMName = $found[0].Name } elseif ($all.Count -eq 1) { $VMName = $all[0].Name }
@@ -153,9 +156,9 @@ function Get-Cores {
     # 構成 (cpu-topology.json) の方が多ければそちらを使う
     $liveLps = 0; foreach ($r in $raw) { $liveLps += $r.Lps.Count }
     $snapRaw = @()
-    if (Test-Path $SnapshotFile) {
+    if (Test-Path -LiteralPath $SnapshotFile) {
         try {
-            $json = Get-Content $SnapshotFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            $json = Get-Content -LiteralPath $SnapshotFile -Raw -Encoding UTF8 | ConvertFrom-Json
             $items = @()
             if ($json.PSObject.Properties["Cores"]) {
                 # 新形式: この PC の CPU 名と一致するときだけ使う (別 PC の構成を持ち込んだ場合の誤表示を防ぐ)
@@ -185,7 +188,7 @@ function Get-Cores {
     # 隠れている CPU を 1 つずつ E コア相当として補う
     try {
         $plan0 = $null
-        if (Test-Path $ConfigFile) { $plan0 = Get-Content $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json }
+        if (Test-Path -LiteralPath $ConfigFile) { $plan0 = Get-Content -LiteralPath $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json }
         $have = @{}; foreach ($r in $raw) { foreach ($l in $r.Lps) { $have[[int]$l] = $true } }
         $minEff = ($raw | ForEach-Object { $_.Eff } | Measure-Object -Minimum).Minimum
         foreach ($l in @([int[]]$plan0.HostLps) + @([int[]]$plan0.GuestLps)) {
@@ -209,9 +212,9 @@ function Get-Cores {
 # 割り当ての計画 (cpu-partition.json)
 function Get-Plan {
     $h = @(); $g = @(); $mode = ""
-    if (Test-Path $ConfigFile) {
+    if (Test-Path -LiteralPath $ConfigFile) {
         try {
-            $c = Get-Content $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            $c = Get-Content -LiteralPath $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
             $h = @([int[]]$c.HostLps); $g = @([int[]]$c.GuestLps); $mode = [string]$c.Mode
         } catch { }
     }
@@ -250,8 +253,8 @@ $script:CpuBootId = try { Get-EdgeBoxCpuHostBootId } catch { '' }
 function Test-FullBound {
     try {
         if (-not $script:Plan -or $script:Plan.Mode -ne "full") { return $false }
-        if (-not (Test-Path $FullFile)) { return $false }
-        $fs = Get-Content $FullFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if (-not (Test-Path -LiteralPath $FullFile)) { return $false }
+        $fs = Get-Content -LiteralPath $FullFile -Raw -Encoding UTF8 | ConvertFrom-Json
         # PowerShell 7 は JSON の UTC 文字列を DateTime にする。再解析時も UTC を保つ。
         if ($fs.AtUtc -is [datetime]) { $fs.AtUtc = $fs.AtUtc.ToUniversalTime().ToString('o') }
         $planNow = Get-Content -LiteralPath $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -259,6 +262,10 @@ function Test-FullBound {
             $planNow.VMId -ne $script:Mem.VmId -or $script:Mem.VcpuCount -ne $script:Plan.Guest.Count -or
             $planNow.VMName -ne $VMName -or ($script:Plan.Host -join ',') -ne ($planNow.HostLps -join ',') -or
             ($script:Plan.Guest -join ',') -ne ($planNow.GuestLps -join ',')) { return $false }
+        if ($fs.AuditError -or $planNow.PendingVM -or $fs.VisibleLps -ne $script:Plan.Host.Count -or
+            $fs.VcpuCount -ne $script:Plan.Guest.Count -or $fs.Scheduler -notin 'core','classic' -or
+            ($fs.Scheduler -ne $planNow.Scheduler -and -not ($planNow.Scheduler -eq 'core' -and $fs.Scheduler -eq 'classic')) -or
+            ($fs.ObservedLps -join ',') -ne ($script:Plan.Guest -join ',')) { return $false }
         return (Test-EdgeBoxFullStatus $fs $planNow $script:CpuBootId)
     } catch { return $false }
 }
@@ -345,10 +352,13 @@ function Measure-CpuLoad($Previous, $Current, $Plan, [int]$Visible) {
     foreach ($i in @($Plan.Host) + @($Plan.Guest)) {
         if (-not $stat.ContainsKey([int]$i)) { $complete = $false }
     }
-    if ($rv.Count -ne $Visible) { $rootTotal = $null }
+    if ($rv.Count -ne $Visible -or $Visible -lt 1) { $rootTotal = $null }
+    for ($i=0; $i -lt $Visible; $i++) {
+        if (-not $rv.ContainsKey($i)) { $rootTotal = $null; $rootsMatch = $false; $complete = $false; break }
+    }
     return @{
         Stat = $stat; VmTotal = $vmTotal; RootTotal = $rootTotal; Complete = $complete
-        RootsMatch = $rootsMatch; Mixed = $mixed
+        RootsMatch = $rootsMatch; Mixed = $mixed; RootCount = $Visible
     }
 }
 
@@ -603,13 +613,14 @@ function Draw-All($g, [int]$W, [int]$H) {
     $hostLps = @($script:Plan.Host); $guestLps = @($script:Plan.Guest)
     $allLps = @($script:Stat.Keys)
     $winAvg = if ($null -eq $script:RootTotal) { "--" } elseif ($hostLps.Count -gt 0) {
-        "{0:N0}%" -f ($script:RootTotal / $hostLps.Count)
+        "{0:N0}%" -f ($script:RootTotal / $script:Load.RootCount)
     } else { "{0:N0}%" -f (Get-Avg $allLps "Win") }
     $vmAvg = if ($null -eq $script:VmTotal) { "--" } elseif ($guestLps.Count -gt 0) {
         "{0:N0}%" -f ($script:VmTotal / $guestLps.Count)
     } else { "{0:N0}%" -f (Get-Avg $allLps "Vm") }
     if ($hostLps.Count -gt 0) {
         $l1 = "Windows : 平均 {0}   (割り当て CPU {1} / {2} スレッド)" -f $winAvg, (ConvertTo-LpRangeText $hostLps), $hostLps.Count
+        if ($script:Load.RootCount) { $l1 += "   Windows 可視 $($script:Load.RootCount) LP" }
     } else {
         $l1 = "Windows : 平均 {0}   (割り当てなし = 全コア)" -f $winAvg
     }

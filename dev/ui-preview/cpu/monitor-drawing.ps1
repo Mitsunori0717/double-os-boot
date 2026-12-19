@@ -125,13 +125,14 @@ function Draw-All($g, [int]$W, [int]$H) {
     $hostLps = @($script:Plan.Host); $guestLps = @($script:Plan.Guest)
     $allLps = @($script:Stat.Keys)
     $winAvg = if ($null -eq $script:RootTotal) { "--" } elseif ($hostLps.Count -gt 0) {
-        "{0:N0}%" -f ($script:RootTotal / $hostLps.Count)
+        "{0:N0}%" -f ($script:RootTotal / $script:Load.RootCount)
     } else { "{0:N0}%" -f (Get-Avg $allLps "Win") }
     $vmAvg = if ($null -eq $script:VmTotal) { "--" } elseif ($guestLps.Count -gt 0) {
         "{0:N0}%" -f ($script:VmTotal / $guestLps.Count)
     } else { "{0:N0}%" -f (Get-Avg $allLps "Vm") }
     if ($hostLps.Count -gt 0) {
         $l1 = "Windows : 平均 {0}   (割り当て CPU {1} / {2} スレッド)" -f $winAvg, (ConvertTo-LpRangeText $hostLps), $hostLps.Count
+        if ($script:Load.RootCount) { $l1 += "   Windows 可視 $($script:Load.RootCount) LP" }
     } else {
         $l1 = "Windows : 平均 {0}   (割り当てなし = 全コア)" -f $winAvg
     }

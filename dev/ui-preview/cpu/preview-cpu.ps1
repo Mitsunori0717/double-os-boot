@@ -191,6 +191,7 @@ function Set-PreviewSample {
     foreach($i in 0..27){
         $script:Stat[$i]=@{Win=$(if($i -lt 20){14+($i*7)%36}else{0.0});Vm=$(if($i -ge 20){35+($i*11)%43}else{0.0});Hv=0.6}
     }
+    $script:Load=@{RootCount=20}
     $script:RootTotal=Get-Avg @(0..19) 'Win';$script:RootTotal*=20
     $script:VmTotal=Get-Avg @(20..27) 'Vm';$script:VmTotal*=8
     $script:VpOk=$true;$script:lpName='PreviewCounter';$script:LeakVm=0.0;$script:LeakWin=0.0

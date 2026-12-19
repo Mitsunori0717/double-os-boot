@@ -52,7 +52,7 @@ foreach ($i in 20..27) { $a.Rv[$i] = Counter 1000 0; $b.Rv[$i] = Counter 2000 0 
 $b.Rv[20] = Counter 2000 100
 $b.Vp['EdgeBox:Hv VP 0'] = Counter 2000 240
 $load = Measure-CpuLoad $a $b $plan 28
-Check ($load.Mixed -and -not $load.RootsMatch -and $load.Stat[0].Vm -eq 10 -and
+Check ($load.RootCount -eq 28 -and $load.Mixed -and -not $load.RootsMatch -and $load.Stat[0].Vm -eq 10 -and
     $load.Stat[20].Win -eq 10 -and $load.Stat[20].Vm -eq 14) 'do not cancel opposite directions'
 Check ((Get-MonitorStatus) -like '*推定*') 'crossing takes priority over cached status'
 # A shifted sampling window can explain this 2% discrepancy, but not a 10% difference.
@@ -107,14 +107,21 @@ Check ((Get-MonitorStatus) -match '旧版') 'no current audit support'
     $VMName = 'EdgeBox'
     $cfg = @{Mode='full'; VMName=$VMName; VMId='fixture'; HostLps=$plan.Host; GuestLps=$plan.Guest; Scheduler='core'}
     $status = @{AtUtc=[datetime]::UtcNow.AddMinutes(-1).ToString('o'); BootId='boot'; VMState='Running'; VMId='fixture'
+        VisibleLps=20; Scheduler='core'; ObservedLps=$plan.Guest; VcpuCount=8
         VMName=$VMName; HostIndexes=$plan.Host; GuestIndexes=$plan.Guest; RequestedScheduler='core'; Bound=$true; MinrootOk=$true}
     Import-Module (Join-Path $dir 'cpu-tool.psm1') -Function Test-EdgeBoxFullStatus
-    function Test-Path($Path) { return ($Path -eq $FullFile) }
+    function Test-Path([Alias('LiteralPath')]$Path) { return ($Path -eq $FullFile) }
     function Get-Content([Alias('LiteralPath')]$Path,[switch]$Raw,$Encoding) {
         if ($Path -eq $FullFile) { return ($status | ConvertTo-Json) }
         return ($cfg | ConvertTo-Json)
     }
     Check ((Get-MonitorStatus) -match 'OK') 'current matching audit'
+    $status.AuditError = 'incomplete'
+    Check ((Get-MonitorStatus) -notmatch 'OK') 'audit error'
+    $status.Remove('AuditError')
+    $status.ObservedLps = @(16..23)
+    Check ((Get-MonitorStatus) -notmatch 'OK') 'different guest CPUs'
+    $status.ObservedLps = $plan.Guest
     $status.VMState = 'Off'
     Check ((Get-MonitorStatus) -notmatch 'OK') 'pre-start check is insufficient'
     $status.VMState = 'Running'

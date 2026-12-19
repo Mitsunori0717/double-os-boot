@@ -19,7 +19,7 @@
       "targetFile": "console/windows-cpu-partition/cpu-monitor.ps1",
       "startMarker": "# ============================================================ 描画",
       "endMarker": "# ============================================================ ウィンドウ",
-      "baselineHash": "cb673bbdef9c0ebbd129669d6d418e045c0e4102befbd304e1dd7575680eb456"
+      "baselineHash": "ee66cbd9910a79c1244bd6c94bb6ee1383535c2af366a6e101632638f15b54bb"
     },
     {
       "designFile": "cpu/monitor-layout.ps1",

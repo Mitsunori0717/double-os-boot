@@ -19,7 +19,7 @@ LAN ポート5つ / 工作機械との接続は Ethernet。
 | ⑦ | IP 確認: `Get-VMNetworkAdapter -VMName EdgeBox`。ブラウザで管理画面を開く | 管理画面が開き収集再開 |
 | ⑧ | Windows 側 Edge Box アプリの接続先に ⑦ の IP を設定 | アプリからデータが見える |
 | ⑨ | 起動時の自動表示 + Edge Box 自動起動: `.\03-field-display-kiosk.ps1 -Install` (登録名が EdgeBox でなくても自動で見つける) | 電源ONだけで収集開始・左に Edge Box 全画面・右は通常のデスクトップ |
-| ⑩ | CPU の完全分離: `..\windows-cpu-partition\setup.cmd` → 『CPU割り当て』で [この内容で適用] → 再起動 | `cpu-partition.ps1` の現状表示が「完全分割 成立」・『Edge Box 監視』で Windows 用に緑、Edge Box 用に青が載らない |
+| ⑩ | CPU の完全分離: `..\07-cpu-partition.cmd` → 『CPU割り当て』で [この内容で適用] → 再起動 | 管理者 PowerShell で `cpu-partition.ps1 -Verify` の実効配置を確認 |
 | ⑪ | 予行: F8 からネイティブ起動できることを確認。撤退手順 (`Remove-VM` + `Set-Disk -IsOffline $false`) を把握 | ネイティブ起動を1回確認 |
 
 ## いちばん簡単な導入・起動 (①〜⑥をまとめて行う)
@@ -62,19 +62,15 @@ LAN ポート5つ / 工作機械との接続は Ethernet。
 
 ## CPU の完全分離 (別口ツール)
 
-CPU コアを Windows と Edge Box に分割し、両者の処理が混ざらないように固定する。構成Bからは独立した
-別口ツール `..\windows-cpu-partition\` として保存してある (Edge Box を起動するときだけ順番を譲る)。
-既定は **full モード** (minroot で Windows を CPU 0-19 に封じ込め、CPU グループで Edge Box を CPU 20-27 に固定。
-再起動 1 回)。標準の割り当ては P コア 8 = Windows / E コア 12 (すべて) = Edge Box。詳細はそのフォルダの README。
+[CPU 分割ツール](../../console/windows-cpu-partition/README.md) で、Windows のルート VP と Edge Box の CPU グループを分ける。例として、28 論理 CPU のうち先頭 20 本を Windows、末尾の E コア 8 本を Edge Box とする。確認には実機の計画を使用する。
 
 ```powershell
-..\windows-cpu-partition\setup.cmd                    # ダブルクリック → 『CPU割り当て』で [この内容で適用] → 再起動
-cd ..\windows-cpu-partition
-.\cpu-partition.ps1                                   # 現状の確認 (変更なし)
-.\cpu-partition.ps1 -Undo                             # 全解除 (その後 1 回再起動)
+..\07-cpu-partition.cmd
+# 適用と必要な再起動の後、管理者 PowerShell で実行
+..\..\console\windows-cpu-partition\cpu-partition.ps1 -Verify -Seconds 30
 ```
 
-成立の確認は `cpu-partition.ps1` の現状表示 (「完全分割 成立」) と、『Edge Box 監視』の区画ごとの色 (Windows 用に緑、Edge Box 用に青が載らず、使用率が赤くならない)。
+「実効配置は計画と一致しました」と表示されることを確認する。監視画面の枠は計画、棒は負荷の推定。旧版では Hyper-V 内部の時間も青に含まれる。
 
 > 旧手順の `Set-VMProcessor -VMName EdgeBox -Reserve 100` は、クライアント版 Windows の
 > 既定構成 (root スケジューラ) では **機能しない** ことが判明したため撤回

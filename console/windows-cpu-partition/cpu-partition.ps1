@@ -23,7 +23,8 @@
     .\cpu-partition.ps1 -HostCores 4                      # 分割案のプレビュー (何も変更しない)
     .\cpu-partition.ps1 -Apply -Mode runtime -HostCores 4 # 再起動なしで分割 (Windows に物理4コア)
     .\cpu-partition.ps1 -Apply -Mode full    -HostCores 4 # 完全分割 (再起動→もう一度同じコマンド)
-    .\cpu-partition.ps1 -Verify                           # 実測: 各コアで誰が実行されているか
+    .\cpu-partition.ps1 -Verify                           # 負荷の推定と full の実効配置を読み取り専用で確認
+    .\cpu-partition.ps1 -Verify -VerifyDirectory 'C:\double-os-boot\console\windows-cpu-partition'
     .\cpu-partition.ps1 -SelfTest                         # 撤退手順の予行 (収集は止まらない)
     .\cpu-partition.ps1 -MemoryGB 12                      # Edge Box のメモリを 12 GB に (Edge Box 停止中に反映)
     .\cpu-partition.ps1 -MemoryGB 12 -RestartVM           # 今すぐ反映 (Edge Box を停止→設定→起動)
@@ -34,7 +35,8 @@
     .\cpu-partition.ps1 -Apply -Mode runtime -HostLps "0-11" -GuestLps "12-19"
 
 .NOTES
-    管理者権限の PowerShell で実行してください (-Verify と現状確認は管理者なしでも可)。
+    管理者権限の PowerShell で実行してください。負荷のみの採取は管理者なしでも可能です。
+    -VerifyDirectory で指定した運用フォルダーから計画と署名済み tools\CpuGroups.exe を読みます。
     設定は cpu-partition.json に保存され、自動タスクが参照します。
     対象 は -VMName で指定します (既定: Edge Box)。どの Hyper-V Edge Box にも使えます。
 #>
@@ -69,7 +71,8 @@ param(
     [switch]$AllowMissingVM,    # Edge Box が未作成でも計画を保存する (作成・起動後に自動タスクが適用)
 
     # --- 確認・解除 ---
-    [switch]$Verify,            # 実測 (各論理 CPU のEdgeBox/合計実行率を採取)
+    [switch]$Verify,            # 負荷の推定と full の実効配置を読み取る
+    [string]$VerifyDirectory,   # -Verify 専用。既存の CPU 運用フォルダー
     [int]$Seconds = 5,          # -Verify の採取時間
     [switch]$Undo,              # 全設定の解除
     [switch]$SelfTest,          # 撤退手順の予行 (-Undo → 再適用 まで自動。収集は止まらない)
@@ -89,11 +92,25 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# 併用した操作に進む前に中止する。指定先から PowerShell のコードは読み込まない。
+if ($PSBoundParameters.ContainsKey('Verify') -or $PSBoundParameters.ContainsKey('VerifyDirectory')) {
+    if (-not $Verify -or $Seconds -lt 1 -or
+        @($PSBoundParameters.Keys | Where-Object { $_ -notin 'Verify','VerifyDirectory','Seconds','VMName' }).Count) {
+        throw '-Verify には -VerifyDirectory、-Seconds (1 以上)、-VMName だけを併用できます。'
+    }
+}
+
 Import-Module (Join-Path $PSScriptRoot 'cpu-tool.psm1') -ErrorAction Stop
 
 $ConfigFile  = Join-Path $PSScriptRoot "cpu-partition.json"
 $LogFile     = Join-Path $PSScriptRoot "cpu-partition-log.txt"
 $ToolsDir    = Join-Path $PSScriptRoot "tools"
+if ($PSBoundParameters.ContainsKey('VerifyDirectory')) {
+    $directory = Get-Item -LiteralPath $VerifyDirectory -ErrorAction Stop
+    if ($directory -isnot [IO.DirectoryInfo]) { throw '運用中の CPU フォルダーを指定してください。' }
+    $ConfigFile = Join-Path $directory.FullName 'cpu-partition.json'
+    $ToolsDir = Join-Path $directory.FullName 'tools'
+}
 $PinTaskName = "CpuPartition-Pin"
 $WatchTaskName = "CpuPartition-Watch"                        # 締め出しの常駐タスク
 $BootTaskName  = "CpuPartition-Boot"                         # full モード: 起動のたびに CPU グループを作り直すタスク
@@ -161,9 +178,11 @@ trap {
     $msg = $_.Exception.Message
     $at  = ""
     try { $at = ($_.InvocationInfo.PositionMessage -split "`n")[0].Trim() } catch { }
-    try { Write-PinLog "エラー: $msg  $at" } catch { }
-    if ($RefreshFull) {
-        try { Write-CpuAudit 'full' @{Source='refresh-error';Result='fail';Message=$msg} } catch { }
+    if (-not ($PSBoundParameters.ContainsKey('Verify') -or $PSBoundParameters.ContainsKey('VerifyDirectory'))) {
+        try { Write-PinLog "エラー: $msg  $at" } catch { }
+        if ($RefreshFull) {
+            try { Write-CpuAudit 'full' @{Source='refresh-error';Result='fail';Message=$msg} } catch { }
+        }
     }
     Write-Host ""
     Write-Host "エラー: $msg" -ForegroundColor Red
@@ -289,7 +308,7 @@ function Invoke-BcdDeleteValue([string]$Name) {
 
 # --- 保存済み設定 ---
 function Get-SavedConfig {
-    if (-not (Test-Path $ConfigFile)) { return $null }
+    if (-not (Test-Path -LiteralPath $ConfigFile)) { return $null }
     return (Get-Content -LiteralPath $ConfigFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop)
 }
 
@@ -1783,185 +1802,169 @@ if ($Undo) {
     exit 0
 }
 
-# ============================================================ -Verify (実測)
+# ============================================================ -Verify (読み取り専用)
+
+# 起動・修復・タスク登録・監査書き込みを行う Invoke-FullStage2 は通らない。
+# 検査時点の実効配置を、使用率や保存済みの Bound と独立に照合する。
+function Get-LiveFullPlacement($Plan, [int]$VisibleLps = [Environment]::ProcessorCount) {
+    if ($Plan.Mode -ne 'full' -or $Plan.PendingVM -or $Plan.PendingReboot -or
+        $Plan.VMName -ne $VMName -or -not $Plan.VMId -or [guid]$Plan.VMId -eq [guid]::Empty) {
+        throw '対象 VM の登録名と ID が一致する、再起動待ちのない full 計画が必要です。'
+    }
+    Assert-LiteralVMName $VMName
+    $h = [int[]]$Plan.HostLps
+    $g = [int[]]$Plan.GuestLps
+    if ($h.Count -lt 2 -or -not $g.Count -or (Compare-Object $h @(0..($h.Count-1))) -or
+        (Compare-Object $g @($h.Count..($h.Count + $g.Count - 1)))) {
+        throw '計画の Windows と Edge Box の論理 CPU 番号が不正です。'
+    }
+    $actual = Get-HvSchedulerType
+    if ($VisibleLps -ne $h.Count -or $actual -notin 'core','classic' -or
+        ($actual -ne $Plan.Scheduler -and -not ($Plan.Scheduler -eq 'core' -and $actual -eq 'classic'))) {
+        throw "Windows 可視 LP 数=$VisibleLps (計画=$($h.Count))、実効スケジューラ=$actual (指定=$($Plan.Scheduler))。"
+    }
+    $vm = Get-FullPlanVM ([pscustomobject]@{Name=$VMName; Id=$Plan.VMId})
+    if ([string]$vm.State -ne 'Running') { throw "Edge Box は実行中ではありません ($($vm.State))。" }
+    $proof = @{}
+    Assert-OnlyEdgeBoxActive $vm $proof
+    $exe = Join-Path $ToolsDir 'CpuGroups.exe'
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw '運用フォルダーに tools\CpuGroups.exe がありません。' }
+    Assert-EdgeBoxCpuTool $exe
+    Assert-FullLayout $exe $h $g $Plan.Scheduler $proof
+    $binding = Invoke-FullBind $exe $g $vm -VerifyOnly -Evidence $proof
+    if (-not $binding.Bound) { throw $binding.Message }
+    $vm = Get-FullPlanVM $vm
+    Assert-OnlyEdgeBoxActive $vm $proof
+    $count = [int](Get-VMProcessor -VM $vm -ErrorAction Stop).Count
+    if ([string]$vm.State -ne 'Running' -or $count -ne $g.Count) {
+        throw "Edge Box の状態=$($vm.State)、vCPU 数=$count (計画=$($g.Count)) を確認してください。"
+    }
+    return [pscustomobject]@{Scheduler=$actual; VisibleLps=$VisibleLps; Lps=$binding.ObservedLps; VcpuCount=$count}
+}
+
+function Show-CpuVerificationTask([string]$Name) {
+    try {
+        $task = Get-ScheduledTask -TaskName $Name -TaskPath '\' -ErrorAction Stop
+        if (-not $task -or -not $task.Settings.Enabled) { throw '未登録または無効' }
+        $info = Get-ScheduledTaskInfo -TaskName $Name -TaskPath '\' -ErrorAction Stop
+        Write-Host "  自動タスク $Name / 状態 $($task.State) / 前回実行 $($info.LastRunTime) / 結果コード $($info.LastTaskResult)"
+        if ($Name -eq $BootTaskName -and -not (Test-EdgeBoxBootRepeat $task)) {
+            Write-Host '  起動時と 5 分ごとの再検査を確認できません。' -ForegroundColor Yellow
+        }
+    } catch {
+        Write-Host "  自動タスク $Name を確認できません ($($_.Exception.Message))。" -ForegroundColor Yellow
+    }
+}
+
+function Show-RuntimeAffinity($Plan) {
+    try {
+        $pair = Get-VmProcesses $Plan.VMName
+        if (-not $Plan.VMId -or [string]$pair.Vm.Id -ne $Plan.VMId -or -not $pair.Vmwp -or -not $pair.Vmmem) {
+            throw 'VM の ID と対象プロセスの親子関係を確認できません。'
+        }
+        foreach ($name in 'vmwp','vmmem') {
+            $process = Open-RuntimeProcess $pair.$name $name
+            try {
+                $mask = [int64]$process.ProcessorAffinity
+                $lps = @(0..63 | Where-Object { ($mask -band ([int64]1 -shl $_)) -ne 0 })
+                Write-Host "  $name のプロセス割り当て　CPU $(ConvertTo-LpRangeText $lps)"
+            } finally { $process.Dispose() }
+        }
+    } catch { Write-Host "  プロセス割り当ては未確認です。$($_.Exception.Message)" -ForegroundColor Yellow }
+}
+
+function Show-CpuMeasurement($Measurement, [int[]]$Hosts, [int[]]$Guests) {
+    $stat = $Measurement.Stat
+    $complete = [bool]$Measurement.Complete
+    $numbers = @(@($stat.Keys) + $Hosts + $Guests | Sort-Object -Unique)
+    Write-Host ''
+    Write-Host '負荷の推定 (%)　Hyper-V 内部の処理は Windows から分けて表示します。'
+    Write-Host ('  {0,4} {1,-10} {2,10} {3,10} {4,10} {5,8} {6,8} {7,8}' -f 'CPU','計画','Edge Box','Windows','Hyper-V','時差内','不明','合計')
+    foreach ($lp in $numbers) {
+        $side = if ($Guests -contains $lp) { 'Edge Box' } elseif ($Hosts -contains $lp) { 'Windows' } else { '-' }
+        $r = $stat[$lp]
+        if (-not $r) {
+            Write-Host ('  {0,4} {1,-12}  取得不可' -f $lp,$side)
+            $complete = $false
+            continue
+        }
+        if ($r.Unknown -gt 0) { $complete = $false }
+        Write-Host ('  {0,4} {1,-10} {2,10:N2} {3,10:N2} {4,10:N2} {5,8:N2} {6,8:N2} {7,8:N2}' -f $lp,$side,$r.Vm,$r.Win,$r.Hv,$r.Skew,$r.Unknown,$r.Total)
+    }
+    if (-not $complete -or -not $numbers.Count -or -not $Hosts.Count -or -not $Guests.Count) {
+        Write-Host "  帰属または計画を確認できないため区画別の推定は保留します。$($Measurement.Reason)" -ForegroundColor Yellow
+        return $false
+    }
+    $vmOnHost = 0.0; $winOnGuest = 0.0; $hvHost = 0.0; $hvGuest = 0.0
+    foreach ($lp in $Hosts) { $vmOnHost += $stat[$lp].Vm; $hvHost += $stat[$lp].Hv }
+    foreach ($lp in $Guests) { $winOnGuest += $stat[$lp].Win; $hvGuest += $stat[$lp].Hv }
+    Write-Host ('  Windows 用 CPU の平均　Edge Box {0:N2}% / Hyper-V {1:N2}%' -f ($vmOnHost/$Hosts.Count),($hvHost/$Hosts.Count))
+    Write-Host ('  Edge Box 用 CPU の平均　Windows {0:N2}% / Hyper-V {1:N2}%' -f ($winOnGuest/$Guests.Count),($hvGuest/$Guests.Count))
+    Write-Host '  「時差内」は読み取り時刻のずれで説明できる差です。使用率から物理コアの専有は判定できません。'
+    return $true
+}
+
+function Invoke-CpuVerification {
+    $plan = Get-SavedConfig
+    $h = @(); $g = @()
+    Write-Host "=== CPU コア分割の確認 (読み取り専用 / $Seconds 秒) ===" -ForegroundColor Cyan
+    if ($plan) {
+        if ($plan.VMName -ne $VMName) { throw '指定した VM と保存済み計画の登録名が異なります。' }
+        $h = [int[]]$plan.HostLps; $g = [int[]]$plan.GuestLps
+        Write-Host "  計画 ($($plan.Mode))　Windows = CPU $(ConvertTo-LpRangeText $h) / Edge Box = CPU $(ConvertTo-LpRangeText $g)"
+        if ($plan.Mode -eq 'full') { Show-CpuVerificationTask $BootTaskName }
+        elseif ($plan.Mode -eq 'runtime') {
+            Show-CpuVerificationTask $PinTaskName
+            Show-RuntimeAffinity $plan
+        }
+    } else {
+        Write-Host "  分割計画がありません ($ConfigFile)。" -ForegroundColor Yellow
+    }
+    $sampleOk = $false
+    try {
+        $classes = Get-EdgeBoxCounterClasses
+        $a = Get-EdgeBoxCpuSample $classes $VMName
+        Start-Sleep -Seconds $Seconds
+        $b = Get-EdgeBoxCpuSample $classes $VMName
+        $m = Measure-EdgeBoxCpuSample $a $b $h $g
+        $sampleOk = Show-CpuMeasurement $m $h $g
+        if ($sampleOk -and $plan.Mode -eq 'full' -and -not $m.RootExclusive) {
+            Write-Host '  ルート VP の番号が Windows 用 CPU の計画と一致しません。' -ForegroundColor Yellow
+            $sampleOk = $false
+        }
+    } catch {
+        Write-Host "  負荷を採取できません。$($_.Exception.Message)" -ForegroundColor Yellow
+    }
+    if ($plan.Mode -ne 'full') {
+        Write-Host '  実効配置の検査は full 専用です。runtime のプロセス固定では物理コアの専有を確認できません。'
+        return ($sampleOk -and $plan.Mode -eq 'runtime')
+    }
+    try {
+        $live = Get-LiveFullPlacement $plan
+        $current = Get-SavedConfig
+        if ($current.Mode -ne 'full' -or $current.VMId -ne $plan.VMId -or $current.VMName -ne $plan.VMName -or
+            $current.Scheduler -ne $plan.Scheduler -or $current.PendingVM -or $current.PendingReboot -or
+            ($current.HostLps -join ',') -ne ($h -join ',') -or ($current.GuestLps -join ',') -ne ($g -join ',')) {
+            throw '検査中に CPU 計画が変わりました。'
+        }
+        Write-Host ''
+        Write-Host "  実効配置 (検査時点)　スケジューラ $($live.Scheduler) / Windows 可視 $($live.VisibleLps) LP / Edge Box $($live.VcpuCount) vCPU"
+        Write-Host "  Windows のルート VP は CPU $(ConvertTo-LpRangeText $h)、Edge Box 専用グループは CPU $(ConvertTo-LpRangeText $live.Lps)。"
+        if ($sampleOk) {
+            Write-Host '  実効配置は計画と一致しました。' -ForegroundColor Green
+        } else {
+            Write-Host '  配置表は計画と一致しましたが、実行カウンターとの照合は未確認です。' -ForegroundColor Yellow
+        }
+        return $sampleOk
+    } catch {
+        Write-Host "  実効配置は未確認です。$($_.Exception.Message)" -ForegroundColor Yellow
+        return $false
+    }
+}
 
 if ($Verify) {
-    $topo = Get-CpuTopology
-    $cfg = Get-SavedConfig
-    $planHost = @(); $planGuest = @()
-    if ($cfg) { $planHost = @([int[]]$cfg.HostLps); $planGuest = @([int[]]$cfg.GuestLps) }
-
-    Write-Host ""
-    Write-Host "=== CPU コア分割の実測 (${Seconds}秒間の採取) ===" -ForegroundColor Cyan
-    Write-Host "  Windows から見える論理 CPU 数: $([Environment]::ProcessorCount) / 物理には $($topo.Lps)"
-    if ($cfg) {
-        Write-Host "  計画: Windows = CPU $(ConvertTo-LpRangeText $planHost) / Edge Box = CPU $(ConvertTo-LpRangeText $planGuest) ($($cfg.Mode) モード)"
-    } else {
-        Write-Host "  計画: 未適用 (cpu-partition.json なし)"
-    }
-
-    # ハイパーバイザーの性能カウンター (言語非依存の CIM クラス経由)
-    #
-    # 重要: 論理プロセッサ カウンターの PercentGuestRunTime は
-    #       「Edge Box の実行時間」ではなく「パーティションの実行時間」で、
-    #       Windows 自身 (ルート パーティション) の実行も含まれる。
-    #       Hyper-V を有効にした Windows は素のハードウェア上ではなく
-    #       ルート パーティションとして動くため、ここを引き算しないと
-    #       Windows の処理まで「Edge Box実行」として数えてしまう。
-    #
-    #       LP の Guest = ルート VP (Windows) + すべての Edge Box の VP
-    #       ルート VP は論理 CPU と 1:1 で固定 (移動しない) ため、
-    #       Edge Box の実行 = LP の Guest − 同番号のルート VP の Guest で求まる。
-    $lpCls = Get-CimClass -ClassName "Win32_PerfRawData_*HyperVHypervisorLogicalProcessor" -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if (-not $lpCls) {
-        Write-Host ""
-        Write-Host "ハイパーバイザーの性能カウンターが見つかりません (Hyper-V 無効か、カウンター破損)。" -ForegroundColor Yellow
-        Write-Host "代わりの確認手段: タスクマネージャーで vmmem の CPU 使用がEdge Box 用コアに寄っているか (詳細タブ→列に「CPU」追加)。"
-        exit 1
-    }
-    $rvCls = Get-CimClass -ClassName "Win32_PerfRawData_*HyperVHypervisorRootVirtualProcessor" -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    $vpCls = Get-CimClass -ClassName "Win32_PerfRawData_*HyperVHypervisorVirtualProcessor" -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-
-    # 現在のコア固定 (実測の前に「設定として何が入っているか」を示す)
-    $procsNow = Get-VmProcesses $VMName
-    if ($procsNow.Vmmem) {
-        try {
-            $pm = Get-Process -Id $procsNow.Vmmem.ProcessId -ErrorAction Stop
-            $affNow = [int64]$pm.ProcessorAffinity
-            $lpsNow = @(0..62 | Where-Object { ($affNow -band ([int64]1 -shl $_)) -ne 0 })
-            Write-Host "  現在の固定: vmmem(PID $($pm.Id)) = CPU $(ConvertTo-LpRangeText $lpsNow)  ← OS が保証する実行可能範囲"
-        } catch { }
-    }
-
-    # 自動タスクの状態。
-    # LastRunTime / LastTaskResult は Get-ScheduledTask ではなく
-    # Get-ScheduledTaskInfo 側にあるため、ここで一緒に出しておく
-    # (Get-ScheduledTask | Select LastRunTime は常に空欄になり、
-    #  「一度も実行されていない」ように見えてしまう)。
-    $pinTask = Get-ScheduledTask -TaskName $PinTaskName -ErrorAction SilentlyContinue
-    if ($pinTask) {
-        $tinfo = $null
-        try { $tinfo = Get-ScheduledTaskInfo -TaskName $PinTaskName -ErrorAction Stop } catch { }
-        if ($tinfo -and $tinfo.LastRunTime -and $tinfo.LastRunTime.Year -gt 1999) {
-            $rtext = if ($tinfo.LastTaskResult -eq 0) { "成功" } else { "結果コード $($tinfo.LastTaskResult)" }
-            $rcol  = if ($tinfo.LastTaskResult -eq 0) { "Gray" } else { "Yellow" }
-            Write-Host ("  自動タスク: {0} / 前回実行 {1} ({2})" -f `
-                $pinTask.State, $tinfo.LastRunTime.ToString("yyyy-MM-dd HH:mm:ss"), $rtext) -ForegroundColor $rcol
-        } else {
-            Write-Host "  自動タスク: $($pinTask.State) / まだ一度も実行されていません (再起動・ログオン・Edge Box 起動で走ります)" -ForegroundColor Yellow
-        }
-    } else {
-        Write-Host "  自動タスク: 未登録 — 再起動すると分割は外れます" -ForegroundColor Yellow
-    }
-
-    Write-Host "  採取中... (Edge Box に負荷がかかっているほど分かりやすい結果になります)"
-
-    function Get-CounterMap($ClassName) {
-        # 末尾の数字をインスタンス番号として取り出す (_Total は数字で終わらないので除外)
-        $map = @{}
-        if (-not $ClassName) { return $map }
-        foreach ($x in @(Get-CimInstance -ClassName $ClassName -ErrorAction SilentlyContinue)) {
-            if ($x.Name -notmatch '(\d+)\s*$') { continue }
-            $map[[int]$Matches[1]] = $x
-        }
-        return $map
-    }
-    function Get-VmVpTotals($ClassName) {
-        # インスタンス名 "<登録名>:Hv VP 0" を 登録名ごとにまとめる
-        $map = @{}
-        if (-not $ClassName) { return $map }
-        foreach ($x in @(Get-CimInstance -ClassName $ClassName -ErrorAction SilentlyContinue)) {
-            $n = [string]$x.Name
-            if ($n -notmatch '^(.+?):') { continue }
-            $vmn = $Matches[1]
-            if (-not $map.ContainsKey($vmn)) { $map[$vmn] = @() }
-            $map[$vmn] += $x
-        }
-        return $map
-    }
-
-    $lpName = $lpCls.CimClassName
-    $rvName = $null; if ($rvCls) { $rvName = $rvCls.CimClassName }
-    $vpName = $null; if ($vpCls) { $vpName = $vpCls.CimClassName }
-
-    $lp1 = Get-CounterMap $lpName
-    $rv1 = Get-CounterMap $rvName
-    Start-Sleep -Seconds $Seconds
-    $lp2 = Get-CounterMap $lpName
-    $rv2 = Get-CounterMap $rvName
-    $vp2 = Get-VmVpTotals $vpName
-
-    function Get-DeltaPct($A, $B, [string]$Prop) {
-        if (-not $A -or -not $B) { return 0.0 }
-        $dt = [double]($B.Timestamp_Sys100NS - $A.Timestamp_Sys100NS)
-        if ($dt -le 0) { return 0.0 }
-        return [Math]::Max(0, [Math]::Min(100, 100.0 * ($B.$Prop - $A.$Prop) / $dt))
-    }
-
-    $rows = @()
-    foreach ($lp in @($lp2.Keys | Sort-Object)) {
-        $lpGuest = Get-DeltaPct $lp1[$lp] $lp2[$lp] "PercentGuestRunTime"
-        $lpTotal = Get-DeltaPct $lp1[$lp] $lp2[$lp] "PercentTotalRunTime"
-        $winPct  = 0.0
-        if ($rv2.ContainsKey($lp)) { $winPct = Get-DeltaPct $rv1[$lp] $rv2[$lp] "PercentGuestRunTime" }
-        $vmPct = [Math]::Max(0, $lpGuest - $winPct)
-        $side = ""
-        if ($planGuest -contains $lp) { $side = "Edge Box 用" }
-        elseif ($planHost -contains $lp) { $side = "Windows 用" }
-        $rows += [pscustomobject]@{
-            LP = $lp; PlanSide = $side; VmPct = $vmPct; WinPct = $winPct
-            HvPct = [Math]::Max(0, $lpTotal - $lpGuest)
-        }
-    }
-    if ($rows.Count -eq 0) {
-        Write-Host "カウンターの採取に失敗しました。" -ForegroundColor Yellow
-        exit 1
-    }
-
-    if (-not $rvCls) {
-        Write-Host ""
-        Write-Host "注意: ルートプロセッサのカウンターが無いため、Windows 自身の実行を分離できません。" -ForegroundColor Yellow
-        Write-Host "      下表の『Edge Box 実行%』には Windows の処理も混ざります (判定は参考値)。" -ForegroundColor Yellow
-    }
-
-    Write-Host ""
-    Write-Host ("  {0,4} {1,-10} {2,10} {3,14} {4,12}" -f "CPU", "割り当て", "Edge Box実行%", "Windows実行%", "HV内部%")
-    foreach ($r in $rows) {
-        $mark = ""
-        if ($r.PlanSide -eq "Windows 用" -and $r.VmPct -ge 3)  { $mark = " ← Edge Box がはみ出している" }
-        if ($r.PlanSide -eq "Edge Box 用" -and $r.WinPct -ge 20) { $mark = " ← Windows 側の処理が多い" }
-        Write-Host ("  {0,4} {1,-10} {2,10:N1} {3,14:N1} {4,12:N1}{5}" -f $r.LP, $r.PlanSide, $r.VmPct, $r.WinPct, $r.HvPct, $mark)
-    }
-
-    # 他の Edge Box が動いていると、その実行も上の「Edge Box 実行%」に混ざる
-    $others = @($vp2.Keys | Where-Object { $_ -ne $VMName -and $_ -notmatch '^_Total' })
-    if ($others.Count -gt 0) {
-        Write-Host ""
-        Write-Host "注意: 他にも稼働中の Edge Box があります: $($others -join ', ')" -ForegroundColor Yellow
-        Write-Host "      その分も『Edge Box 実行%』に含まれるため、判定がぶれることがあります。" -ForegroundColor Yellow
-    }
-
-    if ($planGuest.Count -gt 0) {
-        $gAll = [double](($rows | Measure-Object -Property VmPct -Sum).Sum)
-        $gOn  = [double](($rows | Where-Object { $planGuest -contains $_.LP } | Measure-Object -Property VmPct -Sum).Sum)
-        Write-Host ""
-        if ($gAll -gt 2) {
-            $pct = [Math]::Round(100.0 * $gOn / $gAll, 1)
-            Write-Host "  Edge Box の CPU 実行のうち、計画どおりEdge Box 用コア上で実行された割合: $pct%" -ForegroundColor Cyan
-            if ($pct -ge 95) { Write-Host "  → 計画内での推定比率が 95% 以上です。物理コアの独立性や収集期限は別途確認してください。" -ForegroundColor Green }
-            elseif ($pct -ge 70) { Write-Host "  → おおむね効いていますが、完全ではありません (Edge Box 起動後に -Apply した場合は、Edge Box を再起動すると揃います)。" -ForegroundColor Yellow }
-            else { Write-Host "  → 分割が効いていません。-Apply の実行状況と、上の『現在の固定』の範囲を確認してください。" -ForegroundColor Red }
-        } else {
-            Write-Host "  Edge Box の CPU 使用がほぼゼロのため判定できません (計 $([Math]::Round($gAll,1))%)。" -ForegroundColor Yellow
-            Write-Host "  上の『現在の固定』が計画どおりなら、割り当て自体は OS に受理されています。" -ForegroundColor Yellow
-        }
-        $winTotal = [double](($rows | Measure-Object -Property WinPct -Sum).Sum)
-        Write-Host "  (参考) Windows 自身の実行合計: $([Math]::Round($winTotal,1))% / Edge Box の実行合計: $([Math]::Round($gAll,1))%"
-    }
-    exit 0
+    if (Invoke-CpuVerification) { exit 0 }
+    exit 1
 }
 
 # ============================================================ 現状表示 / プレビュー / -Apply
@@ -2215,7 +2218,7 @@ if (-not $bcdReady) {
 
     Write-Host ""
     Write-Host "書き込みました。PC を再起動してください。再起動後は自動で完了します。" -ForegroundColor Green
-    Write-Host "  成立の確認: .\cpu-partition.ps1 (現状表示)。各コアの動きは『Edge Box 監視』の区画ごとの色 (Windows 用に緑・Edge Box 用に青が載らないこと)" -ForegroundColor Cyan
+    Write-Host "  再起動後、管理者 PowerShell で .\cpu-partition.ps1 -Verify を実行し、実効配置を確認してください。" -ForegroundColor Cyan
     exit 0
 }
 
@@ -2263,7 +2266,7 @@ if ($bound) {
     Write-Host "  - 起動タスク '$BootTaskName' も 5 分ごとに固定を再確認します。"
 }
 Write-Host ""
-Write-Host "確認: 『Edge Box 監視』の区画ごとの色 (Windows 用に緑・Edge Box 用に青が載らないこと)、または .\cpu-partition.ps1 -Verify" -ForegroundColor Cyan
+Write-Host "実効配置の確認: .\cpu-partition.ps1 -Verify   各コアの負荷の推定は『Edge Box 監視』で確認できます。" -ForegroundColor Cyan
 if (-not $bound -and $vm -and [Environment]::ProcessorCount -eq $wantRootProc) { exit 1 }
 } finally {
     if ($fullMutex) { $fullMutex.ReleaseMutex(); $fullMutex.Dispose() }
