@@ -83,6 +83,7 @@ dev/VALIDATION.md
 dev/docs/EDGE-BOX-RESTORE-HANDOFF.md
 dev/docs/FRESH-INSTALL.md
 dev/docs/HARDWARE-ACCEPTANCE.md
+dev/docs/TWINBE-REALTIME-TEST.md
 dev/package-files.txt
 dev/release.json
 dev/tests/run-all.ps1
