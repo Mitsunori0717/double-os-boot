@@ -96,8 +96,10 @@ dev/tests/test-backup-schedule.ps1
 dev/tests/test-backup-spare.ps1
 dev/tests/test-backup-vm.ps1
 dev/tests/test-runtime-pin.ps1
+dev/tests/test-twinbe-counters.ps1
 dev/tests/test-twinbe-record.ps1
 dev/tests/test-twinbe-refresh.ps1
+dev/tests/test-twinbe-verify.ps1
 dev/tests/test_btrfs_blocks.py
 dev/tests/test_bundle_export.py
 dev/tests/test_bundle_import.py
@@ -120,10 +122,13 @@ dev/tests/test_transfer.py
 dev/tests/test_twinbe_metrics.py
 dev/tests/test_updater.py
 dev/tests/test_xfs_blocks.py
+dev/tools/check-cpu.cmd
 dev/tools/check-recovery-folder.cmd
 dev/tools/check-restore-ssd.cmd
+dev/tools/monitor-cpu.cmd
 dev/tools/package.py
 dev/tools/repair-04-lan.cmd
+dev/tools/twinbe_check.ps1
 dev/tools/twinbe_metrics.py
 dev/tools/twinbe_record.ps1
 dev/tools/twinbe_refresh.ps1

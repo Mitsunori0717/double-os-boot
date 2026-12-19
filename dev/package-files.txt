@@ -163,8 +163,13 @@ dev/docs/TWINBE-REALTIME-TEST.md
 dev/tools/twinbe_metrics.py
 dev/tools/twinbe_record.ps1
 dev/tools/twinbe_refresh.ps1
+dev/tools/twinbe_check.ps1
+dev/tools/check-cpu.cmd
+dev/tools/monitor-cpu.cmd
 dev/tests/test_twinbe_metrics.py
 dev/tests/test-runtime-pin.ps1
+dev/tests/test-twinbe-counters.ps1
+dev/tests/test-twinbe-verify.ps1
 dev/tests/test-twinbe-record.ps1
 dev/tests/test-twinbe-refresh.ps1
 start.cmd

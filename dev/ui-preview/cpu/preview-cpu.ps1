@@ -189,12 +189,14 @@ function Set-PreviewSample {
     $script:Plan=@{Host=@(0..19);Guest=@(20..27);Mode='full'}
     $script:Stat=@{}
     foreach($i in 0..27){
-        $script:Stat[$i]=@{Win=$(if($i -lt 20){14+($i*7)%36}else{0.0});Vm=$(if($i -ge 20){35+($i*11)%43}else{0.0});Hv=0.6}
+        $win = if ($i -lt 20) { 14+($i*7)%36 } else { 0.0 }
+        $vm = if ($i -ge 20) { 35+($i*11)%8 } else { 0.0 }
+        $hv = if ($i -ge 20) { 4.2 } else { 0.6 }
+        $script:Stat[$i]=@{Win=$win;Vm=$vm;Hv=$hv;Unknown=0.0;Total=($win + $vm + $hv)}
     }
-    $script:RootTotal=Get-Avg @(0..19) 'Win';$script:RootTotal*=20
-    $script:VmTotal=Get-Avg @(20..27) 'Vm';$script:VmTotal*=8
-    $script:VpOk=$true;$script:lpName='PreviewCounter';$script:LeakVm=0.0;$script:LeakWin=0.0
-    $script:LeakWindow=60;$script:LeakVmHist=@(0..59);$script:SelfPct=0.2
+    $script:Classes = @{Lp='PreviewCounter'}
+    $script:Measurement = @{Complete=$true;RootOk=$true;VpOk=$true
+        RootTotal=((Get-Avg @(0..19) 'Win') * 20);VmTotal=((Get-Avg @(20..27) 'Vm') * 8)}
     $script:Mem=@{TotalGB=32.0;FreeGB=13.2;VmGB=8.0;VmState='Running';VmAssignedGB=8.0;WinCommitPct=49.0;WinPagesPerSec=0.0;VmReported=$true;VmVisibleGB=8.0;VmAvailGB=3.4;VmDemandGB=4.6;VmPressure=58;VmMemStatus='正常'}
 }
 function Show-PreviewMonitor {
@@ -214,7 +216,7 @@ function Show-PreviewMonitor {
         [void](Show-PreviewWindow $form 'cpu-monitor')
     } finally {
         $timer.Stop();$timer.Dispose();$form.Dispose()
-        foreach($resourceName in @('BrWin','BrVm','BrHv','BrWinBar','BrVmBar','BrFree','BrText','BrGray','BrP','BrE','BrBad','BrGood','BrBadMark','BrWinText','BrVmText','PenHost','PenGuest','PenNone','PenRule','FontNum')){
+        foreach($resourceName in @('BrWin','BrVm','BrHv','BrUnknown','BrWinBar','BrVmBar','BrFree','BrText','BrGray','BrP','BrE','BrBad','BrGood','BrBadMark','BrWinText','BrVmText','PenHost','PenGuest','PenNone','PenRule','FontNum')){
             $value=Get-Variable $resourceName -ValueOnly -ErrorAction SilentlyContinue
             if($value -is [IDisposable]){$value.Dispose()}
         }
