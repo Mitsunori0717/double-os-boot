@@ -165,6 +165,7 @@ dev/tools/twinbe_record.ps1
 dev/tools/twinbe_refresh.ps1
 dev/tests/test_twinbe_metrics.py
 dev/tests/test-runtime-pin.ps1
+dev/tests/test-twinbe-monitor.ps1
 dev/tests/test-twinbe-record.ps1
 dev/tests/test-twinbe-refresh.ps1
 start.cmd
