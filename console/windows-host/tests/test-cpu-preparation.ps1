@@ -61,11 +61,24 @@ exit 0
     # Use real table parsing and binding functions with synthetic Hyper-V responses.
     $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'windows-cpu-partition/cpu-partition.ps1'),[ref]$null,[ref]$null)
     foreach ($f in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-                $n.Name -in @('Get-VmGroupId','Assert-OnlyEdgeBoxActive','Assert-FullMembers','Get-FullGroupState','Get-FullPlanVM','Invoke-FullBind','Invoke-FullStage2','Assert-FullLayout','Write-CpuAudit','Write-FullStatus',
+                $n.Name -in @('Get-VmGroupId','Assert-RefreshTarget','Assert-OnlyEdgeBoxActive','Assert-FullMembers','Get-FullGroupState','Get-FullPlanVM','Invoke-FullBind','Invoke-FullStage2','Assert-FullLayout','Write-CpuAudit','Write-FullStatus',
                     'ConvertTo-LpArray','Resolve-Plan','Assert-FullPlanTarget','Save-FullPlan','Start-AfterMemoryChange')},$false)) {
         # Extracted functions have no source path; keep optional I/O work inside the empty fixture.
         $definition=$f.Extent.Text.Replace('$PSScriptRoot','$cpu')
         . ([scriptblock]::Create($definition))
+    }
+    $candidates=@('192.0.2.1','192.0.2.2')
+    Assert-RefreshTarget 'fixture' $candidates 'FIXTURE' @('192.0.2.2','192.0.2.3')
+    foreach ($scenario in @('wrong-name','wrong-ip','two-matches')) {
+        $blocked=$false
+        try {
+            switch ($scenario) {
+                'wrong-name' { Assert-RefreshTarget 'fixture' $candidates 'other' @('192.0.2.1') }
+                'wrong-ip' { Assert-RefreshTarget 'fixture' $candidates 'fixture' @('192.0.2.3') }
+                'two-matches' { Assert-RefreshTarget 'fixture' $candidates 'fixture' $candidates }
+            }
+        } catch { $blocked=$true }
+        Check $blocked "reject $scenario"
     }
     $GroupId = 'b0edb0ed-c01e-4a11-8000-0000000000e1'
     $NullGroupId = [guid]::Empty.ToString()
@@ -218,10 +231,16 @@ exit 0
     Check (-not (Test-EdgeBoxFullStatus $latest $auditPlan 'fixture')) 'changed LP plan'
     $latest.GuestIndexes=@(2,3);$latest.AtUtc=[datetime]::UtcNow.AddMinutes(-8).ToString('o')
     Check (-not (Test-EdgeBoxFullStatus $latest $auditPlan 'fixture')) 'expired status'
-    $bootTrigger=@{Enabled=$true;CimClass=@{CimClassName='MSFT_TaskBootTrigger'};Repetition=@{Interval='PT5M'}}
-    Check (Test-EdgeBoxBootRepeat @{Triggers=@($bootTrigger)}) '5 minute boot trigger'
-    $bootTrigger.Repetition.Duration='PT1H'
-    Check (-not (Test-EdgeBoxBootRepeat @{Triggers=@($bootTrigger)})) 'timer must not expire'
+    $bootTrigger=@{Enabled=$true;CimClass=@{CimClassName='MSFT_TaskBootTrigger'}}
+    $timerTrigger=@{Enabled=$true;CimClass=@{CimClassName='MSFT_TaskTimeTrigger'};Repetition=@{Interval='PT5M'};StartBoundary=[datetime]::Now.AddMinutes(5).ToString('o')}
+    Check (Test-EdgeBoxBootRepeat @{Triggers=@($bootTrigger,$timerTrigger)}) '5 minute timer even before next reboot'
+    Check (-not (Test-EdgeBoxBootRepeat @{Triggers=@($bootTrigger)})) 'boot alone is insufficient'
+    $timerTrigger.Repetition.Duration='PT1H'
+    Check (-not (Test-EdgeBoxBootRepeat @{Triggers=@($bootTrigger,$timerTrigger)})) 'timer must not expire'
+    # Only construct the real Windows objects in memory. No task registration.
+    $bootTrigger=New-ScheduledTaskTrigger -AtStartup
+    $timerTrigger=New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 5)
+    Check (Test-EdgeBoxBootRepeat @{Triggers=@($bootTrigger,$timerTrigger)}) 'Windows trigger representation'
     # Execute the actual stage-two orchestration; all host mutation boundaries are mocked.
     function Get-HvSchedulerType { $script:actualScheduler }
     function Get-BcdHvSettings { [pscustomobject]@{SchedulerType=$script:bcdScheduler;RootProc=$script:rootCount} }
@@ -284,6 +303,12 @@ exit 0
             Check ((Invoke-FullStage2 $hostLps $guestLps $false) -eq $expected) 'only core to classic fallback allowed'
         }
     }
+    Reset-StageFixture
+    $RefreshFull=$true
+    Check (-not (Invoke-FullStage2 $hostLps $guestLps $false) -and !$started.Count -and !$bindCalls) 'refresh cannot start or reconfigure an offline VM'
+    $vm.State='Running'
+    Check ((Invoke-FullStage2 $hostLps $guestLps $false) -and !$started.Count -and $fullStatus.Source -eq 'refresh') 'refresh verifies running VM without startup'
+    $RefreshFull=$false
     Reset-StageFixture
     $conflict = {
         function Get-VM([string]$Name) {

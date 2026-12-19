@@ -105,8 +105,11 @@ function Test-EdgeBoxFullStatus($Status, $Plan, [string]$BootId) {
 
 function Test-EdgeBoxBootRepeat($Task) {
     $boot = @($Task.Triggers | Where-Object { $_.Enabled -and $_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger' })
-    return ($boot.Count -eq 1 -and $boot[0].Repetition.Interval -eq 'PT5M' -and
-        -not $boot[0].Repetition.Duration -and -not $boot[0].EndBoundary)
+    $timer = @($Task.Triggers | Where-Object { $_.Enabled -and $_.CimClass.CimClassName -eq 'MSFT_TaskTimeTrigger' })
+    return ($boot.Count -eq 1 -and -not $boot[0].EndBoundary -and $timer.Count -eq 1 -and
+        $timer[0].Repetition.Interval -eq 'PT5M' -and -not $timer[0].Repetition.Duration -and
+        -not $timer[0].EndBoundary -and $timer[0].StartBoundary -and
+        [datetimeoffset]$timer[0].StartBoundary -le [datetimeoffset]::Now.AddMinutes(6))
 }
 
 function Get-EdgeBoxHypervisorLpCount([int]$Visible) {

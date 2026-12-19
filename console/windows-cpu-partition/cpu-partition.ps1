@@ -44,6 +44,9 @@ param(
 
     # --- 適用 ---
     [switch]$Apply,
+    [switch]$RefreshFull,       # 稼働中の登録済み full を照合し、5 分反復の起動タスクを更新
+    [string]$ExpectedComputerName,
+    [string[]]$AllowedIPv4,
     [ValidateSet("runtime", "full")]
     [string]$Mode = "",
 
@@ -159,6 +162,9 @@ trap {
     $at  = ""
     try { $at = ($_.InvocationInfo.PositionMessage -split "`n")[0].Trim() } catch { }
     try { Write-PinLog "エラー: $msg  $at" } catch { }
+    if ($RefreshFull) {
+        try { Write-CpuAudit 'full' @{Source='refresh-error';Result='fail';Message=$msg} } catch { }
+    }
     Write-Host ""
     Write-Host "エラー: $msg" -ForegroundColor Red
     if ($at) { Write-Host "  $at" -ForegroundColor DarkGray }
@@ -594,7 +600,7 @@ function Write-FullStatus([hashtable]$H) {
     Write-EdgeBoxCpuJson $FullStatusFile $H
 }
 
-# 起動トリガーに反復を設定し、未ログオンでも再検査する。
+# 起動時とサインイン時のほか、登録から 5 分ごとに未ログオンでも再検査する。
 function Register-BootTask {
     $action = New-ScheduledTaskAction -Execute "powershell.exe" `
         -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" -BootApply -Quiet"
@@ -602,10 +608,9 @@ function Register-BootTask {
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
     $boot = New-ScheduledTaskTrigger -AtStartup
-    $boot.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) `
-        -RepetitionInterval (New-TimeSpan -Minutes 5)).Repetition
+    $timer = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 5)
     $logon = New-ScheduledTaskTrigger -AtLogOn
-    Register-ScheduledTask -TaskName $BootTaskName -Trigger @($boot,$logon) -Action $action -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+    Register-ScheduledTask -TaskName $BootTaskName -Trigger @($boot,$logon,$timer) -Action $action -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
     $registered = Get-ScheduledTask -TaskName $BootTaskName -TaskPath '\' -ErrorAction Stop
     if (-not (Test-EdgeBoxBootRepeat $registered)) { throw '起動後 5 分ごとの CPU 再検査を登録できません。' }
 }
@@ -639,7 +644,7 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
     $guestText = ConvertTo-LpRangeText $GuestArr
     $wantRootProc = $HostArr.Count
     $proof = @{
-        Source = $(if ($PrepareOnly) {'prepare'} elseif ($Interactive) {'apply'} else {'boot'})
+        Source = $(if ($RefreshFull) {'refresh'} elseif ($PrepareOnly) {'prepare'} elseif ($Interactive) {'apply'} else {'boot'})
         MinrootOk = $false; Bound = $false; HostLps = $hostText; GuestLps = $guestText
         HostIndexes = $HostArr; GuestIndexes = $GuestArr
     }
@@ -660,7 +665,7 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
         ($cfg2 -and $cfg2.VMId -and $cfg2.VMName -eq $VMName -and [string]$cfg2.VMId -ne [string]$vm2.Id)) {
         throw 'CPU 計画の VM ID と一致しません。対象 VM を確認してください。'
     }
-    if ($cfg2.PendingVM) {
+    if ($cfg2.PendingVM -and -not $RefreshFull) {
         Save-FullPlan ([pscustomobject]@{HostLps=$HostArr;GuestLps=$GuestArr}) $vm2 $cfg2 $false
         $cfg2 = Get-SavedConfig
     }
@@ -679,6 +684,7 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
         # CpuGroups.exe
         $exe2 = Find-CpuGroupsExe
         if (-not $exe2) {
+            if ($RefreshFull) { throw '再検査時は CpuGroups.exe をダウンロードしません。' }
             $get = (-not $Interactive) -or $AutoGetTools
             if (-not $get -and $Interactive -and -not $NoConfirm) {
                 Write-Host ""
@@ -701,12 +707,18 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
     }
 
     # 同じ起動中の確認では構成を書き換えず、失敗しても修復処理に進めない。
-    if ($cfg2.GroupBound -and -not $cfg2.PendingReboot -and $cfg2.ManageVmStart -and -not $PrepareOnly -and
+    if ($RefreshFull -and ([string]$vm2.State -ne 'Running' -or [string]$vm2.AutomaticStartAction -ne 'Nothing' -or
+        [int](Get-VMProcessor -VM $vm2 -ErrorAction Stop).Count -ne $GuestArr.Count)) {
+        $proof.Message = '再検査中に対象の状態または vCPU 数が変わりました。'
+        Write-FullStatus $proof
+        return $false
+    }
+    if ($RefreshFull -or ($cfg2.GroupBound -and -not $cfg2.PendingReboot -and $cfg2.ManageVmStart -and -not $PrepareOnly -and
         [string]$cfg2.LastVmStartBootId -eq $proof.BootId -and [string]$vm2.State -eq 'Running' -and
         [string]$vm2.AutomaticStartAction -eq 'Nothing' -and
-        [int](Get-VMProcessor -VM $vm2 -ErrorAction Stop).Count -eq $GuestArr.Count) {
+        [int](Get-VMProcessor -VM $vm2 -ErrorAction Stop).Count -eq $GuestArr.Count)) {
         $existing = Invoke-FullBind $exe2 $GuestArr $vm2 -Evidence $proof -VerifyOnly
-        $proof.Source = 'recheck'
+        if (-not $RefreshFull) { $proof.Source = 'recheck' }
         $proof.Bound = [bool]$existing.Bound
         $proof.Message = $existing.Message
         $proof.ObservedLps = $existing.ObservedLps
@@ -1193,6 +1205,57 @@ function Register-PinTask {
     throw "自動タスク '$PinTaskName' を登録できませんでした: $($lastErr.Exception.Message)"
 }
 
+# PowerShell のパターンを対象 VM 名としてコマンドに渡さない。
+function Assert-LiteralVMName([string]$Name) {
+    if ([string]::IsNullOrWhiteSpace($Name) -or [Management.Automation.WildcardPattern]::ContainsWildcardCharacters($Name)) {
+        throw 'CPU 計画には対象 VM の登録名を指定してください。'
+    }
+}
+
+function Assert-RefreshTarget([string]$Expected, [string[]]$Allowed, [string]$Computer, [string[]]$Addresses) {
+    if (-not $Expected -or $Computer -ne $Expected -or -not $Allowed.Count -or
+        @($Addresses | Where-Object { $_ -in $Allowed }).Count -ne 1) {
+        throw '対象の PC 名と有効な IPv4 を一意に照合できません。設定は変更しません。'
+    }
+}
+
+# 設定済みの専用機だけで、既存の分割を動かしたまま検査とタスク更新を行う。
+if ($RefreshFull) {
+    if (@($PSBoundParameters.Keys | Where-Object { $_ -notin 'RefreshFull','ExpectedComputerName','AllowedIPv4' }).Count) {
+        throw 'RefreshFull には PC 名と IPv4 の候補だけを指定してください。'
+    }
+    if (-not (Test-Admin)) { throw '管理者の Windows PowerShell で実行してください。' }
+    $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred -ErrorAction Stop | Select-Object -ExpandProperty IPAddress)
+    Assert-RefreshTarget $ExpectedComputerName $AllowedIPv4 ([Environment]::MachineName) $addresses
+    $lock = Enter-EdgeBoxCpuPlanLock
+    try {
+        $current = Get-SavedConfig
+        if ($current.Mode -ne 'full' -or -not $current.VMId -or -not $current.ManageVmStart -or
+            $current.PendingReboot -or $current.PendingVM -or $current.Scheduler -notin 'core','classic') {
+            throw '再起動待ちのない既存 full 計画が必要です。'
+        }
+        $VMName = [string]$current.VMName
+        $Scheduler = [string]$current.Scheduler
+        Assert-LiteralVMName $VMName
+        $target = Get-FullPlanVM ([pscustomobject]@{Name=$VMName;Id=$current.VMId})
+        if ($target.State -ne 'Running' -or $target.AutomaticStartAction -ne 'Nothing' -or -not (Find-CpuGroupsExe)) {
+            throw '起動タスク管理下の実行中 VM と署名済み CpuGroups.exe が必要です。'
+        }
+        if (-not (Invoke-FullStage2 $current.HostLps $current.GuestLps $false)) {
+            throw '実効割り当てを確認できません。監査ログを確認してください。'
+        }
+        $latest = Get-Content -LiteralPath $FullStatusFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($latest.AuditError -or -not (Test-EdgeBoxFullStatus $latest $current (Get-EdgeBoxCpuHostBootId))) {
+            throw '今回の監査記録を確認できません。'
+        }
+        Register-BootTask
+        Write-CpuAudit 'full' @{Source='task-refresh';Result='registered';VMName=$VMName;VMId=$current.VMId;Interval='PT5M'}
+        Write-Host '実効割り当てを確認し、起動後 5 分ごとの再検査を登録しました。'
+    } finally { $lock.ReleaseMutex(); $lock.Dispose() }
+    exit 0
+}
+if ($ExpectedComputerName -or $AllowedIPv4) { throw 'PC 名と IPv4 指定は RefreshFull 専用です。' }
+
 # -VMName を明示していない場合は、保存済み計画の 登録名を採用する。
 # 既定値 (Edge Box) のまま -Undo すると別 Edge Box を対象にしてしまい、
 # 「タスクは消えたが vmmem の固定は外れていない」という中途半端な状態になる。
@@ -1201,12 +1264,7 @@ if (-not $PSBoundParameters.ContainsKey("VMName")) {
     if ($cfgVm -and $cfgVm.VMName) { $VMName = [string]$cfgVm.VMName }
 }
 
-# PowerShell のパターンを対象 VM 名としてコマンドに渡さない。
-function Assert-LiteralVMName([string]$Name) {
-    if ([string]::IsNullOrWhiteSpace($Name) -or [Management.Automation.WildcardPattern]::ContainsWildcardCharacters($Name)) {
-        throw 'CPU 計画には対象 VM の登録名を指定してください。'
-    }
-}
+
 Assert-LiteralVMName $VMName
 
 # 起動タスクと手動適用が同じグループ・計画を同時に書き換えないようにする。
@@ -1893,7 +1951,7 @@ if ($Verify) {
         if ($gAll -gt 2) {
             $pct = [Math]::Round(100.0 * $gOn / $gAll, 1)
             Write-Host "  Edge Box の CPU 実行のうち、計画どおりEdge Box 用コア上で実行された割合: $pct%" -ForegroundColor Cyan
-            if ($pct -ge 95) { Write-Host "  → 分割は効いています。" -ForegroundColor Green }
+            if ($pct -ge 95) { Write-Host "  → 計画内での推定比率が 95% 以上です。物理コアの独立性や収集期限は別途確認してください。" -ForegroundColor Green }
             elseif ($pct -ge 70) { Write-Host "  → おおむね効いていますが、完全ではありません (Edge Box 起動後に -Apply した場合は、Edge Box を再起動すると揃います)。" -ForegroundColor Yellow }
             else { Write-Host "  → 分割が効いていません。-Apply の実行状況と、上の『現在の固定』の範囲を確認してください。" -ForegroundColor Red }
         } else {
