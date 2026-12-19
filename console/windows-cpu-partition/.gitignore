@@ -12,3 +12,4 @@ launch-monitor.vbs
 cpu-audit-*.jsonl
 cpu-full-status.json
 cpu-contain-status.json
+cpu-maintenance-*/
