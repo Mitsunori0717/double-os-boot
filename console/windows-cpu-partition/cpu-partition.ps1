@@ -1879,7 +1879,7 @@ function Show-CpuMeasurement($Measurement, [int[]]$Hosts, [int[]]$Guests) {
     $numbers = @(@($stat.Keys) + $Hosts + $Guests | Sort-Object -Unique)
     Write-Host ''
     Write-Host '負荷の推定 (%)　Hyper-V 内部の処理は Windows から分けて表示します。'
-    Write-Host ('  {0,4} {1,-12} {2,10} {3,10} {4,10} {5,8} {6,8}' -f 'CPU','計画','Edge Box','Windows','Hyper-V','不明','合計')
+    Write-Host ('  {0,4} {1,-10} {2,10} {3,10} {4,10} {5,8} {6,8} {7,8}' -f 'CPU','計画','Edge Box','Windows','Hyper-V','時差内','不明','合計')
     foreach ($lp in $numbers) {
         $side = if ($Guests -contains $lp) { 'Edge Box' } elseif ($Hosts -contains $lp) { 'Windows' } else { '-' }
         $r = $stat[$lp]
@@ -1889,7 +1889,7 @@ function Show-CpuMeasurement($Measurement, [int[]]$Hosts, [int[]]$Guests) {
             continue
         }
         if ($r.Unknown -gt 0) { $complete = $false }
-        Write-Host ('  {0,4} {1,-12} {2,10:N2} {3,10:N2} {4,10:N2} {5,8:N2} {6,8:N2}' -f $lp,$side,$r.Vm,$r.Win,$r.Hv,$r.Unknown,$r.Total)
+        Write-Host ('  {0,4} {1,-10} {2,10:N2} {3,10:N2} {4,10:N2} {5,8:N2} {6,8:N2} {7,8:N2}' -f $lp,$side,$r.Vm,$r.Win,$r.Hv,$r.Skew,$r.Unknown,$r.Total)
     }
     if (-not $complete -or -not $numbers.Count -or -not $Hosts.Count -or -not $Guests.Count) {
         Write-Host "  帰属または計画を確認できないため区画別の推定は保留します。$($Measurement.Reason)" -ForegroundColor Yellow
@@ -1900,7 +1900,7 @@ function Show-CpuMeasurement($Measurement, [int[]]$Hosts, [int[]]$Guests) {
     foreach ($lp in $Guests) { $winOnGuest += $stat[$lp].Win; $hvGuest += $stat[$lp].Hv }
     Write-Host ('  Windows 用 CPU の平均　Edge Box {0:N2}% / Hyper-V {1:N2}%' -f ($vmOnHost/$Hosts.Count),($hvHost/$Hosts.Count))
     Write-Host ('  Edge Box 用 CPU の平均　Windows {0:N2}% / Hyper-V {1:N2}%' -f ($winOnGuest/$Guests.Count),($hvGuest/$Guests.Count))
-    Write-Host '  読み取り時刻の差による誤差を含みます。使用率から物理コアの専有は判定できません。'
+    Write-Host '  「時差内」は読み取り時刻のずれで説明できる差です。使用率から物理コアの専有は判定できません。'
     return $true
 }
 

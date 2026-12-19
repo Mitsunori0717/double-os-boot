@@ -182,11 +182,22 @@ function Measure-EdgeBoxCpuSample($A, $B, [int[]]$HostLps, [int[]]$GuestLps, [in
         # LP Guest は Windows と全 VM の合計。LP ごとに差し引き、別の LP や過去の差を配分しない。
         $win = 0.0
         $vm = 0.0
+        $skew = 0.0
         if ($rootOk) {
             $win = [Math]::Min($guest, [double]$root[$i])
             if ($vpOk -and -not $other) { $vm = $guest - $win }
+            if ($root.ContainsKey($i)) {
+                $ra = $A.Root[$i]; $rb = $B.Root[$i]
+                $start = $A.Lp[$i].Timestamp_Sys100NS; $end = $B.Lp[$i].Timestamp_Sys100NS
+                if ($ra.Timestamp_Sys100NS -ge $end -or $rb.Timestamp_Sys100NS -le $start) { continue }
+                # 監視の Measure-LpLoad と同じ上限。読み取り時差で説明できる残差を独立に記録。
+                $before = [Math]::Max(0.0, [double]$ra.Timestamp_Sys100NS - [double]$start)
+                $after = [Math]::Max(0.0, [double]$end - [double]$rb.Timestamp_Sys100NS)
+                $upper = 100.0 * ([double]($rb.PercentGuestRunTime - $ra.PercentGuestRunTime) + $before + $after) / ($end - $start)
+                if ($vm -gt 0 -and $guest -le $upper) { $skew = $vm; $vm = 0.0 }
+            }
         }
-        $stat[$i] = @{ Win=$win; Vm=$vm; Hv=($total - $guest); Unknown=($guest - $win - $vm); Total=$total }
+        $stat[$i] = @{ Win=$win; Vm=$vm; Hv=($total - $guest); Skew=$skew; Unknown=($guest - $win - $vm - $skew); Total=$total }
     }
     $planned = @($HostLps) + @($GuestLps)
     $lpOk = $stat.Count -ge $Visible -and $stat.Count -eq $A.Lp.Count -and $stat.Count -eq $B.Lp.Count

@@ -169,6 +169,7 @@ dev/tools/monitor-cpu.cmd
 dev/tests/test_twinbe_metrics.py
 dev/tests/test-runtime-pin.ps1
 dev/tests/test-twinbe-counters.ps1
+dev/tests/test-twinbe-monitor.ps1
 dev/tests/test-twinbe-verify.ps1
 dev/tests/test-twinbe-record.ps1
 dev/tests/test-twinbe-refresh.ps1

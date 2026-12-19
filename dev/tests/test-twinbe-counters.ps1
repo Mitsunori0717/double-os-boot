@@ -63,6 +63,15 @@ $result = Measure-EdgeBoxCpuSample $a (Read-CounterRows $rows) @plan
 $s = $result.Stat[20]
 Check-Counter ($result.Complete -and $s.Total -eq 4.25 -and $s.Hv -eq 4.25 -and $s.Win -eq 0 -and $s.Vm -eq 0) 'HV-only time on an idle guest LP'
 
+# Do not report a VM crossing for a difference smaller than the sampling skew.
+$early = New-CounterRows 0
+$late = New-CounterRows 1
+$early.Root[0].Timestamp_Sys100NS += 200000
+$late.Root[0].Timestamp_Sys100NS += 200000
+$late.Lp[0] = New-CounterRow 'Hv LP 0' 1 9 1
+$result = Measure-EdgeBoxCpuSample (Read-CounterRows $early) (Read-CounterRows $late) @plan
+Check-Counter ($result.Complete -and $result.Stat[0].Skew -eq 2 -and $result.Stat[0].Vm -eq 0) 'skew within the root window bound'
+
 # With all LPs visible, 5% crossing each way cancels in an aggregate comparison.
 $before = New-CounterRows 0
 $after = New-CounterRows 1

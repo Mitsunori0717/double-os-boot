@@ -28,33 +28,52 @@ $ErrorActionPreference = 'Stop'
     $null = New-Item -ItemType Directory -Path $fixture
     try {
         $files = @('cpu-partition.ps1','cpu-tool.psm1','cpu-monitor.ps1')
-        $kits = @{'131'=@{}; '132'=@{}; 'current'=@{}}
-        foreach ($version in $kits.Keys) {
+        $pinned = Get-CpuKitHashes
+        $versions = @('131','132','131-monitor-135','132-monitor-135','131-monitor','132-monitor')
+        Check-KitFixture ($pinned.Count -eq 7) 'expected six supported upgrades and the current kit'
+        # Simulate each unique published payload with a small text fixture.
+        $kits = @{}
+        foreach ($version in $pinned.Keys) {
             $dir = Join-Path $fixture $version
             $null = New-Item -ItemType Directory -Path $dir
+            $kits[$version] = @{}
             foreach ($file in $files) {
                 $path = Join-Path $dir $file
-                # Exercise the case where two versions have a file in common.
-                $label = if ($version -eq 'current' -and $file -eq 'cpu-tool.psm1') { '132' } else { $version }
-                [IO.File]::WriteAllText($path,"# $label $file")
+                [IO.File]::WriteAllText($path,('# ' + $pinned[$version][$file]))
                 $kits[$version][$file] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
             }
         }
         $src = Join-Path $fixture 'current'
         Check-KitFixture ((Get-CpuKitVersion $src $kits) -eq 'current') 'recognize the incoming kit'
-        foreach ($version in @('131','132')) {
+        foreach ($base in @('131','132')) {
+            foreach ($name in @('cpu-partition.ps1','cpu-tool.psm1')) {
+                Check-KitFixture ($kits["$base-monitor-135"][$name] -eq $kits[$base][$name]) 'PR 135 changes only the monitor'
+                Check-KitFixture ($kits["$base-monitor"][$name] -eq $kits[$base][$name]) 'standalone monitor keeps the original scripts'
+            }
+            Check-KitFixture ($pinned["$base-monitor-135"]['cpu-monitor.ps1'] -eq '597d9e7f8b9e63b2221ee6538c7600179b5173d722272baa1e3003b5b8df3291') 'recognize the PR 135 monitor'
+            Check-KitFixture ($kits["$base-monitor"]['cpu-monitor.ps1'] -eq $kits.current['cpu-monitor.ps1']) 'recognize the new monitor'
+            $dst = Join-Path $fixture $base
+            $monitor = Join-Path $dst 'cpu-monitor.ps1'
+            $original = [IO.File]::ReadAllBytes($monitor)
+            $other = if ($base -eq '131') { '132' } else { '131' }
+            [IO.File]::Copy((Join-Path $fixture "$other\cpu-monitor.ps1"),$monitor,$true)
+            Expect-KitRejection { Get-CpuKitVersion $dst $kits } 'reject a mix of original 131 and 132 scripts'
+            [IO.File]::WriteAllBytes($monitor,$original)
+        }
+
+        foreach ($version in $versions) {
             $dst = Join-Path $fixture $version
             $bak = Join-Path $fixture "backup-$version"
             $null = New-Item -ItemType Directory -Path $bak
             $config = Join-Path $dst 'cpu-partition.json'
             [IO.File]::WriteAllText($config,'{"fixture":true}')
             $configHash = (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash
-            Check-KitFixture ((Get-CpuKitVersion $dst $kits) -eq $version) "recognize PR $version"
+            Check-KitFixture ((Get-CpuKitVersion $dst $kits) -eq $version) "recognize $version"
             Expect-KitRejection { Install-CpuKitFiles $dst $src $bak $kits 'current' } 'refuse reversed versions'
-            Expect-KitRejection { Install-CpuKitFiles $src $dst $bak $kits 'current' } 'detect changed destination'
+            Expect-KitRejection { Install-CpuKitFiles $src $dst $bak $kits 'current' } 'detect a changed destination after preflight'
 
-            $installed = Join-Path $dst 'cpu-monitor.ps1'
-            $incoming = Join-Path $src 'cpu-monitor.ps1'
+            $installed = Join-Path $dst 'cpu-tool.psm1'
+            $incoming = Join-Path $src 'cpu-tool.psm1'
             $originalBytes = [IO.File]::ReadAllBytes($installed)
             $newBytes = [IO.File]::ReadAllBytes($incoming)
             [IO.File]::Delete($installed)
@@ -72,24 +91,31 @@ $ErrorActionPreference = 'Stop'
             Check-KitFixture ((Get-CpuKitVersion $dst $kits) -eq $version) 'rejected source changed installed files'
             [IO.File]::WriteAllBytes($incoming,$newBytes)
 
-            # A collision on the last file forces rollback of the other two.
+            # A collision on the last file forces rollback of the earlier replacements.
             $blocked = Join-Path $fixture "blocked-$version"
             $null = New-Item -ItemType Directory -Path $blocked
             [IO.File]::WriteAllText((Join-Path $blocked 'cpu-tool.psm1'),'preexisting')
             Expect-KitRejection { Install-CpuKitFiles $src $dst $blocked $kits $version } 'collision'
             Check-KitFixture ((Get-CpuKitVersion $dst $kits) -eq $version) 'restore after partial file replacement'
             Check-KitFixture ([IO.File]::ReadAllText((Join-Path $blocked 'cpu-tool.psm1')) -eq 'preexisting') 'existing backup was overwritten'
-            Check-KitFixture (Test-Path -LiteralPath (Join-Path $blocked 'cpu-monitor.ps1.rejected')) 'rollback did not run'
+            Check-KitFixture (Test-Path -LiteralPath (Join-Path $blocked 'cpu-partition.ps1.rejected')) 'rollback did not run'
 
+            # Identical files must be backed up without staging replacements.
+            foreach ($file in $files) {
+                if ($kits[$version][$file] -eq $kits.current[$file]) {
+                    [IO.File]::WriteAllText((Join-Path $bak ($file + '.new')),'preexisting')
+                }
+            }
             Install-CpuKitFiles $src $dst $bak $kits $version
             Check-KitFixture ((Get-CpuKitVersion $dst $kits) -eq 'current') 'installed files must match the new kit'
             Check-KitFixture ((Get-CpuKitVersion $bak $kits) -eq $version) 'backup must match the old kit'
             Check-KitFixture ((Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash -eq $configHash) 'unrelated configuration must survive'
             $again = Join-Path $fixture "repeat-$version"
             $null = New-Item -ItemType Directory -Path $again
+            Expect-KitRejection { Install-CpuKitFiles $src $dst $again $kits $version } 'reject stale version on repeat'
             Install-CpuKitFiles $src $dst $again $kits 'current'
             Check-KitFixture (@(Get-ChildItem -LiteralPath $again -Force).Count -eq 0) 'current kit should not be replaced'
-            Write-Host "PASS: PR $version rejection, upgrade, rollback, backup, configuration preservation and repeat"
+            Write-Host "PASS: $version rejection, upgrade, rollback, backup, configuration preservation and repeat"
         }
 
         # Only the test copy normalizes worktree CRLF to ZIP LF. Preserve the UTF-8 BOM.
@@ -100,7 +126,7 @@ $ErrorActionPreference = 'Stop'
             $text = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes((Join-Path $cpuDir $file)))
             [IO.File]::WriteAllBytes((Join-Path $zip $file),[Text.Encoding]::UTF8.GetBytes($text.Replace("`r`n","`n")))
         }
-        Check-KitFixture ((Get-CpuKitVersion $zip (Get-CpuKitHashes)) -eq 'current') 'update current CPU hashes for the ZIP files'
+        Check-KitFixture ((Get-CpuKitVersion $zip $pinned) -eq 'current') 'update current CPU hashes for the ZIP files'
         Write-Host 'PASS: current ZIP payload hashes'
     } finally {
         Remove-Item -LiteralPath $fixture -Recurse -Force
