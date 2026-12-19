@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    Offline CPU-only maintenance for an existing, running full plan (PR 131 to PR 132).
+    Offline CPU-only maintenance for a running full plan (PR 131 or PR 132, with or without the monitor update).
     Use an elevated Windows PowerShell session. No downloads, boot changes or VM operations.
     Inputs are local identities, never credentials. Keep the backup and log private.
 #>
@@ -20,24 +20,24 @@ function Assert-KitPath([string]$Path) {
     }
 }
 
-function Get-CpuKitVersion([string]$Directory,[hashtable]$Old,[hashtable]$New) {
-    $isOld = $true
-    $isNew = $true
-    foreach ($name in $New.Keys) {
+function Get-CpuKitVersion([string]$Directory,[hashtable]$Kits) {
+    $versions = @($Kits.Keys)
+    foreach ($name in $Kits['current'].Keys) {
         $file = Join-Path $Directory $name
         Assert-KitPath $file
         $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash
-        if ($hash -ne $Old[$name]) { $isOld = $false }
-        if ($hash -ne $New[$name]) { $isNew = $false }
-        if (-not ($isOld -or $isNew)) { throw "Unknown or mixed CPU files at $file. Preserve local changes." }
+        $versions = @($versions | Where-Object { $Kits[$_][$name] -eq $hash })
+        if (-not $versions.Count) { throw "Unknown or mixed CPU files at $file. Preserve local changes." }
     }
-    if ($isNew) { return '132' }
-    return '131'
+    if ($versions.Count -ne 1) { throw 'Ambiguous CPU kit version.' }
+    return $versions[0]
 }
 
-function Install-CpuKitFiles([string]$Source,[string]$Destination,[string]$Backup,[hashtable]$Old,[hashtable]$New) {
-    if ((Get-CpuKitVersion $Source $Old $New) -ne '132' -or
-        (Get-CpuKitVersion $Destination $Old $New) -ne '131') { throw 'Expected source 132 and destination 131.' }
+function Install-CpuKitFiles([string]$Source,[string]$Destination,[string]$Backup,[hashtable]$Kits,[string]$Version) {
+    if ($Version -notin '131','131-monitor','132' -or (Get-CpuKitVersion $Source $Kits) -ne 'current' -or
+        (Get-CpuKitVersion $Destination $Kits) -ne $Version) { throw 'Expected current source and unchanged destination 131, 131-monitor or 132.' }
+    $Old = $Kits[$Version]
+    $New = $Kits['current']
     Assert-KitPath $Backup
     $changed = @()
     try {
@@ -47,14 +47,19 @@ function Install-CpuKitFiles([string]$Source,[string]$Destination,[string]$Backu
             $saved = Join-Path $Backup $name
             $stage = Join-Path $Backup ($name + '.new')
             if (Test-Path -LiteralPath $saved) { throw "Backup exists: $saved" }
+            if ($Old[$name] -eq $New[$name]) {
+                # Keep a complete, verifiable backup without replacing identical files.
+                [IO.File]::Copy($target,$saved,$false)
+                continue
+            }
             [IO.File]::Copy($inputPath,$stage,$false)
             if ((Get-FileHash -LiteralPath $stage).Hash -ne $New[$name] -or
                 (Get-FileHash -LiteralPath $target).Hash -ne $Old[$name]) { throw "File changed: $name" }
             [IO.File]::Replace($stage,$target,$saved)
             $changed += $name
         }
-        if ((Get-CpuKitVersion $Destination $Old $New) -ne '132' -or
-            (Get-CpuKitVersion $Backup $Old $New) -ne '131') { throw 'Replacement verification failed.' }
+        if ((Get-CpuKitVersion $Destination $Kits) -ne 'current' -or
+            (Get-CpuKitVersion $Backup $Kits) -ne $Version) { throw 'Replacement verification failed.' }
     } catch {
         $reason = $_.Exception.Message
         foreach ($name in $changed) {
@@ -90,11 +95,16 @@ $old = @{
     'cpu-tool.psm1'='3f6c2d0bf52a4f86f86c38b0a8c672c15a56a8168d62f39ddb553f88d9c052e7'
     'cpu-monitor.ps1'='1c8551f3b89a06616ec8b4262045c76f53c9fa0d7061db479f24c2f43376fcdb'
 }
-$new = @{
+$previous = @{
     'cpu-partition.ps1'='586da2edd80874e41d5eb4fcd769e64dc2fbdeb8b879dddfb285532f271a9582'
     'cpu-tool.psm1'='baff2b9f518f3bc818e6d383a8409af53a89178a6b8bd299f73524df51ee3be4'
     'cpu-monitor.ps1'='a079afb70806a5145af1f282303918ee237a0fac92cdde0cb1568afa8ee36c24'
 }
+$current = $previous.Clone()
+$current['cpu-monitor.ps1'] = '597d9e7f8b9e63b2221ee6538c7600179b5173d722272baa1e3003b5b8df3291'
+$oldWithMonitor = $old.Clone()
+$oldWithMonitor['cpu-monitor.ps1'] = $current['cpu-monitor.ps1']
+$kits = @{ '131'=$old; '131-monitor'=$oldWithMonitor; '132'=$previous; 'current'=$current }
 $dir = 'C:\double-os-boot\console\windows-cpu-partition'
 $source = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\console\windows-cpu-partition'))
 $main = Join-Path $dir 'cpu-partition.ps1'
@@ -113,12 +123,12 @@ Write-Host "Report: $logPath"
 $lock = $null
 try {
     Write-KitEvent 'host' $address
-    if ((Get-CpuKitVersion $source $old $new) -ne '132') { throw 'Expected the PR 132 CPU payload.' }
-    $version = Get-CpuKitVersion $dir $old $new
+    if ((Get-CpuKitVersion $source $kits) -ne 'current') { throw 'Expected the current CPU payload.' }
+    $version = Get-CpuKitVersion $dir $kits
     Write-KitEvent 'installed' $version
     Import-Module $module -Force -ErrorAction Stop
     $lock = Enter-EdgeBoxCpuPlanLock
-    if ((Get-CpuKitVersion $dir $old $new) -ne $version) { throw 'Installed files changed.' }
+    if ((Get-CpuKitVersion $dir $kits) -ne $version) { throw 'Installed files changed.' }
     Assert-KitPath $planPath
     $plan = Get-Content -LiteralPath $planPath -Raw -Encoding UTF8 | ConvertFrom-Json
     $boot = Get-EdgeBoxCpuHostBootId
@@ -150,11 +160,11 @@ try {
     }
     Write-KitEvent 'backup' $case
     if ((Assert-KitTarget $ExpectedComputerName $AllowedIPv4) -ne $address) { throw 'Host address changed.' }
-    if ($version -eq '131') {
-        Install-CpuKitFiles $source $dir $case $old $new
-        Write-KitEvent 'updated' 'CPU scripts only, PR 132'
+    if ($version -ne 'current') {
+        Install-CpuKitFiles $source $dir $case $kits $version
+        Write-KitEvent 'updated' "CPU scripts from $version to current"
     }
-    if ((Get-CpuKitVersion $dir $old $new) -ne '132') { throw 'Cannot verify installed CPU scripts.' }
+    if ((Get-CpuKitVersion $dir $kits) -ne 'current') { throw 'Cannot verify installed CPU scripts.' }
     # Nested invocation uses the same thread and re-enters the named mutex.
     Import-Module $module -Force -ErrorAction Stop
     $global:LASTEXITCODE = 1

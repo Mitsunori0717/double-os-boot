@@ -5,8 +5,7 @@
 .DESCRIPTION
     ハイパーバイザーの性能カウンターを毎秒読み、論理 CPU ごとに
         Edge Box の実行 (緑) / Windows の実行 (青)
-    を積み上げ棒で描きます (ハイパーバイザー内部の時間は Windows の実行に含めて表示します)。タスクマネージャーでは Edge Box の分が「vmmem」という
-    1 つのプロセスにしか見えませんが、ここではコア単位で分かります。
+    を積み上げ棒で描きます。Hyper-V 自身の処理時間は棒・使用率に含みません。
     枠の色は CPU 割り当ての計画 (青 = Windows 用 / 緑 = Edge Box 用) です。
 
     最小化してしまっておけます (最小化中は測定を休みます)。
@@ -219,8 +218,7 @@ function Get-Plan {
     return [pscustomobject]@{ Host = $h; Guest = $g; Mode = $mode }
 }
 
-# ハイパーバイザーの性能カウンター (-Verify と同じ考え方)
-#   LP の Guest = ルート VP (Windows 自身) + Edge Box の VP なので、同番号のルート VP を引いて Edge Box 分を出す
+# ハイパーバイザーの性能カウンター
 $script:lpName = $null; $script:rvName = $null
 $lpCls = Get-CimClass -ClassName "Win32_PerfRawData_*HyperVHypervisorLogicalProcessor" -ErrorAction SilentlyContinue | Select-Object -First 1
 $rvCls = Get-CimClass -ClassName "Win32_PerfRawData_*HyperVHypervisorRootVirtualProcessor" -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -237,12 +235,16 @@ function Get-VpCounterMap([string]$ClassName, [string]$Name) {
     if (-not $ClassName) { return $map }
     foreach ($x in @(Get-CimInstance -ClassName $ClassName -ErrorAction SilentlyContinue)) {
         $n = [string]$x.Name
-        if ($n -like ($Name + ":*")) { $map[$n] = $x }
-        elseif ($n -and $n -ne "_Total" -and $n -match ':') { $script:OtherVpCount++ }   # 他の登録 (別の VM) の実行単位
+        if ($n -match '^(.+):[^:]+$' -and $Matches[1] -eq $Name) {
+            if ($map.ContainsKey($n)) { $script:OtherVpCount++ }
+            $map[$n] = $x
+        }
+        elseif ($n -and $n -ne "_Total") { $script:OtherVpCount++ }   # 他の登録 (別の VM) の実行単位
     }
     return $map
 }
-Import-Module (Join-Path $PSScriptRoot 'cpu-tool.psm1') -ErrorAction Stop
+$cpuTool = Import-Module (Join-Path $PSScriptRoot 'cpu-tool.psm1') -PassThru -ErrorAction Stop
+$script:HasFullAudit = $cpuTool.ExportedFunctions.ContainsKey('Test-EdgeBoxFullStatus')
 $script:CpuBootId = try { Get-EdgeBoxCpuHostBootId } catch { '' }
 # 現在の起動・計画に一致する直近の記録のみを扱う。
 function Test-FullBound {
@@ -250,8 +252,12 @@ function Test-FullBound {
         if (-not $script:Plan -or $script:Plan.Mode -ne "full") { return $false }
         if (-not (Test-Path $FullFile)) { return $false }
         $fs = Get-Content $FullFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        # PowerShell 7 は JSON の UTC 文字列を DateTime にする。再解析時も UTC を保つ。
+        if ($fs.AtUtc -is [datetime]) { $fs.AtUtc = $fs.AtUtc.ToUniversalTime().ToString('o') }
         $planNow = Get-Content -LiteralPath $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($planNow.VMName -ne $VMName -or ($script:Plan.Host -join ',') -ne ($planNow.HostLps -join ',') -or
+        if ($fs.VMState -ne 'Running' -or $script:Mem.VmState -ne 'Running' -or
+            $planNow.VMId -ne $script:Mem.VmId -or $script:Mem.VcpuCount -ne $script:Plan.Guest.Count -or
+            $planNow.VMName -ne $VMName -or ($script:Plan.Host -join ',') -ne ($planNow.HostLps -join ',') -or
             ($script:Plan.Guest -join ',') -ne ($planNow.GuestLps -join ',')) { return $false }
         return (Test-EdgeBoxFullStatus $fs $planNow $script:CpuBootId)
     } catch { return $false }
@@ -262,15 +268,108 @@ function Get-CounterMap($ClassName) {
     if (-not $ClassName) { return $map }
     foreach ($x in @(Get-CimInstance -ClassName $ClassName -ErrorAction SilentlyContinue)) {
         if ($x.Name -notmatch '(\d+)\s*$') { continue }
+        if ($map.ContainsKey([int]$Matches[1])) { return @{} }
         $map[[int]$Matches[1]] = $x
     }
     return $map
 }
 function Get-DeltaPct($A, $B, [string]$Prop) {
-    if (-not $A -or -not $B) { return 0.0 }
+    if ($null -eq $A.$Prop -or $null -eq $B.$Prop -or $null -eq $A.Timestamp_Sys100NS -or
+        $null -eq $B.Timestamp_Sys100NS -or $B.Timestamp_Sys100NS -le $A.Timestamp_Sys100NS -or
+        $B.$Prop -lt $A.$Prop) { return $null }
     $dt = [double]($B.Timestamp_Sys100NS - $A.Timestamp_Sys100NS)
-    if ($dt -le 0) { return 0.0 }
-    return [Math]::Max(0.0, [Math]::Min(100.0, 100.0 * ($B.$Prop - $A.$Prop) / $dt))
+    return [Math]::Min(100.0, 100.0 * ($B.$Prop - $A.$Prop) / $dt)
+}
+
+# 同じ番号の LP とルート VP だけを比較する。LP の GuestRunTime は Hyper-V 自身の時間を含まない。
+# 2 種類のカウンターを別々に読むため、ルートの測定区間からはみ出した時間だけで
+# 説明できる差は Edge Box の実行とは判定しない。別の LP への振り分けは行わない。
+function Measure-LpLoad($A, $B, $RootA, $RootB, [bool]$NoRoot, [bool]$SingleVm) {
+    $guest = Get-DeltaPct $A $B 'PercentGuestRunTime'
+    if ($null -eq $guest) { return $null }
+    if ($NoRoot) {
+        if (-not $SingleVm) { return $null }
+        return @{ Win = 0.0; Vm = $guest }
+    }
+    $root = Get-DeltaPct $RootA $RootB 'PercentGuestRunTime'
+    if ($null -eq $root -or $RootA.Timestamp_Sys100NS -ge $B.Timestamp_Sys100NS -or
+        $RootB.Timestamp_Sys100NS -le $A.Timestamp_Sys100NS) { return $null }
+
+    $win = [Math]::Min($guest, $root)
+    $vm = 0.0
+    if ($SingleVm -and $guest -gt $win) {
+        $before = [Math]::Max(0.0, [double]$RootA.Timestamp_Sys100NS - [double]$A.Timestamp_Sys100NS)
+        $after = [Math]::Max(0.0, [double]$B.Timestamp_Sys100NS - [double]$RootB.Timestamp_Sys100NS)
+        $rootMax = 100.0 * ([double]($RootB.PercentGuestRunTime - $RootA.PercentGuestRunTime) + $before + $after) /
+            ($B.Timestamp_Sys100NS - $A.Timestamp_Sys100NS)
+        if ($guest -gt $rootMax) { $vm = $guest - $win }
+    }
+    return @{ Win = $win; Vm = $vm }
+}
+
+function Get-VpTotal($Previous, $Current) {
+    if (-not $Current.Count -or $Previous.Count -ne $Current.Count) { return $null }
+    $sum = 0.0
+    foreach ($k in $Current.Keys) {
+        $value = Get-DeltaPct $Previous[$k] $Current[$k] 'PercentGuestRunTime'
+        if ($null -eq $value) { return $null }
+        $sum += $value
+    }
+    return $sum
+}
+
+function Measure-CpuLoad($Previous, $Current, $Plan, [int]$Visible) {
+    $lp = $Current.Lp; $rv = $Current.Rv
+    $vmTotal = Get-VpTotal $Previous.Vp $Current.Vp
+    $rootTotal = Get-VpTotal $Previous.Rv $rv
+    if ($Plan.Guest.Count -and $Current.Vp.Count -ne $Plan.Guest.Count) { $vmTotal = $null }
+    $singleVm = ($null -ne $vmTotal -and -not $Previous.Other -and -not $Current.Other)
+    # ルート VP が無い LP と、カウンターを取得できなかった LP を区別する。
+    $rootsMatch = ($Plan.Mode -eq 'full' -and $Plan.Host.Count -eq $Visible -and
+        $rv.Count -eq $Visible -and $null -ne $rootTotal)
+    foreach ($i in $Plan.Host) {
+        if (-not $rv.ContainsKey([int]$i)) { $rootsMatch = $false }
+    }
+    $stat = @{}
+    $mixed = $false
+    foreach ($i in $lp.Keys) {
+        $noRoot = ($rootsMatch -and $Plan.Guest -contains $i -and -not $rv.ContainsKey($i))
+        $usage = Measure-LpLoad $Previous.Lp[$i] $lp[$i] $Previous.Rv[$i] $rv[$i] $noRoot $singleVm
+        if ($null -eq $usage) { continue }
+        $stat[$i] = $usage
+        if (($Plan.Host -contains $i -and $usage.Vm -gt 1.0) -or
+            ($Plan.Guest -contains $i -and $usage.Win -gt 1.0)) { $mixed = $true }
+    }
+    $complete = ($stat.Count -eq $lp.Count -and $rv.Count -eq $Visible -and $null -ne $rootTotal -and $singleVm)
+    if ($Plan.Mode -eq 'full' -and $lp.Count -ne ($Plan.Host.Count + $Plan.Guest.Count)) { $complete = $false }
+    foreach ($i in @($Plan.Host) + @($Plan.Guest)) {
+        if (-not $stat.ContainsKey([int]$i)) { $complete = $false }
+    }
+    if ($rv.Count -ne $Visible) { $rootTotal = $null }
+    return @{
+        Stat = $stat; VmTotal = $vmTotal; RootTotal = $rootTotal; Complete = $complete
+        RootsMatch = $rootsMatch; Mixed = $mixed
+    }
+}
+
+function Reset-CpuSample {
+    $script:Previous = $null
+    $script:Stat = @{}
+    $script:VmTotal = $null
+    $script:RootTotal = $null
+    $script:Load = $null
+}
+
+function Get-MonitorStatus {
+    if (-not $script:Load) { return '測定待ち' }
+    if ($script:Load.Mixed) { return '割り当て外の負荷あり (推定)' }
+    if ($script:OtherVpCount) { return '他の VM あり・内訳未確認' }
+    if (-not $script:Load.Complete) { return '計測データ不足・分離未確認' }
+    if ($script:Plan.Mode -ne 'full') { return '負荷推定・完全分離の検査なし' }
+    if (-not $script:Load.RootsMatch) { return 'Windows の CPU 数・配置を確認' }
+    if (-not $script:HasFullAudit) { return '監査機能のない旧版・分離未確認' }
+    if (Test-FullBound) { return '直近の分離検査 OK' }
+    return '分離未確認・検査記録を確認'
 }
 
 # ============================================================ 状態
@@ -278,25 +377,7 @@ function Get-DeltaPct($A, $B, [string]$Prop) {
 $script:Cores  = @(Get-Cores)
 $script:Plan   = Get-Plan
 $script:Hybrid = (@($script:Cores | Where-Object { $_.Kind -eq "E" }).Count -gt 0)
-$script:Stat   = @{}            # 論理 CPU 番号 → @{ Vm; Win; Hv; G (LP の guest 合計) }
-$script:prevLp = $null
-$script:prevRv = $null
-$script:prevVp = $null
-# 分離の判定 (VP 合計と LP 合計の突き合わせ)。
-# カウンターの種類ごとに読み取り時刻が数十 ms ずれるため、1 秒ごとの差には ± の揺れが出る。
-# 揺れは連続する区間で打ち消し合う (前の区間の端の分が次の区間で戻る) ので、符号付きのまま
-# 直近 60 秒分を足し合わせてから 0 で切る。真の漏れだけが残る
-$script:VmTotal = 0.0; $script:RootTotal = 0.0; $script:VpOk = $false
-$script:LeakVmHist = @(); $script:LeakWinHist = @()
-$script:LeakWindow = 60
-$script:LeakVm = 0.0; $script:LeakWin = 0.0
-$script:LeakVmRaw = 0.0; $script:LeakWinRaw = 0.0
-# 2 つの帳簿の読み取り時刻のずれは 60 秒の足し合わせでも完全には消えず、0.1% 程度の見かけの値が残ることがある。
-# この値以下は測定のゆらぎとみなして 0.0 にする。真の漏れは桁が違う (固定が外れると数 % 出る) ので隠れない。
-# 判定 (△ 混ざっています) は従来どおり 0.5% 超
-$script:LeakDeadband = 0.3
-$script:WinStructOk = $false   # Windows 側の実行単位が Edge Box 用 CPU に 1 つも無く、他の登録 (別の VM) も無い
-$script:VmStructOk  = $false   # Edge Box が Edge Box 用 CPU に固定済み
+Reset-CpuSample
 $script:OtherVpCount = 0
 $script:Mem    = @{ TotalGB = 0.0; WinGB = 0.0; VmGB = 0.0; FreeGB = 0.0; VmAssignedGB = 0.0; VmState = "?"
                     WinCommitPct = 0.0; WinPagesPerSec = 0.0                    # Windows のメモリ負荷 (コミット率・ページング)
@@ -313,100 +394,18 @@ $script:SelfCpu = $null; $script:SelfAt = $null; $script:SelfPct = -1.0
 function Sample {
     $script:TickNo++
     if ($script:lpName) {
-        # LP と Edge Box の VP は続けて読む (2 つの帳簿の読み取り時刻のずれを最小にする)。ルート側はその後
+        # LP とルート VP は続けて読み、差し引く区間のずれを小さくする。
         $lp = Get-CounterMap $script:lpName
-        $vp = Get-VpCounterMap $script:vpName $VMName
         $rv = Get-CounterMap $script:rvName
-        # Edge Box の再起動などで VP の帳簿がリセット (減少・入れ替わり) した区間は、突き合わせに使わない
-        $reset = $false
-        if ($script:prevVp) {
-            $pk = (@($script:prevVp.Keys) | Sort-Object) -join ","; $ck = (@($vp.Keys) | Sort-Object) -join ","
-            if ($pk -ne $ck) { $reset = $true }
-            else { foreach ($k in @($vp.Keys)) { if ([double]$vp[$k].PercentGuestRunTime -lt [double]$script:prevVp[$k].PercentGuestRunTime) { $reset = $true } } }
+        $vp = Get-VpCounterMap $script:vpName $VMName
+        $current = @{ Lp = $lp; Rv = $rv; Vp = $vp; Other = $script:OtherVpCount }
+        if ($script:Previous) {
+            $script:Load = Measure-CpuLoad $script:Previous $current $script:Plan ([Environment]::ProcessorCount)
+            $script:Stat = $script:Load.Stat
+            $script:RootTotal = $script:Load.RootTotal
+            $script:VmTotal = $script:Load.VmTotal
         }
-        if ($script:prevLp) {
-            $new = @{}
-            foreach ($i in @($lp.Keys)) {
-                $a = $script:prevLp[$i]; $b = $lp[$i]
-                $guest = Get-DeltaPct $a $b "PercentGuestRunTime"
-                $total = Get-DeltaPct $a $b "PercentTotalRunTime"
-                $win = 0.0
-                if ($rv.ContainsKey($i) -and $script:prevRv -and $script:prevRv.ContainsKey($i)) {
-                    $win = Get-DeltaPct $script:prevRv[$i] $rv[$i] "PercentGuestRunTime"
-                }
-                $new[$i] = @{ Vm = [Math]::Max(0.0, $guest - $win); Win = [Math]::Min($guest, $win); Hv = [Math]::Max(0.0, $total - $guest); G = $guest }
-            }
-            # --- 分離の判定は「合計」で行う ---
-            # LP ごとの「guest − 同じ番号のルート VP」は、ルート VP が LP と 1:1 で固定されていても正確にならない。
-            # LP の帳簿とルート VP の帳簿は別々に読むため読み取り時刻がずれ、毎秒の差を 0 で切ると正の偏りが残り、
-            # 見かけ上の「Edge Box 実行」が出るため。そこで、Edge Box の VP の合計実行時間と Edge Box 用 LP の guest 合計を
-            # 突き合わせる: Edge Box 用 LP には (minroot で) Windows は載れないので、
-            #   Edge Box が Edge Box 用コアの外で動いた量 = Edge Box VP 合計 − Edge Box 用 LP の guest 合計
-            #   Windows が Edge Box 用コアで動いた量     = Edge Box 用 LP の guest 合計 − Edge Box VP 合計
-            $vmTot = 0.0; $rootTot = 0.0; $vpOk = $false
-            if ($script:prevVp -and $vp.Count -gt 0) {
-                foreach ($k in @($vp.Keys)) {
-                    if ($script:prevVp.ContainsKey($k)) { $vmTot += Get-DeltaPct $script:prevVp[$k] $vp[$k] "PercentGuestRunTime"; $vpOk = $true }
-                }
-            }
-            foreach ($i in @($rv.Keys)) {
-                if ($script:prevRv -and $script:prevRv.ContainsKey($i)) { $rootTot += Get-DeltaPct $script:prevRv[$i] $rv[$i] "PercentGuestRunTime" }
-            }
-            $script:VmTotal = $vmTot; $script:RootTotal = $rootTot; $script:VpOk = $vpOk
-            $hostLps = @($script:Plan.Host); $guestLps = @($script:Plan.Guest)
-            if ($hostLps.Count -gt 0 -and $guestLps.Count -gt 0) {
-                # 構造上の確認: Windows 側の実行単位は Windows 用 CPU の分しか無いか / 他の登録 (別の VM) は無いか / Edge Box は固定済みか
-                $rootOnGuest = 0; foreach ($i in @($rv.Keys)) { if ($guestLps -contains [int]$i) { $rootOnGuest++ } }
-                $script:WinStructOk = ($rv.Count -gt 0 -and $rootOnGuest -eq 0 -and $script:OtherVpCount -eq 0)
-                $gOnGuest = 0.0; foreach ($l in $guestLps) { if ($new.ContainsKey([int]$l)) { $gOnGuest += [double]$new[[int]$l].G } }
-                $gOnHost  = 0.0; foreach ($l in $hostLps)  { if ($new.ContainsKey([int]$l)) { $gOnHost  += [double]$new[[int]$l].G } }
-                if ($vpOk) {
-                    $leakVmTot  = $vmTot - $gOnGuest      # Edge Box が Edge Box 用コアの外で動いた量 (LP% の合計。符号付き)
-                    $leakWinTot = $gOnGuest - $vmTot      # Windows (など Edge Box 以外) が Edge Box 用コアで動いた量 (符号付き)
-                } else {
-                    # VP カウンターが無い環境は従来どおり LP ごとの差し引きを合計する
-                    $leakVmTot = 0.0;  foreach ($l in $hostLps)  { if ($new.ContainsKey([int]$l)) { $leakVmTot  += [double]$new[[int]$l].Vm } }
-                    $leakWinTot = 0.0; foreach ($l in $guestLps) { if ($new.ContainsKey([int]$l)) { $leakWinTot += [double]$new[[int]$l].Win } }
-                }
-                # 表示用: LP ごとの色分けは合計に合わせて按分する (合計が 0 なら Windows 用 LP の guest は全部 Windows の実行)
-                $rawVm = 0.0;  foreach ($l in $hostLps)  { if ($new.ContainsKey([int]$l)) { $rawVm  += [double]$new[[int]$l].Vm } }
-                $rawWin = 0.0; foreach ($l in $guestLps) { if ($new.ContainsKey([int]$l)) { $rawWin += [double]$new[[int]$l].Win } }
-                # 直近 60 秒分を符号付きで足してから 0 で切る (読み取り時刻のずれによる揺れは打ち消し合う)
-                # 注意: 配列に数値を足すときは両方を @() で包む (1 要素だとスカラーになり、数値の足し算になってしまう)
-                if (-not $reset) {
-                    $script:LeakVmHist  = @(@($script:LeakVmHist)  + @([double]$leakVmTot)  | Select-Object -Last $script:LeakWindow)
-                    $script:LeakWinHist = @(@($script:LeakWinHist) + @([double]$leakWinTot) | Select-Object -Last $script:LeakWindow)
-                }
-                $n = [Math]::Max(1, $script:LeakVmHist.Count)
-                $script:LeakVm  = [Math]::Max(0.0, [double](($script:LeakVmHist  | Measure-Object -Sum).Sum) / $n / $hostLps.Count)
-                $script:LeakWin = [Math]::Max(0.0, [double](($script:LeakWinHist | Measure-Object -Sum).Sum) / $n / $guestLps.Count)
-                $script:LeakVmRaw = $script:LeakVm; $script:LeakWinRaw = $script:LeakWin
-                # ゆらぎの上限以下は 0.0 にする (帳簿の読み取り時刻のずれによる見かけの値)
-                if ($script:LeakVm  -le $script:LeakDeadband) { $script:LeakVm  = 0.0 }
-                if ($script:LeakWin -le $script:LeakDeadband) { $script:LeakWin = 0.0 }
-                # 表示用: LP ごとの色分けは、この 60 秒平均の漏れ量に合わせて按分する (漏れ 0 なら Windows 用 LP の guest は全部 Windows)
-                $leakVmNow  = $script:LeakVm  * $hostLps.Count
-                $leakWinNow = $script:LeakWin * $guestLps.Count
-                $fVm  = if ($rawVm  -gt 0) { [Math]::Min(1.0, $leakVmNow  / $rawVm) }  else { 0.0 }
-                $fWin = if ($rawWin -gt 0) { [Math]::Min(1.0, $leakWinNow / $rawWin) } else { 0.0 }
-                foreach ($l in $hostLps) {
-                    if (-not $new.ContainsKey([int]$l)) { continue }
-                    $e = $new[[int]$l]; $v = [double]$e.Vm * $fVm
-                    if ($rawVm -le 0 -and $leakVmNow -gt 0) { $v = $leakVmNow / $hostLps.Count }
-                    $e.Vm = $v; $e.Win = [Math]::Max(0.0, [double]$e.G - $v)
-                }
-                foreach ($l in $guestLps) {
-                    if (-not $new.ContainsKey([int]$l)) { continue }
-                    $e = $new[[int]$l]; $w = [double]$e.Win * $fWin
-                    if ($rawWin -le 0 -and $leakWinNow -gt 0) { $w = $leakWinNow / $guestLps.Count }
-                    $e.Win = $w; $e.Vm = [Math]::Max(0.0, [double]$e.G - $w)
-                }
-            }
-            $script:Stat = $new
-        }
-        $script:prevLp = $lp
-        $script:prevRv = $rv
-        $script:prevVp = $vp
+        $script:Previous = $current
     }
     # メモリ: PC 全体 = Windows 使用中 + Edge Box 使用中 (vmmem の実メモリ) + 空き
     try {
@@ -434,6 +433,8 @@ function Sample {
         try {
             $vm = Get-VM -Name $VMName -ErrorAction Stop
             $script:Mem.VmState = [string]$vm.State
+            $script:Mem.VmId = [string]$vm.Id
+            $script:Mem.VcpuCount = [int]$vm.ProcessorCount
             $asg = [double]$vm.MemoryAssigned / 1GB
             if ($asg -le 0) { try { $asg = [double](Get-VMMemory -VMName $VMName -ErrorAction Stop).Startup / 1GB } catch { } }
             $script:Mem.VmAssignedGB = $asg
@@ -478,7 +479,7 @@ function Get-Avg($Lps, [string]$Key) {
 # ============================================================ 描画
 
 # 色: 青 = Windows / 緑 = Edge Box。背景は灰色 (#616061)。棒の空き部分は背景より一段濃くする。
-# ハイパーバイザー内部の時間は別の色にせず、Windows の実行 (青) に含めて描く
+# Hyper-V 自身の実行時間は表示対象外。
 $ColWin  = [CoreUi.Theme]::Win
 $ColVm   = [CoreUi.Theme]::Edge
 $ColFree = [CoreUi.Theme]::Inset
@@ -560,10 +561,10 @@ function Draw-LpGrid($g, [int]$x, [int]$y, [int]$w, [int]$h, [string]$title, $on
     foreach ($e in $lps) {
         $r = [int][Math]::Floor($i / $cols); $ci = $i % $cols; $i++
         $sx = $x + $ci * $slotW; $sy = $y + $r * $rowH
-        $vm = 0.0; $win = 0.0; $hv = 0.0
+        $vm = 0.0; $win = 0.0
         $st = $script:Stat[[int]$e.Lp]
-        if ($st) { $vm = [double]$st.Vm; $win = [double]$st.Win; $hv = [double]$st.Hv }
-        $total = $vm + $win + $hv
+        if ($st) { $vm = [double]$st.Vm; $win = [double]$st.Win }
+        $total = $vm + $win
         # 上: 番号と種類
         $g.DrawString(("CPU {0}" -f $e.Lp), $FontNum, $BrText, (PointF ($sx + 2) $sy))
         $brKind = if ($e.Kind -eq "P") { $BrP } elseif ($e.Kind -eq "E") { $BrE } else { $BrGray }
@@ -577,9 +578,8 @@ function Draw-LpGrid($g, [int]$x, [int]$y, [int]$w, [int]$h, [string]$title, $on
         if ($script:Plan.Guest -contains $e.Lp) { $pen = $PenGuest } elseif ($script:Plan.Host -contains $e.Lp) { $pen = $PenHost }
         $g.DrawRectangle($pen, (Rect ($bx - 1) ($barTop - 1) ($bw + 2) ($barH + 2)))
         $g.FillRectangle($BrFree, (Rect $bx $barTop $bw $barH))
-        # ハイパーバイザー内部の分は Windows の実行に含めて描く (混ざっている判定は Windows 自身の実行だけで行う)
         $hVm  = [int]($barH * $vm / 100.0)
-        $hWin = [int]($barH * ($win + $hv) / 100.0)
+        $hWin = [int]($barH * $win / 100.0)
         if (($hVm + $hWin) -gt $barH) { $hWin = [Math]::Max(0, $barH - $hVm) }
         $yy = $barTop + $barH
         if ($hVm -gt 0)  { $yy -= $hVm;  $g.FillRectangle($BrVmBar,  (Rect $bx $yy $bw $hVm)) }
@@ -587,7 +587,8 @@ function Draw-LpGrid($g, [int]$x, [int]$y, [int]$w, [int]$h, [string]$title, $on
         # 下: 使用率 (常に表示)。区画に合わない側の使用が 1% を超えていれば赤 (混ざっている印)
         $brPct = $BrText
         if (($side -eq "host" -and $vm -gt 1.0) -or ($side -eq "guest" -and $win -gt 1.0)) { $brPct = $BrBad }
-        $g.DrawString(("{0:N0}%" -f $total), $FontPct, $brPct, (PointF ($sx + 2) ($barTop + $barH + 3)))
+        $pct = if ($st) { "{0:N0}%" -f $total } else { "--" }
+        $g.DrawString($pct, $FontPct, $brPct, (PointF ($sx + 2) ($barTop + $barH + 3)))
         if ($brPct -eq $BrBad) { $g.FillRectangle($BrBadMark, (Rect ($sx + 2) ($barTop + $barH + 17) $bw 2)) }
     }
 }
@@ -601,17 +602,21 @@ function Draw-All($g, [int]$W, [int]$H) {
     # --- 見出し: 平均 ---
     $hostLps = @($script:Plan.Host); $guestLps = @($script:Plan.Guest)
     $allLps = @($script:Stat.Keys)
-    $winAvg = if ($hostLps.Count -gt 0) { $script:RootTotal / $hostLps.Count } else { Get-Avg $allLps "Win" }
-    $vmAvg  = if ($script:VpOk -and $guestLps.Count -gt 0) { $script:VmTotal / $guestLps.Count } elseif ($guestLps.Count -gt 0) { Get-Avg $guestLps "Vm" } else { Get-Avg $allLps "Vm" }
+    $winAvg = if ($null -eq $script:RootTotal) { "--" } elseif ($hostLps.Count -gt 0) {
+        "{0:N0}%" -f ($script:RootTotal / $hostLps.Count)
+    } else { "{0:N0}%" -f (Get-Avg $allLps "Win") }
+    $vmAvg = if ($null -eq $script:VmTotal) { "--" } elseif ($guestLps.Count -gt 0) {
+        "{0:N0}%" -f ($script:VmTotal / $guestLps.Count)
+    } else { "{0:N0}%" -f (Get-Avg $allLps "Vm") }
     if ($hostLps.Count -gt 0) {
-        $l1 = "Windows : 平均 {0:N0}%   (割り当て CPU {1} / {2} スレッド)" -f $winAvg, (ConvertTo-LpRangeText $hostLps), $hostLps.Count
+        $l1 = "Windows : 平均 {0}   (割り当て CPU {1} / {2} スレッド)" -f $winAvg, (ConvertTo-LpRangeText $hostLps), $hostLps.Count
     } else {
-        $l1 = "Windows : 平均 {0:N0}%   (割り当てなし = 全コア)" -f $winAvg
+        $l1 = "Windows : 平均 {0}   (割り当てなし = 全コア)" -f $winAvg
     }
     if ($guestLps.Count -gt 0) {
-        $l2 = "{0} : 平均 {1:N0}%   (割り当て CPU {2} / {3} スレッド)   状態: {4}" -f $VMName, $vmAvg, (ConvertTo-LpRangeText $guestLps), $guestLps.Count, $script:Mem.VmState
+        $l2 = "{0} : 平均 {1}   (割り当て CPU {2} / {3} スレッド)   状態: {4}" -f $VMName, $vmAvg, (ConvertTo-LpRangeText $guestLps), $guestLps.Count, $script:Mem.VmState
     } else {
-        $l2 = "{0} : 平均 {1:N0}%   状態: {2}" -f $VMName, $vmAvg, $script:Mem.VmState
+        $l2 = "{0} : 平均 {1}   状態: {2}" -f $VMName, $vmAvg, $script:Mem.VmState
     }
     $g.DrawString($l1, $FontBody, $BrWinText, (PointF $pad 4))
     $g.DrawString($l2, $FontBody, $BrVmText,  (PointF $pad 22))
@@ -718,23 +723,19 @@ $panel.Add_Paint({
 $panel.Add_Resize({ $panel.Invalidate() })
 
 $timer.Add_Tick({
-    if ($form.WindowState -eq [System.Windows.Forms.FormWindowState]::Minimized) { return }   # しまっている間は休む
-    try { Sample; $script:LastErr = "" } catch { $script:LastErr = $_.Exception.Message }
+    if ($form.WindowState -eq [System.Windows.Forms.FormWindowState]::Minimized) { Reset-CpuSample; return }   # しまっている間は休む
+    try { Sample; $script:LastErr = "" } catch { Reset-CpuSample; $script:LastErr = $_.Exception.Message }
     if ($script:LastErr) { $lblStatus.Text = "エラー: $($script:LastErr)" }
     else {
         $selfTxt = if ($script:SelfPct -ge 0) { "   この画面自身の負荷 {0:N1}%" -f $script:SelfPct } else { "" }
-        $proofText = 'プロセス割り当て・負荷推定'
-        if ($script:Plan.Mode -eq 'full') {
-            $script:VmStructOk = Test-FullBound
-            $proofText = if ($script:VmStructOk -and $script:WinStructOk) { '直近の分離検査 OK' } else { '分離未確認・ログを確認' }
-        }
-        $lblStatus.Text = "更新 " + (Get-Date -Format "HH:mm:ss") + $selfTxt + "   $proofText   (枠の色は計画)"
+        $proofText = Get-MonitorStatus
+        $lblStatus.Text = "更新 " + (Get-Date -Format "HH:mm:ss") + $selfTxt + "   $proofText   (枠は計画・Hyper-V 自身を除く)"
     }
     $panel.Invalidate()
 })
 $cmbIv.Add_SelectedIndexChanged({
     $timer.Interval = @(1000, 2000, 5000)[$cmbIv.SelectedIndex]
-    $script:prevLp = $null; $script:prevRv = $null   # 間隔を変えた直後の 1 回は捨てる
+    Reset-CpuSample   # 間隔を変えた直後の 1 回は捨てる
 })
 $chkTop.Add_CheckedChanged({ $form.TopMost = $chkTop.Checked })
 $form.Add_Shown({
