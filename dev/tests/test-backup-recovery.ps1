@@ -286,7 +286,8 @@ try {
     foreach ($key in 'VMId','VMName','DiskGuid','UniqueId','SerialNumber','Size','LogicalSectorSize') {
         Reset-Fixture
         $source.$key='changed'
-        Run-Step PrepareSwap -Reject $key
+        $expectedLabel = switch ($key) { 'VMId' { '登録 ID' } 'VMName' { '登録名' } default { $key } }
+        Run-Step PrepareSwap -Reject $expectedLabel
     }
     Reset-Fixture
     $script:fault='label'
@@ -329,7 +330,7 @@ try {
     foreach ($errorMode in 'vm-id','vm-generation','duplicate','missing','online','replaceDisk','owned','isolated') {
         Reset-Fixture -Ready
         $script:fault=$errorMode
-        Run-Step CancelSwap -Reject '元 VM|missing|オフライン|接続が変わり|別の VM|隔離試験'
+        Run-Step CancelSwap -Reject '元の EdgeBox|missing|オフライン|接続が変わり|別のシステム|隔離試験'
     }
     foreach ($other in @([pscustomobject]@{Number=3;Size=16384;PartitionStyle='RAW'},
                         [pscustomobject]@{Number=4;Guid='gpt-A'},[pscustomobject]@{Number=5;SerialNumber='original'})) {

@@ -1,7 +1,7 @@
 ﻿
 
 # 色: 青 = Windows / 緑 = Edge Box。背景は灰色 (#616061)。棒の空き部分は背景より一段濃くする。
-# Hyper-V 自身の実行時間は表示対象外。
+# 内部処理は緑に含め、赤い下線は Windows と EdgeBox の実行だけで判定する。
 $ColWin  = [CoreUi.Theme]::Win
 $ColVm   = [CoreUi.Theme]::Edge
 $ColFree = [CoreUi.Theme]::Inset
@@ -40,7 +40,7 @@ function Rect([int]$x, [int]$y, [int]$w, [int]$h) {
 function PointF([double]$x, [double]$y) { return New-Object System.Drawing.PointF -ArgumentList @([float]$x, [float]$y) }
 
 function Draw-Legend($g, [int]$x, [int]$y) {
-    $items = @(@($BrVm, "$VMName の実行"), @($BrWin, "Windows の実行"))
+    $items = @(@($BrVm, "EdgeBox の実行"), @($BrWin, "Windows の実行"))
     foreach ($it in $items) {
         $g.FillRectangle($it[0], (Rect $x $y 12 12))
         $g.DrawString($it[1], $FontSmall, $BrText, (PointF ($x + 16) ($y - 2)))
@@ -86,7 +86,8 @@ function Draw-LpGrid($g, [int]$x, [int]$y, [int]$w, [int]$h, [string]$title, $on
         $vm = 0.0; $win = 0.0
         $st = $script:Stat[[int]$e.Lp]
         if ($st) { $vm = [double]$st.Vm; $win = [double]$st.Win }
-        $total = $vm + $win
+        $green = $vm + [double]$st.Hv
+        $total = $green + $win
         # 上: 番号と種類
         $g.DrawString(("CPU {0}" -f $e.Lp), $FontNum, $BrText, (PointF ($sx + 2) $sy))
         $brKind = if ($e.Kind -eq "P") { $BrP } elseif ($e.Kind -eq "E") { $BrE } else { $BrGray }
@@ -100,7 +101,7 @@ function Draw-LpGrid($g, [int]$x, [int]$y, [int]$w, [int]$h, [string]$title, $on
         if ($script:Plan.Guest -contains $e.Lp) { $pen = $PenGuest } elseif ($script:Plan.Host -contains $e.Lp) { $pen = $PenHost }
         $g.DrawRectangle($pen, (Rect ($bx - 1) ($barTop - 1) ($bw + 2) ($barH + 2)))
         $g.FillRectangle($BrFree, (Rect $bx $barTop $bw $barH))
-        $hVm  = [int]($barH * $vm / 100.0)
+        $hVm  = [int]($barH * $green / 100.0)
         $hWin = [int]($barH * $win / 100.0)
         if (($hVm + $hWin) -gt $barH) { $hWin = [Math]::Max(0, $barH - $hVm) }
         $yy = $barTop + $barH
@@ -109,7 +110,7 @@ function Draw-LpGrid($g, [int]$x, [int]$y, [int]$w, [int]$h, [string]$title, $on
         # 下: 使用率 (常に表示)。区画に合わない側の使用が 1% を超えていれば赤 (混ざっている印)
         $brPct = $BrText
         if (($side -eq "host" -and $vm -gt 1.0) -or ($side -eq "guest" -and $win -gt 1.0)) { $brPct = $BrBad }
-        $pct = if ($st) { "{0:N0}%" -f $total } else { "--" }
+        $pct = if ($st -and -not $st.Partial) { "{0:N0}%" -f $total } else { "--" }
         $g.DrawString($pct, $FontPct, $brPct, (PointF ($sx + 2) ($barTop + $barH + 3)))
         if ($brPct -eq $BrBad) { $g.FillRectangle($BrBadMark, (Rect ($sx + 2) ($barTop + $barH + 17) $bw 2)) }
     }
@@ -124,12 +125,11 @@ function Draw-All($g, [int]$W, [int]$H) {
     # --- 見出し: 平均 ---
     $hostLps = @($script:Plan.Host); $guestLps = @($script:Plan.Guest)
     $allLps = @($script:Stat.Keys)
-    $winAvg = if ($null -eq $script:RootTotal) { "--" } elseif ($hostLps.Count -gt 0) {
-        "{0:N0}%" -f ($script:RootTotal / $script:Load.RootCount)
-    } else { "{0:N0}%" -f (Get-Avg $allLps "Win") }
-    $vmAvg = if ($null -eq $script:VmTotal) { "--" } elseif ($guestLps.Count -gt 0) {
-        "{0:N0}%" -f ($script:VmTotal / $guestLps.Count)
-    } else { "{0:N0}%" -f (Get-Avg $allLps "Vm") }
+    # 見出しは各区画内の同じ色の棒を平均する。欠測をゼロに置き換えない。
+    $win = if ($hostLps.Count) { Get-Avg $hostLps 'Win' } else { Get-Avg $allLps 'Win' }
+    $green = if ($guestLps.Count) { Get-Avg $guestLps 'Vm' } else { Get-Avg $allLps 'Vm' }
+    $winAvg = if ($null -eq $win) { "--" } else { "{0:N0}%" -f $win }
+    $vmAvg = if ($null -eq $green) { "--" } else { "{0:N0}%" -f $green }
     if ($hostLps.Count -gt 0) {
         $l1 = "Windows : 平均 {0}   (割り当て CPU {1} / {2} スレッド)" -f $winAvg, (ConvertTo-LpRangeText $hostLps), $hostLps.Count
         if ($script:Load.RootCount) { $l1 += "   Windows 可視 $($script:Load.RootCount) LP" }
@@ -137,16 +137,16 @@ function Draw-All($g, [int]$W, [int]$H) {
         $l1 = "Windows : 平均 {0}   (割り当てなし = 全コア)" -f $winAvg
     }
     if ($guestLps.Count -gt 0) {
-        $l2 = "{0} : 平均 {1}   (割り当て CPU {2} / {3} スレッド)   状態: {4}" -f $VMName, $vmAvg, (ConvertTo-LpRangeText $guestLps), $guestLps.Count, $script:Mem.VmState
+        $l2 = "EdgeBox : 平均 {0}   (割り当て CPU {1} / {2} スレッド)   状態: {3}" -f $vmAvg, (ConvertTo-LpRangeText $guestLps), $guestLps.Count, $script:Mem.VmState
     } else {
-        $l2 = "{0} : 平均 {1}   状態: {2}" -f $VMName, $vmAvg, $script:Mem.VmState
+        $l2 = "EdgeBox : 平均 {0}   状態: {1}" -f $vmAvg, $script:Mem.VmState
     }
     $g.DrawString($l1, $FontBody, $BrWinText, (PointF $pad 4))
     $g.DrawString($l2, $FontBody, $BrVmText,  (PointF $pad 22))
     Draw-Legend $g ([Math]::Max($pad, $W - 400)) 8
     $top = 46
     if (-not $script:lpName) {
-        $g.DrawString("ハイパーバイザーの性能カウンターが見つかりません (Hyper-V が無効か、カウンターの破損)。", $FontBody, $BrBad, (PointF $pad 44))
+        $g.DrawString("EdgeBox の CPU 使用率を取得できません。性能カウンターを確認してください。", $FontBody, $BrBad, (PointF $pad 44))
         $top = 66
     }
     $avail = $H - $top - $pad
@@ -158,7 +158,7 @@ function Draw-All($g, [int]$W, [int]$H) {
         $other = @($allLpNums | Where-Object { ($hostLps -notcontains $_) -and ($guestLps -notcontains $_) })
         $secs = @()
         $secs += ,@(("Windows 用  (CPU {0} / {1} スレッド)" -f (ConvertTo-LpRangeText $hostLps), $hostLps.Count), $hostLps, "host")
-        $secs += ,@(("{0} 用  (CPU {1} / {2} スレッド)" -f $VMName, (ConvertTo-LpRangeText $guestLps), $guestLps.Count), $guestLps, "guest")
+        $secs += ,@(("EdgeBox 用  (CPU {0} / {1} スレッド)" -f (ConvertTo-LpRangeText $guestLps), $guestLps.Count), $guestLps, "guest")
         if ($other.Count -gt 0) { $secs += ,@(("割り当て外  (CPU {0})" -f (ConvertTo-LpRangeText $other)), $other, "") }
         # どの区画も同じ列数で並べ、棒の幅と高さをそろえる (Edge Box 用も Windows 用と同じ縦長の棒にする)。
         # 高さは各区画の行数に応じて配分する (見出し 22 px + 行数 × 1 行の高さ)

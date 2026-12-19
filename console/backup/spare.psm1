@@ -10,7 +10,7 @@ function Get-IsolatedAdapterAddress($Source) {
         $saved[0].DynamicMacAddressEnabled) { return '' }
     $value=[string]$saved[0].MacAddress
     if ($value -notmatch '\A[0-9a-f][02468ace][0-9a-f]{10}\z' -or $value -eq '000000000000') {
-        throw '保存された固定仮想 NIC のアドレスが無効です。'
+        throw 'ネットワークアダプターに保存された固定 MAC アドレスが無効です。'
     }
     $value.ToUpperInvariant()
 }
@@ -20,7 +20,7 @@ function Get-SpareOwners {
     $address=Get-IsolatedAdapterAddress $Source
     if ($Prepared) {
         if (!$NewHost -or $TestId -or !$Prepared.VMId -or $Prepared.VMId -eq $Source.VMId -or
-            !$Prepared.VMName -or $Prepared.VMName -like 'EdgeBox-Isolated-*') { throw '構築済み VM の指定が不正です。' }
+            !$Prepared.VMName -or $Prepared.VMName -like 'EdgeBox-Isolated-*') { throw '構築済みの EdgeBox の指定が不正です。' }
         # Check the actual local adapter, including any verified static setting
         # already restored at the operator's request before isolated boot.
         $address=$Prepared.Address
@@ -37,11 +37,11 @@ function Get-SpareOwners {
                 $drives.Count -ne [int][bool]$Prepared.DriveId -or
                 ($drives.Count -and ([string]$drives[0].Id -cne $Prepared.DriveId -or
                     !(Test-EdgeBoxPhysicalAttachment $drives[0] $Prepared.DiskNumber)))) {
-                throw '構築済み VM の登録、起動設定または物理ディスクの接続が変わりました。'
+                throw '構築済みの EdgeBox の登録、起動設定または物理ディスクの接続が変わりました。'
             }
             $original=$vm
         } elseif ([string]$vm.Id -eq $Source.VMId -or $vm.Name -eq $Source.VMName) {
-            if ($NewHost) { throw 'この PC に元 VM と同じ名前または ID の登録があります。別 PC への復元はできません。' }
+            if ($NewHost) { throw 'この PC に元の EdgeBox と同じ名前または ID の登録があります。別 PC への復元はできません。' }
             if ($original -or [string]$vm.Id -ne $Source.VMId -or $vm.Name -ne $Source.VMName -or
                 $vm.State -ne 'Off' -or $vm.Generation -ne 2 -or $drives.Count -ne 0 -or
                 $vm.AutomaticStartAction -ne 'Nothing') {
@@ -50,12 +50,12 @@ function Get-SpareOwners {
             $original=$vm
         } elseif (-not $TestId -or [string]$vm.Id -ne $TestId) {
             if ($NewHost -and $vm.Name -like 'EdgeBox-Isolated-*') {
-                throw '別の隔離試験 VM が残っています。登録と起動状態を確認してください。'
+                throw '別の隔離試験用の EdgeBox が残っています。登録と起動状態を確認してください。'
             }
             if ($address) {
                 foreach ($nic in @(Get-VMNetworkAdapter -VM $vm -ErrorAction Stop)) {
                     if (([string]$nic.MacAddress -replace '[-:.\s]','') -eq $address) {
-                        throw '保存済みの仮想 NIC と同じ MAC アドレスが別の VM に登録されています。'
+                        throw '保存済みのネットワークアダプターと同じ MAC アドレスが別のシステムに登録されています。'
                     }
                 }
             }
@@ -64,8 +64,8 @@ function Get-SpareOwners {
             }
         }
     }
-    if ($Prepared -and !$original) { throw '構築済み VM を確認できません。' }
-    if (!$NewHost -and !$original) { throw '交換準備を済ませた元の VM が見つかりません。' }
+    if ($Prepared -and !$original) { throw '構築済みの EdgeBox を確認できません。' }
+    if (!$NewHost -and !$original) { throw '交換準備を済ませた元の EdgeBox が見つかりません。' }
     # A newly installed host may have no tasks directly in the root folder.
     $active=@(Get-ScheduledTask -ErrorAction Stop | Where-Object {
         ($_.TaskName -in 'CpuPartition-Boot','CpuPartition-Pin','EdgeBox-Display-Kiosk','EdgeBox-PhysicalBackup' -or
@@ -86,7 +86,7 @@ function Get-SpareInventory {
     if (-not $originalId -or -not $originalSerial -or [guid]$Source.VMId -eq [guid]::Empty -or
         [guid]$Source.DiskGuid -eq [guid]::Empty -or [string]::IsNullOrWhiteSpace($Source.VMName) -or
         [uint64]$Source.Size -eq 0 -or $Source.LogicalSectorSize -notin 512,4096 -or $Source.Generation -ne 2) {
-        throw 'バックアップ元の物理ディスク、GPT、VM の識別情報が不足しています。'
+        throw 'バックアップ元の物理ディスク、GPT、EdgeBox の識別情報が不足しています。'
     }
     $all=@(Get-Disk -ErrorAction Stop)
     $physical=@(Get-PhysicalDisk -ErrorAction Stop)
@@ -164,7 +164,7 @@ function Get-SpareInventory {
 function Get-PreparedSpare {
     param([Parameter(Mandatory)]$Source,[Parameter(Mandatory)]$Prepared,[switch]$Restored,[switch]$BeforeRefresh,$ExpectedSpare)
     if ($Prepared.State -ne 'Off' -and !($Restored -and $Prepared.DriveId -and $Prepared.State -eq 'Running')) {
-        throw '構築済み VM の状態を確認できません。'
+        throw '構築済みの EdgeBox の状態を確認できません。'
     }
     $entry=Get-SpareInventory -Source $Source -NewHost -Prepared $Prepared -Restored:$Restored -BeforeRefresh:$BeforeRefresh -ExpectedSpare $ExpectedSpare
     if (!$entry -or !$entry.Candidate.Ready -or $entry.Candidate.Number -ne $Prepared.DiskNumber -or
@@ -194,7 +194,7 @@ function Get-CheckedSpare {
         $entry.Candidate.SerialNumber -cne $Identity.SerialNumber -or $entry.Candidate.UniqueId -cne $Identity.UniqueId) {
         throw '予備 SSD の接続、番号、シリアル、ID、容量またはパーティション構成を再確認できません。'
     }
-    if ($Restored -and -not $entry.Candidate.Ready) { throw '元 VM が復元先を使用する可能性があります。' }
+    if ($Restored -and -not $entry.Candidate.Ready) { throw '元の EdgeBox が復元先を使用する可能性があります。' }
     $entry
 }
 
@@ -220,16 +220,16 @@ function Assert-TestVM($Id,$Name,$State,$Address) {
         $vms[0].State -ne $State -or $vms[0].Generation -ne 2 -or $vms[0].AutomaticStartAction -ne 'Nothing' -or
         $vms[0].AutomaticStopAction -ne 'ShutDown' -or $vms[0].CheckpointType -ne 'Disabled' -or
         (Get-VMFirmware -VM $vms[0] -ErrorAction Stop).SecureBoot -ne 'Off') {
-        throw "試験 VM の識別情報、隔離設定または状態 ($State) を確認できません。"
+        throw "試験用の EdgeBox の識別情報、隔離設定または状態 ($State) を確認できません。"
     }
     $cards=@(Get-VMNetworkAdapter -VM $vms[0] -ErrorAction Stop)
     if (!$Address) {
-        if ($cards.Count) { throw '試験 VM に予期しない仮想 NIC があります。' }
+        if ($cards.Count) { throw '試験用の EdgeBox に予期しないネットワークアダプターがあります。' }
     } elseif ($cards.Count -ne 1 -or $cards[0].MacAddress -ne $Address -or
         $cards[0].DynamicMacAddressEnabled -ne $false -or $cards[0].Connected -ne $false -or
         $cards[0].SwitchName -or ($cards[0].SwitchId -and [guid]$cards[0].SwitchId -ne [guid]::Empty) -or
         [string]$cards[0].MacAddressSpoofing -ne 'Off') {
-        throw '試験 VM の固定仮想 NIC、未接続状態、MAC スプーフィング無効を確認できません。'
+        throw '試験用の EdgeBox のネットワークアダプターの固定 MAC、未接続状態、MAC スプーフィング無効を確認できません。'
     }
     $vms[0]
 }
@@ -250,7 +250,7 @@ function Test-EdgeBoxPhysicalAttachment($Drive,$Number) {
 function Get-TestDrive($VM,$Number) {
     $drives=@(Get-VMHardDiskDrive -VM $VM -ErrorAction Stop)
     if ($drives.Count -ne 1 -or !(Test-EdgeBoxPhysicalAttachment $drives[0] $Number)) {
-        throw '試験 VM の接続先が予備 SSD 1 台だけであることを確認できません。'
+        throw '試験用の EdgeBox の接続先が予備 SSD 1 台だけであることを確認できません。'
     }
     $drives[0]
 }
@@ -260,36 +260,36 @@ function Start-SpareBootTest {
     param([Parameter(Mandatory)]$Source,[Parameter(Mandatory)][ValidateRange(0,2147483647)][int]$DiskNumber,
           [Parameter(Mandatory)][string]$SerialNumber,[Parameter(Mandatory)][string]$UniqueId,[switch]$NewHost)
     $ErrorActionPreference='Stop'
-    if ($Source.MemoryStartup -lt 512MB -or $Source.ProcessorCount -lt 1) { throw '元 VM のメモリまたは CPU 数が不明です。' }
+    if ($Source.MemoryStartup -lt 512MB -or $Source.ProcessorCount -lt 1) { throw '元の EdgeBox のメモリまたは CPU 数が不明です。' }
     $address=Get-IsolatedAdapterAddress $Source
     # 書き戻し後の Windows のパーティション情報を更新。オンライン化はしない。
     $null=Get-CheckedSpare $PSBoundParameters -Restored -BeforeRefresh
     Update-Disk -UniqueId $UniqueId -ErrorAction Stop
     $null=Get-CheckedSpare $PSBoundParameters -Restored
     $name='EdgeBox-Isolated-'+[guid]::NewGuid().ToString('N')
-    Write-Warning "起動で予備 SSD の内容が変わります。試験 VM $name にはネットワークを接続しません。"
+    Write-Warning "起動で予備 SSD の内容が変わります。試験用の EdgeBox $name にはネットワークを接続しません。"
     try {
         $vm=New-VM -Name $name -Generation 2 -NoVHD -MemoryStartupBytes $Source.MemoryStartup -ErrorAction Stop
         $id=[string]$vm.Id
-        if (-not $id -or $id -eq $Source.VMId -or $vm.Name -ne $name -or $vm.State -ne 'Off') { throw '新規 VM の登録情報が不正です。' }
+        if (-not $id -or $id -eq $Source.VMId -or $vm.Name -ne $name -or $vm.State -ne 'Off') { throw '新しい EdgeBox の登録情報が不正です。' }
         Set-VM -VM $vm -ProcessorCount $Source.ProcessorCount -AutomaticStartAction Nothing -AutomaticStopAction ShutDown `
             -CheckpointType Disabled -AutomaticCheckpointsEnabled $false -ErrorAction Stop
         foreach ($nic in @(Get-VMNetworkAdapter -VM $vm -ErrorAction Stop)) {
             Remove-VMNetworkAdapter -VMNetworkAdapter $nic -ErrorAction Stop
         }
-        if (@(Get-VMNetworkAdapter -VM $vm -ErrorAction Stop).Count) { throw '既定の仮想 NIC が残っています。' }
+        if (@(Get-VMNetworkAdapter -VM $vm -ErrorAction Stop).Count) { throw '既定のネットワークアダプターが残っています。' }
         if ($address) {
             $null=Get-CheckedSpare $PSBoundParameters -Restored -TestId $id
             Add-VMNetworkAdapter -VM $vm -Name 'EdgeBox-Isolated' -StaticMacAddress $address -ErrorAction Stop
             $cards=@(Get-VMNetworkAdapter -VM $vm -ErrorAction Stop)
             if ($cards.Count -ne 1 -or $cards[0].SwitchName -or $cards[0].Connected -ne $false) {
-                throw '引き継いだ仮想 NIC の未接続状態を確認できません。'
+                throw '引き継いだネットワークアダプターの未接続状態を確認できません。'
             }
             Set-VMNetworkAdapter -VMNetworkAdapter $cards[0] -MacAddressSpoofing Off -ErrorAction Stop
         }
         Set-VMFirmware -VM $vm -EnableSecureBoot Off -ErrorAction Stop
         $vm=Assert-TestVM $id $name Off $address
-        if (@(Get-VMHardDiskDrive -VM $vm -ErrorAction Stop).Count) { throw '試験 VM に既存の接続があります。' }
+        if (@(Get-VMHardDiskDrive -VM $vm -ErrorAction Stop).Count) { throw '試験用の EdgeBox に既存の接続があります。' }
         $null=Get-CheckedSpare $PSBoundParameters -Restored -TestId $id
         Add-VMHardDiskDrive -VM $vm -DiskNumber $DiskNumber -ErrorAction Stop
         $drive=Get-TestDrive $vm $DiskNumber
@@ -301,11 +301,11 @@ function Start-SpareBootTest {
         $vm=Assert-TestVM $id $name Running $address
         $null=Get-TestDrive $vm $DiskNumber
         if ($DiskNumber -in @(Get-SpareOwners -Source $Source -NewHost:$NewHost -TestId $id)) {
-            throw '起動したディスクが別の VM にも登録されています。'
+            throw '起動したディスクが別のシステムにも登録されています。'
         }
         [pscustomobject]@{VMName=$name;VMId=$id;State='Running';NetworkAdapters=[int][bool]$address;DiskNumber=$DiskNumber}
     } catch {
-        throw "試験 VM $name の作業を中止しました。登録と状態を確認してください。強制終了・削除は行いません。$($_.Exception.Message)"
+        throw "試験用の EdgeBox $name の作業を中止しました。登録と状態を確認してください。強制終了・削除は行いません。$($_.Exception.Message)"
     }
 }
 

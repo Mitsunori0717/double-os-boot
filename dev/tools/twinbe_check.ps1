@@ -28,7 +28,7 @@ if ($Monitor) {
 
 $report = Join-Path $PSScriptRoot ('cpu-check-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,6) + '.txt')
 $lines = [Collections.Generic.List[string]]::new()
-$lines.Add("Edge Box   $(Get-Date -Format o)")
+$lines.Add("EdgeBox   $(Get-Date -Format o)")
 $code = 1
 try {
     $installed = Get-InstalledCpuDirectory

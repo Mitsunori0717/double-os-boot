@@ -1,21 +1,21 @@
 ﻿<#
 .SYNOPSIS
-    Windows と Hyper-V Edge Box の間で CPU コアを分割し、固定割り当て (ピンニング) します。
+    Windows と EdgeBox の間で CPU コアを分割し、固定割り当て (ピンニング) します。
 
 .DESCRIPTION
     2 つの分割モードがあります。どちらも -Undo で完全に元へ戻せます。
 
     ■ runtime モード (再起動不要・root スケジューラ用)
-        Edge Box の VM ID と親子関係を確認し、vmmem と vmwp のプロセスアフィニティを
+        EdgeBox の登録 ID とプロセスの親子関係を確認し、vmmem と vmwp のプロセスアフィニティを
         設定して読み戻します。対応を特定できないときは設定を保留します。
         常駐 'CpuPartition-Watch' は変更可能な Windows プロセスを 3 秒ごとに見回り、
-        対象 VM を約 10 秒ごとに再確認します。保護プロセス、割り込み、他 VM 等が
+        EdgeBox を約 10 秒ごとに再確認します。保護プロセス、割り込み、別の登録先の処理などが
         同じコアを使う可能性があり、物理コアの専有や収集期限は保証できません。
 
     ■ full モード (起動設定と再起動後の実効検査)
         Windows ルート VP の配置と Edge Box 用の物理コア、CPU グループを照合します。
-        独立性を確認できない場合は管理対象 VM の新規起動を保留します。
-        稼働中の VM は強制停止しません。専用コアでも割り込みや共有 I/O の時間は保証できません。
+        独立性を確認できない場合は EdgeBox の新規起動を保留します。
+        稼働中の EdgeBox は強制停止しません。専用コアでも割り込みや共有 I/O の時間は保証できません。
         Windows クライアントでのスケジューラ変更は Microsoft のサポート外です。
 
 .EXAMPLE
@@ -38,7 +38,7 @@
     管理者権限の PowerShell で実行してください。負荷のみの採取は管理者なしでも可能です。
     -VerifyDirectory で指定した運用フォルダーから計画と署名済み tools\CpuGroups.exe を読みます。
     設定は cpu-partition.json に保存され、自動タスクが参照します。
-    対象 は -VMName で指定します (既定: Edge Box)。どの Hyper-V Edge Box にも使えます。
+    EdgeBox の登録名は -VMName で指定します。既定の登録名は EdgeBox です。
 #>
 [CmdletBinding()]
 param(
@@ -84,7 +84,7 @@ param(
     # --- 内部用 (自動タスクが呼ぶ) ---
     [switch]$ApplyRuntime,
     [switch]$Watch,             # 常駐: vmmem を Edge Box 用コアへ、それ以外の全プロセスを Windows 用コアへ固定し続ける
-    [switch]$PrepareOnly,       # 起動操作の呼び出し元が VM を起動する
+    [switch]$PrepareOnly,       # 起動操作の呼び出し元が EdgeBox を起動する
     [switch]$BootApply,         # full モードの起動時処理: CPU グループを作り直して Edge Box を固定し、Edge Box を起動する
     [switch]$Quiet,
     [switch]$NoConfirm
@@ -319,7 +319,7 @@ function Save-Config($Obj) {
 function Assert-FullPlanTarget($Config, $VM) {
     if ($Config -and $Config.Mode -eq 'full' -and
         ($Config.VMName -ne $VMName -or ($Config.VMId -and [string]$Config.VMId -ne [string]$VM.Id))) {
-        throw '既存の CPU 計画の対象 VM と一致しません。対象を変更する前に既存の分割を解除してください。'
+        throw '選択した EdgeBox が既存の CPU 計画の登録先と一致しません。対象を変更する前に既存の分割を解除してください。'
     }
 }
 
@@ -391,11 +391,11 @@ function Test-MemoryPlan([double]$TotalGB, [int]$GuestGB, [string]$Name) {
 # --- Edge Box に対応する vmwp / vmmem プロセスを探す ---
 function Get-VmProcesses([string]$Name) {
     $found = @(Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq $Name })
-    if ($found.Count -gt 1) { throw '対象の VM 名が一意ではありません。' }
+    if ($found.Count -gt 1) { throw '同じ登録名の EdgeBox が複数あります。' }
     $result = [pscustomobject]@{ Vm = $found[0]; Vmwp = $null; Vmmem = $null }
     if (-not $result.Vm -or $result.Vm.State -ne 'Running') { return $result }
     $vmId = [guid]$result.Vm.Id
-    if ($vmId -eq [guid]::Empty) { throw 'VM ID を確認できません。' }
+    if ($vmId -eq [guid]::Empty) { throw 'EdgeBox の登録 ID を確認できません。' }
 
     # 同名の別 VM や単独で残った WSL の vmmem を候補にしない。
     $pattern = '(?<![\w-])' + [regex]::Escape($vmId.ToString('D')) + '(?![\w-])'
@@ -440,7 +440,7 @@ function Assert-FullLayout([string]$Exe, [int[]]$HostArr, [int[]]$GuestArr, [str
     $live = Invoke-CpuGroups $Exe @('GetCpuTopology')
     $Evidence.Topology = [string]$live.Output
     if (-not $live.Ok -or -not (Test-GuestCoresExclusive $live.Output $HostArr $GuestArr)) {
-        throw 'GetCpuTopology で各ゲスト物理コアの独立性を確認できません。LP 欠落・重複、SMT 共有、RootVpIndex を確認してください。'
+        throw 'GetCpuTopology で EdgeBox 用の物理コアの独立性を確認できません。LP 欠落・重複、SMT 共有、RootVpIndex を確認してください。'
     }
 }
 
@@ -495,7 +495,7 @@ function Assert-FullMembers([string]$Exe, $VM, [bool]$Attached, [hashtable]$Evid
     $members = Invoke-CpuGroups $Exe @('GetGroupVms', "/GroupId:$GroupId")
     $Evidence.MemberTable = $members.Output
     if (-not $members.Ok -or -not (Test-EdgeBoxGroupMembers $members.Output $GroupId $VM.Id $Attached)) {
-        throw 'GetGroupVms で他 VM の同居または所属の不整合を検出しました。専有を確認できません。'
+        throw 'CPU グループを別の登録先と共有しているか、所属情報が一致しません。EdgeBox の専有を確認できません。'
     }
 }
 
@@ -504,14 +504,14 @@ function Assert-OnlyEdgeBoxActive($VM, [hashtable]$Evidence) {
     $Evidence.OtherActiveVMs = @(Get-VM -ErrorAction Stop |
         Where-Object { $_.Id -ne $VM.Id -and [string]$_.State -notin 'Off','Saved' } |
         ForEach-Object { [string]$_.Id })
-    if ($Evidence.OtherActiveVMs.Count) { throw '別の Hyper-V VM が稼働中または状態不明のため、この専用機での独立性を確認できません。' }
+    if ($Evidence.OtherActiveVMs.Count) { throw '別の登録先が稼働中か、状態を取得できません。EdgeBox が CPU を専有しているか確認できません。' }
 }
 
 function Get-FullPlanVM($ExpectedVM, [switch]$RequireOff) {
     $found = @(Get-VM -Name $ExpectedVM.Name -ErrorAction Stop)
     if ($found.Count -ne 1 -or $found[0].Name -ne $ExpectedVM.Name -or
         -not $ExpectedVM.Id -or [string]$found[0].Id -ne [string]$ExpectedVM.Id) {
-        throw 'CPU 計画の対象 VM が変更されました。登録名と VM ID を確認してください。'
+        throw 'CPU 計画の対象が変わりました。EdgeBox の登録名と登録 ID を確認してください。'
     }
     if ($RequireOff -and [string]$found[0].State -ne 'Off') {
         throw 'CPU グループの変更には Edge Box の正常停止が必要です。停止後に再適用してください。'
@@ -552,9 +552,9 @@ function Invoke-FullBind([string]$Exe, [int[]]$GuestArr, $VmObj, [switch]$Verify
         $expectedLps = (@($GuestArr | Sort-Object) -join ',')
         $VmObj = Get-FullPlanVM $VmObj
         $cur = Get-VmGroupId $Exe $VmObj.Name ([string]$VmObj.Id) $Evidence
-        if (-not $cur) { throw 'CPU グループ所属を確認できません。CpuGroups.exe GetVmGroup で対象 VM の ID を確認してください。' }
+        if (-not $cur) { throw 'CPU グループへの所属を確認できません。EdgeBox の登録 ID を確認してください。' }
         $group = Get-FullGroupState $Exe $GuestArr $Evidence
-        if ($cur -notin @('none',$GroupId)) { throw "対象 VM は別の CPU グループに所属しています ($cur)。" }
+        if ($cur -notin @('none',$GroupId)) { throw "EdgeBox は別の CPU グループに所属しています ($cur)。" }
         if ($group.Exists) {
             Assert-FullMembers $Exe $VmObj ($cur -eq $GroupId) $Evidence
         } elseif ($cur -eq $GroupId) { throw '所属先がグループ一覧にありません。' }
@@ -598,7 +598,7 @@ function Invoke-FullBind([string]$Exe, [int[]]$GuestArr, $VmObj, [switch]$Verify
         $group = Get-FullGroupState $Exe $GuestArr $Evidence
         if ((Get-VmGroupId $Exe $VmObj.Name ([string]$VmObj.Id) $Evidence) -ne $GroupId -or
             -not $group.Exists -or ($group.Lps -join ',') -ne $expectedLps) {
-            throw '割り当て後の CPU グループ所属または LP を確認できません。GetVmGroup と GetGroups を確認してください。'
+            throw '割り当て後の CPU グループへの所属または論理 CPU 番号を確認できません。EdgeBox の登録先とグループの一覧を確認してください。'
         }
         Assert-FullMembers $Exe $VmObj $true $Evidence
         $null = Get-FullPlanVM $VmObj -RequireOff
@@ -675,14 +675,14 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
         Say $msg 'Yellow'
         return $false
     }
-    if ($matchingVMs.Count -ne 1) { throw 'CPU 計画の対象 VM を一意に確認できません。登録名を確認してください。' }
+    if ($matchingVMs.Count -ne 1) { throw 'CPU 計画の対象を特定できません。EdgeBox の登録名を確認してください。' }
     $vm2 = $matchingVMs[0]
     $proof.VMId = [string]$vm2.Id
     $proof.VMState = [string]$vm2.State
     $cfg2 = Get-SavedConfig
     if ($vm2.Name -ne $VMName -or -not $vm2.Id -or
         ($cfg2 -and $cfg2.VMId -and $cfg2.VMName -eq $VMName -and [string]$cfg2.VMId -ne [string]$vm2.Id)) {
-        throw 'CPU 計画の VM ID と一致しません。対象 VM を確認してください。'
+        throw '登録 ID が CPU 計画と一致しません。対象の EdgeBox を確認してください。'
     }
     if ($cfg2.PendingVM -and -not $RefreshFull) {
         Save-FullPlan ([pscustomobject]@{HostLps=$HostArr;GuestLps=$GuestArr}) $vm2 $cfg2 $false
@@ -728,7 +728,7 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
     # 同じ起動中の確認では構成を書き換えず、失敗しても修復処理に進めない。
     if ($RefreshFull -and ([string]$vm2.State -ne 'Running' -or [string]$vm2.AutomaticStartAction -ne 'Nothing' -or
         [int](Get-VMProcessor -VM $vm2 -ErrorAction Stop).Count -ne $GuestArr.Count)) {
-        $proof.Message = '再検査中に対象の状態または vCPU 数が変わりました。'
+        $proof.Message = '再検査中に EdgeBox の稼働状態またはプロセッサ数が変わりました。'
         Write-FullStatus $proof
         return $false
     }
@@ -754,7 +754,7 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
     try {
         $vm2 = Get-FullPlanVM $vm2
         if ($cfg2.ManageVmStart -and [string]$vm2.AutomaticStartAction -ne 'Nothing') {
-            throw 'CPU 固定前に VM が自動起動する設定です。完全分離の計画を再適用してください。'
+            throw 'CPU 固定前に EdgeBox が自動起動する設定です。完全分離の計画を再適用してください。'
         }
         $vcpu2 = [int](Get-VMProcessor -VM $vm2 -ErrorAction Stop).Count
         if ($vcpu2 -ne $GuestArr.Count -and [string]$vm2.State -eq 'Off') {
@@ -762,7 +762,7 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
             $vcpu2 = [int](Get-VMProcessor -VM $vm2 -ErrorAction Stop).Count
         }
         if ($vcpu2 -ne $GuestArr.Count) {
-            throw "Edge Box の vCPU 数 ($vcpu2) が計画 ($($GuestArr.Count)) と一致しません。正常停止後に再適用してください。"
+            throw "EdgeBox のプロセッサ数 ($vcpu2) が計画 ($($GuestArr.Count)) と一致しません。正常停止後に再適用してください。"
         }
         $proof.VcpuCount = $vcpu2
         $bind = Invoke-FullBind $exe2 $GuestArr $vm2 -Evidence $proof
@@ -841,7 +841,7 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
             Assert-FullLayout $exe2 $HostArr $GuestArr $Scheduler $proof
             $finalBind = Invoke-FullBind $exe2 $GuestArr $vm2 -Evidence $proof -VerifyOnly
             if ($finalBind.Bound -and [int](Get-VMProcessor -VM $vm2 -ErrorAction Stop).Count -ne $GuestArr.Count) {
-                throw '起動直前の vCPU 数が計画と一致しません。'
+                throw '起動直前の EdgeBox のプロセッサ数が計画と一致しません。'
             }
         } catch { $finalBind = [pscustomobject]@{ Bound = $false; Message = $_.Exception.Message } }
         if (-not $finalBind.Bound) {
@@ -867,7 +867,7 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
             $proof.Bound = $after.Bound -and $proof.VcpuCount -eq $GuestArr.Count
             $proof.Message = $after.Message
             if (-not $proof.Bound) {
-                $proof.Message = "起動後のグループまたは vCPU 数が不一致。稼働中の VM は停止しません。$($after.Message)"
+                $proof.Message = "起動後のグループまたはプロセッサ数が計画と一致しません。稼働中の EdgeBox は停止しません。$($after.Message)"
                 $cfg2.GroupBound = $false
                 Save-Config $cfg2
             }
@@ -1001,9 +1001,9 @@ function Set-RuntimePin([int[]]$HostArr, [int[]]$GuestArr, [bool]$Boost, [string
         $masks = Get-RuntimeMasks $HostArr $GuestArr
         $procs = Get-VmProcesses $VMName
         if (-not $procs.Vm) { return "skip: 登録 '$VMName' がありません" }
-        if ($ExpectedVmId -and [string]$procs.Vm.Id -ne $ExpectedVmId) { throw '計画と現在の VM ID が異なります。' }
+        if ($ExpectedVmId -and [string]$procs.Vm.Id -ne $ExpectedVmId) { throw 'EdgeBox の現在の登録 ID が計画と異なります。' }
         if ($procs.Vm.State -ne 'Running') { return "skip: 登録 '$VMName' は $($procs.Vm.State) です" }
-        if (-not $procs.Vmwp -or -not $procs.Vmmem) { throw '対象 VM の vmwp / vmmem の親子関係を一意に確認できません。' }
+        if (-not $procs.Vmwp -or -not $procs.Vmmem) { throw 'EdgeBox の管理プロセスと実行プロセスの親子関係を特定できません。' }
         $worker = Open-RuntimeProcess $procs.Vmwp 'vmwp'
         $mem = Open-RuntimeProcess $procs.Vmmem 'vmmem'
         $changed = @()
@@ -1026,7 +1026,7 @@ function Set-RuntimePin([int[]]$HostArr, [int[]]$GuestArr, [bool]$Boost, [string
         if ($actualGuest -ne $masks.GuestMask -or $actualHost -ne $masks.HostMask -or ($Boost -and $mem.PriorityClass -ne 'High')) {
             throw "読み戻し不一致: vmmem=$actualGuest vmwp=$actualHost (マスクの十進値) 優先度=$($mem.PriorityClass)"
         }
-        $message = "ok: VM=$($procs.Vm.Id) vmmem(PID $($mem.Id)) CPU $(ConvertTo-LpRangeText $GuestArr) / vmwp(PID $($worker.Id)) CPU $(ConvertTo-LpRangeText $HostArr)"
+        $message = "ok: EdgeBox=$($procs.Vm.Id) vmmem(PID $($mem.Id)) CPU $(ConvertTo-LpRangeText $GuestArr) / vmwp(PID $($worker.Id)) CPU $(ConvertTo-LpRangeText $HostArr)"
         if ($changed.Count) { $message += " 変更=$($changed -join ',')" }
         return $message
     } catch {
@@ -1157,7 +1157,7 @@ function Get-ContainStatusText {
     $age = ((Get-Date) - [datetime]$st.At).TotalSeconds
     $alive = ($age -ge 0 -and $age -lt 30 -and $t.State -eq "Running")
     $unp = @($st.Unpinnable)
-    return ("{0} — Windows のプロセス {1} 個を CPU {2} に固定中 (固定不可: {3}) 最終確認 {4} / VM {5}" -f
+    return ("{0} — Windows のプロセス {1} 個を CPU {2} に固定中 (固定不可: {3}) 最終確認 {4} / EdgeBox {5}" -f
         $(if ($alive) { "動作中" } else { "停止中? (最終確認から " + [int]$age + " 秒)" }),
         $st.Contained, $st.HostLps, $(if ($unp.Count -gt 0) { $unp -join ", " } else { "なし" }), $st.At, $(if ($alive) { $st.Vm } else { "未確認" }))
 }
@@ -1227,7 +1227,7 @@ function Register-PinTask {
 # PowerShell のパターンを対象 VM 名としてコマンドに渡さない。
 function Assert-LiteralVMName([string]$Name) {
     if ([string]::IsNullOrWhiteSpace($Name) -or [Management.Automation.WildcardPattern]::ContainsWildcardCharacters($Name)) {
-        throw 'CPU 計画には対象 VM の登録名を指定してください。'
+        throw 'CPU 計画には EdgeBox の登録名を指定してください。'
     }
 }
 
@@ -1258,7 +1258,7 @@ if ($RefreshFull) {
         Assert-LiteralVMName $VMName
         $target = Get-FullPlanVM ([pscustomobject]@{Name=$VMName;Id=$current.VMId})
         if ($target.State -ne 'Running' -or $target.AutomaticStartAction -ne 'Nothing' -or -not (Find-CpuGroupsExe)) {
-            throw '起動タスク管理下の実行中 VM と署名済み CpuGroups.exe が必要です。'
+            throw '起動タスクで管理している EdgeBox が稼働中か、署名済みの CpuGroups.exe があるかを確認してください。'
         }
         if (-not (Invoke-FullStage2 $current.HostLps $current.GuestLps $false)) {
             throw '実効割り当てを確認できません。監査ログを確認してください。'
@@ -1301,7 +1301,7 @@ if ($BootApply -or $Apply -or $MemoryGB -gt 0 -or $Undo) {
 
 if ($MemoryGB -gt 0) {
     if (-not (Test-Admin)) { Write-Error "管理者権限の PowerShell で実行してください。"; exit 1 }
-    if (-not (Get-Command Get-VM -ErrorAction SilentlyContinue)) { Write-Error "Hyper-V が有効になっていません。"; exit 1 }
+    if (-not (Get-Command Get-VM -ErrorAction SilentlyContinue)) { Write-Error "EdgeBox の管理機能が使えません。初期設定の手順 03 を確認してください。"; exit 1 }
     $mi = Get-MemoryInfo $VMName
     if (-not $mi.Vm) { Write-Error "登録 '$VMName' がありません。-VMName で対象の 登録名を指定してください。"; exit 1 }
 
@@ -1378,7 +1378,7 @@ if ($BootApply) {
     $cfgB = Get-SavedConfig
     if (-not $cfgB -or $cfgB.Mode -ne "full") { if ($PrepareOnly) { exit 1 }; exit 0 }
     if ($PrepareOnly -and ((-not $PSBoundParameters.ContainsKey('VMName')) -or $VMName -ne $cfgB.VMName)) {
-        throw 'CPU 計画の対象 VM が変更されました。'
+        throw 'CPU 計画の対象となる EdgeBox が変更されました。'
     }
     if ($cfgB.VMName) { $VMName = [string]$cfgB.VMName }
     if ($cfgB.Scheduler) { $Scheduler = [string]$cfgB.Scheduler }
@@ -1700,7 +1700,7 @@ if ($Undo) {
     $cfgU = Get-SavedConfig
     if ($cfgU -and ($cfgU.VMName -ne $VMName -or ($cfgU.VMId -and
         [string](Get-VM -Name $VMName -ErrorAction Stop).Id -ne [string]$cfgU.VMId))) {
-        throw '解除対象の VM が保存された CPU 計画と一致しません。'
+        throw '解除する EdgeBox の登録情報が保存された CPU 計画と一致しません。'
     }
     if ($cfgU) {
         Write-CpuAudit $cfgU.Mode @{Source='undo';Result='requested';VMName=$VMName;VMId=$cfgU.VMId;HostIndexes=$cfgU.HostLps;GuestIndexes=$cfgU.GuestLps}
@@ -1795,7 +1795,7 @@ if ($Undo) {
 
     Write-Host ""
     if ($bcdTouched) {
-        Write-Host "解除しました。ハイパーバイザー設定を完全に戻すため、PC を再起動してください。" -ForegroundColor Yellow
+        Write-Host "解除しました。起動設定を元に戻すため、PC を再起動してください。" -ForegroundColor Yellow
     } else {
         Write-Host "解除しました。" -ForegroundColor Green
     }
@@ -1809,7 +1809,7 @@ if ($Undo) {
 function Get-LiveFullPlacement($Plan, [int]$VisibleLps = [Environment]::ProcessorCount) {
     if ($Plan.Mode -ne 'full' -or $Plan.PendingVM -or $Plan.PendingReboot -or
         $Plan.VMName -ne $VMName -or -not $Plan.VMId -or [guid]$Plan.VMId -eq [guid]::Empty) {
-        throw '対象 VM の登録名と ID が一致する、再起動待ちのない full 計画が必要です。'
+        throw 'EdgeBox の登録名と ID が一致し、再起動待ちのない full 計画が必要です。'
     }
     Assert-LiteralVMName $VMName
     $h = [int[]]$Plan.HostLps
@@ -1837,7 +1837,7 @@ function Get-LiveFullPlacement($Plan, [int]$VisibleLps = [Environment]::Processo
     Assert-OnlyEdgeBoxActive $vm $proof
     $count = [int](Get-VMProcessor -VM $vm -ErrorAction Stop).Count
     if ([string]$vm.State -ne 'Running' -or $count -ne $g.Count) {
-        throw "Edge Box の状態=$($vm.State)、vCPU 数=$count (計画=$($g.Count)) を確認してください。"
+        throw "EdgeBox の状態=$($vm.State)、プロセッサ数=$count (計画=$($g.Count)) を確認してください。"
     }
     return [pscustomobject]@{Scheduler=$actual; VisibleLps=$VisibleLps; Lps=$binding.ObservedLps; VcpuCount=$count}
 }
@@ -1860,7 +1860,7 @@ function Show-RuntimeAffinity($Plan) {
     try {
         $pair = Get-VmProcesses $Plan.VMName
         if (-not $Plan.VMId -or [string]$pair.Vm.Id -ne $Plan.VMId -or -not $pair.Vmwp -or -not $pair.Vmmem) {
-            throw 'VM の ID と対象プロセスの親子関係を確認できません。'
+            throw 'EdgeBox の登録 ID と対象プロセスの親子関係を確認できません。'
         }
         foreach ($name in 'vmwp','vmmem') {
             $process = Open-RuntimeProcess $pair.$name $name
@@ -1878,8 +1878,8 @@ function Show-CpuMeasurement($Measurement, [int[]]$Hosts, [int[]]$Guests) {
     $complete = [bool]$Measurement.Complete
     $numbers = @(@($stat.Keys) + $Hosts + $Guests | Sort-Object -Unique)
     Write-Host ''
-    Write-Host '負荷の推定 (%)　Hyper-V 内部の処理は Windows から分けて表示します。'
-    Write-Host ('  {0,4} {1,-10} {2,10} {3,10} {4,10} {5,8} {6,8} {7,8}' -f 'CPU','計画','Edge Box','Windows','Hyper-V','時差内','不明','合計')
+    Write-Host '負荷の推定 (%)　内部処理の時間を Windows と EdgeBox の実行時間から分けて表示します。'
+    Write-Host ('  {0,4} {1,-10} {2,10} {3,10} {4,10} {5,8} {6,8} {7,8}' -f 'CPU','計画','Edge Box','Windows','内部処理','時差内','不明','合計')
     foreach ($lp in $numbers) {
         $side = if ($Guests -contains $lp) { 'Edge Box' } elseif ($Hosts -contains $lp) { 'Windows' } else { '-' }
         $r = $stat[$lp]
@@ -1898,8 +1898,8 @@ function Show-CpuMeasurement($Measurement, [int[]]$Hosts, [int[]]$Guests) {
     $vmOnHost = 0.0; $winOnGuest = 0.0; $hvHost = 0.0; $hvGuest = 0.0
     foreach ($lp in $Hosts) { $vmOnHost += $stat[$lp].Vm; $hvHost += $stat[$lp].Hv }
     foreach ($lp in $Guests) { $winOnGuest += $stat[$lp].Win; $hvGuest += $stat[$lp].Hv }
-    Write-Host ('  Windows 用 CPU の平均　Edge Box {0:N2}% / Hyper-V {1:N2}%' -f ($vmOnHost/$Hosts.Count),($hvHost/$Hosts.Count))
-    Write-Host ('  Edge Box 用 CPU の平均　Windows {0:N2}% / Hyper-V {1:N2}%' -f ($winOnGuest/$Guests.Count),($hvGuest/$Guests.Count))
+    Write-Host ('  Windows 用 CPU の平均　Edge Box {0:N2}% / 内部処理 {1:N2}%' -f ($vmOnHost/$Hosts.Count),($hvHost/$Hosts.Count))
+    Write-Host ('  Edge Box 用 CPU の平均　Windows {0:N2}% / 内部処理 {1:N2}%' -f ($winOnGuest/$Guests.Count),($hvGuest/$Guests.Count))
     Write-Host '  「時差内」は読み取り時刻のずれで説明できる差です。使用率から物理コアの専有は判定できません。'
     return $true
 }
@@ -1909,7 +1909,7 @@ function Invoke-CpuVerification {
     $h = @(); $g = @()
     Write-Host "=== CPU コア分割の確認 (読み取り専用 / $Seconds 秒) ===" -ForegroundColor Cyan
     if ($plan) {
-        if ($plan.VMName -ne $VMName) { throw '指定した VM と保存済み計画の登録名が異なります。' }
+        if ($plan.VMName -ne $VMName) { throw '選択した EdgeBox の登録名が保存した計画と異なります。' }
         $h = [int[]]$plan.HostLps; $g = [int[]]$plan.GuestLps
         Write-Host "  計画 ($($plan.Mode))　Windows = CPU $(ConvertTo-LpRangeText $h) / Edge Box = CPU $(ConvertTo-LpRangeText $g)"
         if ($plan.Mode -eq 'full') { Show-CpuVerificationTask $BootTaskName }
@@ -1948,7 +1948,7 @@ function Invoke-CpuVerification {
             throw '検査中に CPU 計画が変わりました。'
         }
         Write-Host ''
-        Write-Host "  実効配置 (検査時点)　スケジューラ $($live.Scheduler) / Windows 可視 $($live.VisibleLps) LP / Edge Box $($live.VcpuCount) vCPU"
+        Write-Host "  実効配置 (検査時点)　スケジューラ $($live.Scheduler) / Windows 可視 $($live.VisibleLps) LP / EdgeBox プロセッサ数 $($live.VcpuCount)"
         Write-Host "  Windows のルート VP は CPU $(ConvertTo-LpRangeText $h)、Edge Box 専用グループは CPU $(ConvertTo-LpRangeText $live.Lps)。"
         if ($sampleOk) {
             Write-Host '  実効配置は計画と一致しました。' -ForegroundColor Green
@@ -2057,7 +2057,7 @@ if (-not $Apply) {
 # ---------- -Apply ----------
 if (-not $isAdmin) { Write-Error "管理者権限の PowerShell で実行してください。"; exit 1 }
 if (-not (Get-Command Get-VM -ErrorAction SilentlyContinue)) {
-    Write-Error "Hyper-V が有効になっていません。管理者 PowerShell で Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All を実行して再起動してください。"
+    Write-Error "EdgeBox の管理機能が使えません。初期設定の手順 03 を確認し、必要に応じて Windows を再起動してください。"
     exit 1
 }
 if ($Mode -eq "") {
@@ -2065,7 +2065,7 @@ if ($Mode -eq "") {
     exit 1
 }
 if (-not $vm -and -not $AllowMissingVM) {
-    Write-Error ("登録 '$VMName' がありません。-VMName で対象の 登録名を指定してください (一覧: Get-VM)。`n" +
+    Write-Error ("登録 '$VMName' がありません。EdgeBox の登録名を確認してください。`n" +
         "まだ Edge Box を作っていない場合は -AllowMissingVM を付けると、計画だけ保存して Edge Box の作成・起動後に自動適用します。")
     exit 1
 }
@@ -2106,7 +2106,7 @@ if ($Mode -eq "runtime") {
     }
     if (-not $bcd) { $bcd = Get-BcdHvSettings }
     if ($bcd.SchedulerType -or $bcd.RootProc) {
-        Write-Error ("full モード用のハイパーバイザー設定が書き込み済みです (次回再起動で有効化され、runtime モードと矛盾します)。`n" +
+        Write-Error ("full モード用の起動設定が書き込み済みです (次回再起動で有効化され、runtime モードと矛盾します)。`n" +
             "full を続けるなら再起動して '-Apply -Mode full' を、runtime にするなら先に '-Undo' を実行してください。")
         exit 1
     }
@@ -2116,7 +2116,7 @@ if ($Mode -eq "runtime") {
     }
 
     $null = Get-RuntimeMasks $plan.HostLps $plan.GuestLps
-    if (@($vm).Count -gt 1) { throw '対象の VM 名が一意ではありません。' }
+    if (@($vm).Count -gt 1) { throw '同じ登録名の EdgeBox が複数あります。' }
     if ($vm) {
         $vm = Get-FullPlanVM $vm
         $vcpu = [int](Get-VMProcessor -VM $vm -ErrorAction Stop).Count
@@ -2125,7 +2125,7 @@ if ($Mode -eq "runtime") {
             $vcpu = [int](Get-VMProcessor -VM $vm -ErrorAction Stop).Count
         }
         if ($vcpu -ne $plan.GuestLps.Count) {
-            Write-Host "  注意: vCPU 数 ($vcpu) と対象 LP 数 ($($plan.GuestLps.Count)) が異なります。試験前に正常停止して再適用してください。" -ForegroundColor Yellow
+            Write-Host "  注意: EdgeBox のプロセッサ数 ($vcpu) と対象 LP 数 ($($plan.GuestLps.Count)) が異なります。試験前に正常停止して再適用してください。" -ForegroundColor Yellow
         }
     }
     $runtimePlan = [pscustomobject]@{
@@ -2162,7 +2162,7 @@ if ($Mode -eq "runtime") {
         exit 1
     }
     Write-Host "  プロセスの設定を読み戻しました。$msg" -ForegroundColor Green
-    Write-Host "  保護プロセス・他 VM・割り込み等は対象外です。物理コア専有や収集期限の保証はありません。"
+    Write-Host "  保護プロセス・別の登録先の処理・割り込み等は対象外です。物理コア専有や収集期限の保証はありません。"
     Write-Host "  実行率の確認は .\cpu-partition.ps1 -Verify を使用してください。" -ForegroundColor Cyan
     exit 0
 }
@@ -2175,12 +2175,12 @@ $bcdReady = ($bcd.SchedulerType -eq $Scheduler) -and ($bcd.RootProc -eq $wantRoo
 if (-not $bcdReady) {
     # ---- 第 1 段階: ハイパーバイザー設定の書き込み (要再起動)。再起動後は起動タスクが残りを自動で行う ----
     Write-Host ""
-    Write-Host "【第 1 段階】ハイパーバイザー設定を書き込みます (反映には再起動が必要):" -ForegroundColor Cyan
+    Write-Host "【第 1 段階】CPU 分割用の起動設定を書き込みます (反映には再起動が必要):" -ForegroundColor Cyan
     Write-Host "    bcdedit /set hypervisorschedulertype $Scheduler"
     Write-Host "    bcdedit /set hypervisorrootproc $wantRootProc   (Windows を先頭 $wantRootProc 論理 CPU に封じ込め)"
     Write-Host ""
     Write-Host "  ※ クライアント版 Windows でのスケジューラ変更は Microsoft 公式サポート外の構成です。" -ForegroundColor Yellow
-    Write-Host "  ※ 万一 Windows 起動後に Hyper-V が動かない等の問題が出た場合の復旧手順 (控えておくこと):" -ForegroundColor Yellow
+    Write-Host "  ※ Windows 起動後に EdgeBox が動かない場合などに備え、次の復旧手順を控えてください。" -ForegroundColor Yellow
     Write-Host "       bcdedit /deletevalue hypervisorschedulertype"
     Write-Host "       bcdedit /deletevalue hypervisorrootproc"
     Write-Host "     (Windows 自体は通常どおり起動します。回復環境からでも同じコマンドで戻せます)"
@@ -2257,7 +2257,7 @@ Write-Host ""
 if ($bound) {
     Write-Host "検査時のルート VP と CPU グループの分離を確認しました。収集期限は別途測定してください。" -ForegroundColor Green
     Write-Host "  - Windows ルート VP : CPU $hostText (minroot)"
-    Write-Host "  - Edge Box vCPU : CPU $guestText (CPU グループ。起動のたびに '$BootTaskName' が作り直します)"
+    Write-Host "  - EdgeBox の実行先 : CPU $guestText (CPU グループ。起動のたびに '$BootTaskName' が作り直します)"
 } elseif (-not $vm -and $AllowMissingVM) {
     Write-Host "未作成の Edge Box 用に計画を保存しました。作成後に CPU 固定を確認します。" -ForegroundColor Yellow
 } else {

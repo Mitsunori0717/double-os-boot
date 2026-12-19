@@ -53,7 +53,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 if ([string]::IsNullOrWhiteSpace($VMName) -or $VMName -match '["\r\n]|\\$' -or [Management.Automation.WildcardPattern]::ContainsWildcardCharacters($VMName)) {
-    throw '対象 VM の正確な登録名を指定してください。'
+    throw 'EdgeBox の正確な登録名を指定してください。'
 }
 $TaskName = "EdgeBox-Display-Kiosk"
 $ConfigFile = Join-Path $PSScriptRoot "display-config.json"
@@ -1509,7 +1509,7 @@ function Resolve-ResolutionText([string]$text) {
 function Start-PreparedKioskVM($SelectedVM) {
     if (Invoke-EdgeBoxCpuPreparation -VMName $VMName) { Log 'Edge Box の CPU 固定を確認しました。' }
     $current = Get-VM -Id $SelectedVM.Id -ErrorAction Stop
-    if ($current.Id -ne $SelectedVM.Id -or $current.Name -ne $VMName) { throw '起動準備中に対象 VM が変わりました。' }
+    if ($current.Id -ne $SelectedVM.Id -or $current.Name -ne $VMName) { throw '起動準備中に対象の EdgeBox が変わりました。' }
     if ($current.State -eq 'Running') { return }
     if ($current.State -ne 'Off') { throw "Edge Box の状態は $($current.State) です。起動を保留します。" }
     Start-VM -VM $current -ErrorAction Stop
@@ -1906,7 +1906,7 @@ function Open-TaskbarConsole($SelectedVM, [switch]$Minimized) {
         $stable = 0
         for ($i = 0; $i -lt 60; $i++) {
             $viewer.Refresh()
-            if ($viewer.HasExited) { throw '仮想マシン接続が終了しました。' }
+            if ($viewer.HasExited) { throw 'EdgeBox の画面が閉じられました。' }
             $h = $viewer.MainWindowHandle
             if ($h -eq [IntPtr]::Zero) { $stable = 0 }
             elseif ([BarFinder]::IsIconic($h) -ne [bool]$Minimized -or
@@ -1924,7 +1924,7 @@ function Open-TaskbarConsole($SelectedVM, [switch]$Minimized) {
             }
             Start-Sleep -Milliseconds 200
         }
-        throw '仮想マシン接続の表示状態を確認できません。'
+        throw 'EdgeBox の画面が表示されているか確認できません。'
     } finally {
         if ($held) { $lock.ReleaseMutex() }
         $lock.Dispose()
@@ -2006,7 +2006,7 @@ if ($Install) {
                 Write-Host "登録 '$VMName' を PC 起動時に自動で起動するよう設定しました (30 秒後)。" -ForegroundColor Green
             } catch {
                 Write-Host "Edge Box の自動起動を設定できませんでした: $($_.Exception.Message)" -ForegroundColor Yellow
-                Write-Host "  手動で: Set-VM -Name $VMName -AutomaticStartAction Start -AutomaticStartDelay 30" -ForegroundColor Yellow
+                Write-Host "  登録 '$VMName' の自動起動設定と起動までの待ち時間（30 秒）を確認してください。" -ForegroundColor Yellow
             }
         } else {
             Write-Host "登録 '$VMName' の自動起動は設定済みです。" -ForegroundColor Gray

@@ -94,7 +94,7 @@ if (-not $Setup -and -not $FromCpuConsole -and -not (Test-Path $ConfFile)) {
 if ($Setup) {
     $selected=@(Get-VM -ErrorAction Stop | Where-Object Name -eq $VMName)
     if ($selected.Count -ne 1 -or -not $selected[0].Id -or ($ExpectedVmId -and [string]$selected[0].Id -ne $ExpectedVmId)) {
-        throw '対象の Edge Box を一意に確認できません。登録名を -VMName で指定してください。'
+        throw '対象の EdgeBox を特定できません。正確な登録名を指定してください。'
     }
     $ExpectedVmId=([guid]$selected[0].Id).ToString('D')
     $configuredEntry = $null

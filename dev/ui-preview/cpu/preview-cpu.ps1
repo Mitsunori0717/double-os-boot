@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 <#
   Edge Box UI preview. Loads only the design copies in this directory.
-  All system, VM, process, installed application and performance data are fixtures.
+  All system, EdgeBox, process, installed application and performance data are fixtures.
   No production script, engine, task, registry or device configuration is loaded.
 #>
 [CmdletBinding()]
@@ -173,7 +173,7 @@ function Show-AppsDialog {
 
 function Update-PreviewConsole {
     $sel=Get-Selection
-    $script:rtb.Text="[サンプル] この画面の操作はプレビュー内だけで反映されます。`r`n[サンプル] Windows: $($sel.HostCores) コア / Edge Box: $($sel.GuestCores) コア`r`n実機の設定・VM・アプリへの適用は行いません。"
+    $script:rtb.Text="[サンプル] この画面の操作はプレビュー内だけで反映されます。`r`n[サンプル] Windows: $($sel.HostCores) コア / Edge Box: $($sel.GuestCores) コア`r`n実機の設定・EdgeBox・アプリへの適用は行いません。"
     $script:chipVerdict.Text='プレビュー';$script:chipVerdict.Tone='Ok'
     $script:chipChange.Text='サンプル データ';$script:chipChange.Tone='Muted'
     Update-FooterLayout
@@ -181,7 +181,10 @@ function Update-PreviewConsole {
 function Update-Validation { Update-PreviewConsole }
 
 function Get-Avg($Lps,[string]$Key) {
-    $values=@($Lps | ForEach-Object {if($script:Stat[[int]$_]){[double]$script:Stat[[int]$_][$Key]}})
+    $values=@(foreach($l in $Lps) {
+        $sample=$script:Stat[[int]$l]
+        if($Key -eq 'Vm'){[double]$sample.Vm + [double]$sample.Hv}else{[double]$sample[$Key]}
+    })
     if(-not $values.Count){return 0.0}
     return [double](($values|Measure-Object -Average).Average)
 }
@@ -192,8 +195,6 @@ function Set-PreviewSample {
         $script:Stat[$i]=@{Win=$(if($i -lt 20){14+($i*7)%36}else{0.0});Vm=$(if($i -ge 20){35+($i*11)%43}else{0.0});Hv=0.6}
     }
     $script:Load=@{RootCount=20}
-    $script:RootTotal=Get-Avg @(0..19) 'Win';$script:RootTotal*=20
-    $script:VmTotal=Get-Avg @(20..27) 'Vm';$script:VmTotal*=8
     $script:VpOk=$true;$script:lpName='PreviewCounter';$script:LeakVm=0.0;$script:LeakWin=0.0
     $script:LeakWindow=60;$script:LeakVmHist=@(0..59);$script:SelfPct=0.2
     $script:Mem=@{TotalGB=32.0;FreeGB=13.2;VmGB=8.0;VmState='Running';VmAssignedGB=8.0;WinCommitPct=49.0;WinPagesPerSec=0.0;VmReported=$true;VmVisibleGB=8.0;VmAvailGB=3.4;VmDemandGB=4.6;VmPressure=58;VmMemStatus='正常'}
@@ -256,7 +257,7 @@ function Show-PreviewConsole {
             $script:Tiles[12].PerformClick()
             if($script:Cores[12].State -ne 'Guest'){throw 'Boundary core did not switch back'}
             $script:Tiles[12].PerformClick()
-            if($script:cmbVm.Items.Count -ne 1){throw 'VM fixture was not used'}
+            if($script:cmbVm.Items.Count -ne 1){throw 'EdgeBox fixture was not used'}
             Show-Page 'core';Save-PreviewImage $form 'cpu-console-core-edited'
             $script:btnMon.PerformClick()
             Show-Page 'settings'

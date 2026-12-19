@@ -2,17 +2,16 @@
 
 Linux 側が **Edge Box** (メーカー製の専用機システム。署名検証付きの
 改造不可イメージ) である構成です。Edge Box は土台 (ホスト) 役にできないため、
-主構成 (`baremetal/`) とは役割を反転し、**Windows を土台にして Edge Box を Hyper-V で同時起動**します。
+主構成 (`baremetal/`) とは役割を反転し、**Windows を土台にして EdgeBox を同時起動**します。
 
 ```
 Windows 11 Pro (ネイティブ動作 = メイン業務はフルスピード)
  ├─ 左モニター : Edge Box のコンソールを全画面で固定表示 (見張り役が常に維持)
  ├─ 右モニター : 通常の Windows デスクトップ (メイン業務・Edge Box 専用アプリ)
  ├─ CPU        : P コア 8 = Windows / E コア 12 = Edge Box に完全分離 (既定) (windows-cpu-partition)
- └─ Hyper-V
-      └─ Edge Box
-           ├─ Edge Box の物理ディスクを無改造のまま起動 (コピー・変換なし)
-           └─ 外部スイッチ経由で工場ラインの機械と通信
+ └─ EdgeBox
+      ├─ Edge Box の物理ディスクを無改造のまま起動 (コピー・変換なし)
+      └─ 外部スイッチ経由で工場ラインの機械と通信
 ```
 
 ## 完成形 (電源 ON からの流れ)
@@ -36,10 +35,10 @@ Windows 11 Pro (ネイティブ動作 = メイン業務はフルスピード)
 「Edge Box 表示設定」の「操作」で「サインイン時に接続画面を最小化し、Ctrl+Alt+E で通常のウィンドウに戻す」をオンにして保存します。
 この設定は PC ごとの `display-config.json` の `ConsoleStartMinimized` に保存します。既定はオフです。
 
-オンにすると、サインイン後に Edge Box の稼働を確認して、仮想マシン接続を最小化します。
+オンにすると、サインイン後に Edge Box の稼働を確認して、接続画面を最小化します。
 **Edge Box 画面** または **Ctrl+Alt+E** で同じ接続を復元します。窓を閉じていた場合は、新しい接続窓を開きます。
-この操作では全画面固定と黒い背景を使わず、別の VM の窓には触れません。
-表示の確認に使うのは「Edge Box 画面」です。「Edge Box 再起動」は VM 自体を再起動します。
+この操作では全画面固定と黒い背景を使わず、ほかの接続先のウィンドウには触れません。
+表示の確認に使うのは「Edge Box 画面」です。「Edge Box 再起動」は EdgeBox 自体を再起動します。
 
 ### アイコンで操作できても Ctrl+Alt+E または Ctrl+Alt+H が効かない場合
 
@@ -62,12 +61,12 @@ Windows 11 Pro (ネイティブ動作 = メイン業務はフルスピード)
 
 ## 前提
 
-- Windows 11 **Pro** (Hyper-V が必要)
-- Edge Box と工作機械の接続が **Ethernet (LAN)** であること (Hyper-V は USB 機器を Edge Box に渡せません)
+- Windows 11 **Pro** (EdgeBox に必要な Windows の機能を有効にしておく)
+- Edge Box と工作機械の接続が **Ethernet (LAN)** であること (この構成では USB 機器を EdgeBox に直接接続できません)
 - モニター 2 枚。Windows の「メイン ディスプレイ」は右のモニターにしておく
 - Windows 11 と Edge Box は別の物理ディスク。Windows 11 のインストール中は Edge Box のディスクを外し、
   ディスクは番号ではなく型番とシリアル番号で見分ける ([../../dev/docs/FRESH-INSTALL.md](../../dev/docs/FRESH-INSTALL.md))
-- ⚠️ **Edge Box イメージの仮想環境での動作はメーカーサポート外です。** ライセンスや機器認証が
+- ⚠️ **Windows 上での EdgeBox イメージの動作はメーカーサポート外です。** ライセンスや機器認証が
   ハードウェアに紐付いている場合、起動しても機能しない可能性があります。
   ディスクは無改造なので、その場合はネイティブ起動運用に戻せます (下記)
 
@@ -77,7 +76,7 @@ Windows 11 Pro (ネイティブ動作 = メイン業務はフルスピード)
 要点だけ:
 
 ```powershell
-# 1. Hyper-V 有効化 (未実施の場合。要再起動)
+# 1. EdgeBox に必要な Windows の機能を有効化 (未実施の場合。要再起動)
 Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All
 
 # 2. Edge Box の作成と起動 (おまかせ。外部スイッチがまだ無い新規 PC の初回だけ -NetAdapterName を付ける)
@@ -185,7 +184,7 @@ CPU の分割は独立フォルダ **[../windows-cpu-partition/](../windows-cpu-
 |---|---|
 | **Edge Box 起動** | おまかせ起動 (field-start.cmd と同じ) |
 | **Edge Box 再起動** | 正常シャットダウン → CPU グループに固定 → 起動 → 電源 ON と同じ画面表示。強制電源断はしない |
-| **Edge Box 画面** | Ctrl+Alt+E で表示。最小化の設定が有効なら通常の接続窓を復元する。VM が止まっていれば起動してから表示する |
+| **Edge Box 画面** | Ctrl+Alt+E で表示。最小化の設定が有効なら通常の接続窓を復元する。EdgeBox が止まっていれば起動してから表示する |
 | **Edge Box 非表示** | Edge Box の画面 (コンソール・表示用ブラウザ) を閉じる。Edge Box は動いたまま。Ctrl+Alt+H |
 | **Edge Box設定** | 全設定を 1 画面で: [画面表示] [自動サインイン] [起動と見た目] |
 | **全部シャットダウン** | Edge Box だけ終了、Windows をシャットダウン、Windows を再起動、から選択 |
@@ -251,7 +250,7 @@ CPU の分割は独立フォルダ **[../windows-cpu-partition/](../windows-cpu-
 
 ## 入出力を素通しに近づける (11-io-passthrough.ps1)
 
-CPU は完全分離で Edge Box 専用のコアの上で直接動いています。残る「仮想化らしさ」は
+CPU は完全分離で Edge Box 専用のコアの上で直接動いています。単独起動との違いは、
 メモリの割り当て方と、ディスク・LAN の入出力が Windows 側を経由することです。
 このうち **メモリの固定** と **LAN の直結 (SR-IOV)** は次の 1 本で確認・適用できます。
 
@@ -293,10 +292,10 @@ CPU は完全分離で Edge Box 専用のコアの上で直接動いています
 
 この処理は Windows のサインイン後に表示します。BIOS・Windows 起動ロゴ・サインイン前の画面を覆うものではありません。右画面は覆いません。再起動後の実際の表示開始時間は PC の起動状態・モニター認識に依存します。
 
-「全部シャットダウン」を実行すると、「Edge Box を終了しています」のウィンドウに経過秒数と停止後の動作が表示されます。ウィンドウを閉じても正常終了は続きます。Windows の終了または再起動を選んだ場合は、同じ VM とほかの VM の停止を再確認してから、選んだ操作を Windows に要求します。Edge Box だけ終了する場合は停止確認後に完了を表示します。
+「全部シャットダウン」を実行すると、「Edge Box を終了しています」のウィンドウに経過秒数と停止後の動作が表示されます。ウィンドウを閉じても正常終了は続きます。Windows の終了または再起動を選んだ場合は、対象の EdgeBox と、ほかの登録済みシステムがすべて停止したことを再確認してから、選んだ操作を Windows に要求します。Edge Box だけ終了する場合は停止確認後に完了を表示します。
 
-`shutdown-log.txt` に正常終了の要求時刻、VM 停止までの秒数、Windows の終了要求までの合計秒数を記録します。ゲストの正常終了は要求時点から既定 180 秒待ちます。停止を確認できない場合は、理由を表示して Windows の終了を中止します。
+`shutdown-log.txt` に正常終了の要求時刻、EdgeBox 停止までの秒数、Windows の終了要求までの合計秒数を記録します。EdgeBox の正常終了は要求時点から既定 180 秒待ちます。停止を確認できない場合は、理由を表示して Windows の終了を中止します。
 
 次の手動起動後、管理者の PowerShell から `powershell -NoProfile -ExecutionPolicy Bypass -File .\windows-host\shutdown-diagnostics.ps1` を実行すると、直近の終了時間を確認できます。Windows の System イベントで終了要求からカーネル終了、次回起動までを表示します。Diagnostics-Performance が記録したサービス終了やカーネルなどの所要時間と遅延サービス名、Edge Box の停止ログに残った計測値は、それぞれの記録時刻とともに表示します。既定の調査範囲は過去 90 日、各項目は最大 5 件です。
 
-VM の強制終了は物理機の電源断に相当し、未保存データを失う可能性があります（[Microsoft の Stop-VM の説明](https://learn.microsoft.com/en-us/powershell/module/hyper-v/stop-vm?view=windowsserver2025-ps)）。Edge Box 内部のデータ保存・サービス停止自体は省略しません。
+EdgeBox の強制終了は物理機の電源断に相当し、未保存データを失う可能性があります（[Microsoft の強制終了に関する説明](https://learn.microsoft.com/en-us/powershell/module/hyper-v/stop-vm?view=windowsserver2025-ps)）。Edge Box 内部のデータ保存・サービス停止自体は省略しません。

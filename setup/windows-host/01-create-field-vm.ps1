@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
     Edge Box (メーカー製の専用機 Linux) の物理ディスクを、
-    Windows 上の Hyper-V Edge Box としてそのまま起動する定義を作成します。
+    Windows 上の EdgeBox としてそのまま起動できるように登録します。
 
 .DESCRIPTION
     - 対象ディスクを Windows からオフライン化し (誤操作・同時アクセス防止)、
@@ -44,7 +44,7 @@ param(
     # 収集運用では必ず指定を推奨
     [string]$NetAdapterName = "",
 
-    # 既にある Hyper-V 外部スイッチをそのまま使う場合はこちら (Get-VMSwitch で確認)
+    # 既にある外部スイッチをそのまま使う場合はこちら (Get-VMSwitch で確認)
     [string]$SwitchName = "",
 
     # 確認プロンプトを出さずに実行する (00-field-launcher.ps1 から呼ぶとき用)
@@ -62,11 +62,11 @@ if (-not $isAdmin) {
     exit 1
 }
 if (-not (Get-Command Get-VM -ErrorAction SilentlyContinue)) {
-    Write-Error "Hyper-V が有効になっていません。setup\03-hyperv.cmd を実行して再起動してください。"
+    Write-Error "EdgeBox の管理機能を利用できません。セットアップの手順 03 を実行し、必要に応じて Windows を再起動してください。"
     exit 1
 }
 if (@(Get-VM -ErrorAction Stop | Where-Object Name -eq $VMName).Count) {
-    Write-Error "登録 '$VMName' は既に存在します。既存 VM は変更せず停止します。"
+    Write-Error "登録 '$VMName' は既に存在します。既存の登録を変更せずに処理を中止します。"
     exit 1
 }
 
@@ -102,10 +102,10 @@ function Show-VMSwitches {
     $sws = @(Get-VMSwitch -ErrorAction SilentlyContinue)
     Write-Host ""
     if ($sws.Count -eq 0) {
-        Write-Host "この PC には Hyper-V 外部スイッチがまだありません。" -ForegroundColor Cyan
+        Write-Host "この PC には外部スイッチがまだありません。" -ForegroundColor Cyan
         return
     }
-    Write-Host "既にある Hyper-V 外部スイッチ:" -ForegroundColor Cyan
+    Write-Host "既にある外部スイッチ:" -ForegroundColor Cyan
     foreach ($sw in $sws) {
         Write-Host ("  名前: {0,-24} 種類: {1,-10} {2}" -f $sw.Name, $sw.SwitchType, $sw.NetAdapterInterfaceDescription)
     }
@@ -269,7 +269,7 @@ $diskOfflineAttempted = $false
 try {
     # Recheck after prompts and before the first host mutation.
     $disk=Get-EdgeBoxCreateDisk -DiskNumber $DiskNumber -ExpectedUniqueId $selectedDisk.UniqueId -ExpectedSize $selectedDisk.Size -ExpectedSerialNumber $selectedDisk.SerialNumber
-    if (@(Get-VM -ErrorAction Stop | Where-Object Name -eq $VMName).Count) { throw '確認後に同名の VM が作成されました。' }
+    if (@(Get-VM -ErrorAction Stop | Where-Object Name -eq $VMName).Count) { throw '確認後に同名の登録が作成されました。' }
     # --- ネットワークスイッチ (必要な場合のみ新規作成) ---
     if ($createFrom) {
         $freshNic=@(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Name -eq $createFrom -and (ConvertTo-CreateNicGuid ([string]$_.InterfaceGuid)) -eq $selectedNicGuid })
@@ -291,7 +291,7 @@ try {
         -NoVHD `
         -SwitchName $useSwitch -ErrorAction Stop
     $createdVmId=[string]$madeVm.Id
-    if (-not $createdVmId) { throw '作成した VM の ID を確認できません。' }
+    if (-not $createdVmId) { throw '作成した EdgeBox の登録 ID を確認できません。' }
 
     # Edge Box は独自の署名済みブートチェーンを持つため、MS のセキュアブートは無効化
     # Keep every operation bound to the object returned by New-VM. A name may
@@ -316,7 +316,7 @@ try {
     if (-not $disk.IsOffline) { throw '接続直前にディスクのオフライン状態を確認できません。' }
     Add-VMHardDiskDrive -VM $madeVm -DiskNumber $DiskNumber -ErrorAction Stop
     $bootDisk = @(Get-VMHardDiskDrive -VM $madeVm -ErrorAction Stop | Where-Object { $null -ne $_.DiskNumber -and $_.DiskNumber -eq $DiskNumber })
-    if ($bootDisk.Count -ne 1) { throw '作成した VM の起動ディスク接続を一意に確認できません。' }
+    if ($bootDisk.Count -ne 1) { throw '作成した EdgeBox の起動ディスクを特定できません。' }
     Set-VMFirmware -VM $madeVm -FirstBootDevice $bootDisk[0] -ErrorAction Stop
 } catch {
     Write-Host ""
@@ -334,7 +334,7 @@ Write-Host "  ディスク   : 物理ディスク $DiskNumber (無改造・専�
 Write-Host "  CPU        : ${CpuCount} プロセッサ / メモリ: ${MemoryGB}GB (固定)"
 Write-Host "  スイッチ   : $useSwitch"
 Write-Host ""
-Write-Host "起動するには: .\02-start-field-vm.ps1" -ForegroundColor Cyan
+Write-Host "手順 08 の完了後は、デスクトップの「Edge Box 起動」から起動できます。" -ForegroundColor Cyan
 Write-Host ""
 Write-Host "重要:" -ForegroundColor Yellow
 Write-Host "  - 初回起動でメーカーシステムが正常に立ち上がるか、ライセンス・機器認識に"

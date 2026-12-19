@@ -29,8 +29,9 @@ $ErrorActionPreference = 'Stop'
     try {
         $files = @('cpu-partition.ps1','cpu-tool.psm1','cpu-monitor.ps1')
         $pinned = Get-CpuKitHashes
-        $versions = @('131','132','131-monitor-135','132-monitor-135','131-monitor','132-monitor')
-        Check-KitFixture ($pinned.Count -eq 7) 'expected six supported upgrades and the current kit'
+        $versions = @('131','132','134','131-monitor-135','132-monitor-135','131-monitor-134','132-monitor-134',
+                      '131-monitor','132-monitor','134-monitor')
+        Check-KitFixture ($pinned.Count -eq 11) 'expected ten supported upgrades and the current kit'
         # Simulate each unique published payload with a small text fixture.
         $kits = @{}
         foreach ($version in $pinned.Keys) {
@@ -45,19 +46,34 @@ $ErrorActionPreference = 'Stop'
         }
         $src = Join-Path $fixture 'current'
         Check-KitFixture ((Get-CpuKitVersion $src $kits) -eq 'current') 'recognize the incoming kit'
+        foreach ($base in @('131','132','134')) {
+            foreach ($name in @('cpu-partition.ps1','cpu-tool.psm1')) {
+                Check-KitFixture ($kits["$base-monitor"][$name] -eq $kits[$base][$name]) 'standalone monitor keeps the original scripts'
+            }
+            Check-KitFixture ($kits["$base-monitor"]['cpu-monitor.ps1'] -eq $kits.current['cpu-monitor.ps1']) 'recognize the new monitor'
+        }
         foreach ($base in @('131','132')) {
             foreach ($name in @('cpu-partition.ps1','cpu-tool.psm1')) {
                 Check-KitFixture ($kits["$base-monitor-135"][$name] -eq $kits[$base][$name]) 'PR 135 changes only the monitor'
-                Check-KitFixture ($kits["$base-monitor"][$name] -eq $kits[$base][$name]) 'standalone monitor keeps the original scripts'
+                Check-KitFixture ($kits["$base-monitor-134"][$name] -eq $kits[$base][$name]) 'PR 134 monitor keeps the original scripts'
             }
             Check-KitFixture ($pinned["$base-monitor-135"]['cpu-monitor.ps1'] -eq '597d9e7f8b9e63b2221ee6538c7600179b5173d722272baa1e3003b5b8df3291') 'recognize the PR 135 monitor'
-            Check-KitFixture ($kits["$base-monitor"]['cpu-monitor.ps1'] -eq $kits.current['cpu-monitor.ps1']) 'recognize the new monitor'
+            Check-KitFixture ($kits["$base-monitor-134"]['cpu-monitor.ps1'] -eq $kits['134']['cpu-monitor.ps1']) 'recognize the PR 134 monitor'
             $dst = Join-Path $fixture $base
             $monitor = Join-Path $dst 'cpu-monitor.ps1'
             $original = [IO.File]::ReadAllBytes($monitor)
             $other = if ($base -eq '131') { '132' } else { '131' }
             [IO.File]::Copy((Join-Path $fixture "$other\cpu-monitor.ps1"),$monitor,$true)
             Expect-KitRejection { Get-CpuKitVersion $dst $kits } 'reject a mix of original 131 and 132 scripts'
+            [IO.File]::WriteAllBytes($monitor,$original)
+        }
+
+        foreach ($base in @('134','current')) {
+            $dst = Join-Path $fixture $base
+            $monitor = Join-Path $dst 'cpu-monitor.ps1'
+            $original = [IO.File]::ReadAllBytes($monitor)
+            [IO.File]::Copy((Join-Path $fixture '132-monitor-135\cpu-monitor.ps1'),$monitor,$true)
+            Expect-KitRejection { Get-CpuKitVersion $dst $kits } 'reject a PR 135 monitor with newer scripts'
             [IO.File]::WriteAllBytes($monitor,$original)
         }
 

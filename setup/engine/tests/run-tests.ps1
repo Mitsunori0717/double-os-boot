@@ -53,7 +53,13 @@ try {
         $checkDir=Get-ChildItem (Join-Path $script:FixtureSetupDir 'logs') -Directory | Where-Object Name -like '*-check-*' | Select-Object -Last 1
         Assert ($checkDir) 'check must save a log under setup\logs'
         $checkLog=Get-Content (Join-Path $checkDir.FullName 'summary.txt') -Raw -Encoding UTF8
-        Assert ($checkLog.Contains('次にクリック: 04-edgebox-vm.cmd') -and $checkLog.Contains('09-quiet-windows.cmd')) 'check must name the next batch and every unfinished batch'
+        Assert ($checkLog.Contains('次にクリック: 手順 04') -and $checkLog.Contains('09-quiet-windows.cmd')) 'check must identify the next step and every unfinished batch'
+        Assert ($checkLog -notmatch 'Hype[r]?-?V|(?<![a-z])VM(?![a-z])|仮想') 'setup guidance must use product labels'
+        $rows=Get-Content (Join-Path $checkDir.FullName 'results.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($file in '03-hyperv.cmd','04-edgebox-vm.cmd') {
+            $row=$rows | Where-Object Batch -eq $file
+            Assert ($row -and (Split-Path $row.RetryBatch -Leaf) -eq $file) 'structured results must preserve executable filenames'
+        }
         Remove-Item (Join-Path $script:FixtureSetupDir 'logs') -Recurse -Force
         # 2 台目のストレージが無い (Waiting) 手順は実行せず、失敗にもしない
         Reset-Fixture
@@ -74,7 +80,7 @@ try {
         Assert ('09' -notin $script:Applied -and '10' -notin $script:Applied) 'dependent steps must be skipped'
         $latest=Get-ChildItem (Join-Path $script:FixtureSetupDir 'logs') -Directory | Sort-Object LastWriteTime | Select-Object -Last 1
         $summary=Get-Content (Join-Path $latest.FullName 'summary.txt') -Raw -Encoding UTF8
-        Assert ($summary.Contains('simulated failure') -and $summary.Contains('04-edgebox-vm.cmd') -and $summary.Contains('対処法')) 'failure log must include cause, remedy and retry batch'
+        Assert ($summary.Contains('simulated failure') -and $summary.Contains('再実行: 手順 04') -and $summary.Contains('対処法')) 'failure log must include cause, remedy and retry step'
         $results=Get-Content (Join-Path $latest.FullName 'results.json') -Raw -Encoding UTF8 | ConvertFrom-Json
         Assert (($results | Where-Object Number -eq '09').State -eq 'Blocked') 'structured log must describe dependency blocking'
 
@@ -168,8 +174,10 @@ try {
         $script:Features=@{$main='Disabled';$management='Disabled'}
         $script:Changes=@(); $script:Lookups=0; $script:ApiChecks=0; $script:ServiceStarts=0
         $script:DismFailure=$false; $script:NeedsRestart=$true; $script:ModuleReady=$false
+        Assert ((Get-SetupStepState '02').Detail -match '^EdgeBox ') 'disabled feature must use a friendly label'
         $rc=Invoke-EdgeBoxSetup -Step '02' -NoConfirm
         Assert ($rc -eq 3010 -and ($script:Changes -join ',') -eq $main) 'honor RestartNeeded when DISM already reports Enabled'
+        Assert ((Get-SetupStepState '02').Detail -match '^EdgeBox ') 'restart prompt must use a friendly label'
         Assert ($script:Lookups -eq 0 -and $script:ServiceStarts -eq 0 -and (Get-SetupStepState '02').State -eq 'RebootRequired') 'no management calls before reboot'
         $script:Changes=@()
         $script:Features[$management]='EnablePending'

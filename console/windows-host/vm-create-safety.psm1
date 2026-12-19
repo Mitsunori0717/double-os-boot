@@ -45,8 +45,8 @@ function Get-EdgeBoxCreateDisk {
     $disk=Get-EdgeBoxHostDisk -DiskNumber $DiskNumber -ExpectedUniqueId $ExpectedUniqueId -ExpectedSize $ExpectedSize -ExpectedSerialNumber $ExpectedSerialNumber
     foreach ($vm in @(Get-VM -ErrorAction Stop)) {
         $attached=@(Get-VMHardDiskDrive -VMName $vm.Name -ErrorAction Stop | Where-Object { $null -ne $_.DiskNumber -and $_.DiskNumber -eq $DiskNumber })
-        if ($attached.Count -and (-not $AllowedVmId -or [string]$vm.Id -ne $AllowedVmId)) { throw "ディスク $DiskNumber は別 VM '$($vm.Name)' が使用しています。接続を自動で外しません。" }
-        if ($attached.Count -gt 1) { throw '対象 VM に物理ディスクが重複接続されています。自動修復せず停止します。' }
+        if ($attached.Count -and (-not $AllowedVmId -or [string]$vm.Id -ne $AllowedVmId)) { throw "ディスク $DiskNumber は別の登録先 '$($vm.Name)' が使用しています。接続を自動で外しません。" }
+        if ($attached.Count -gt 1) { throw '対象の EdgeBox に物理ディスクが重複接続されています。自動修復せず停止します。' }
     }
     $disk
 }
@@ -63,15 +63,15 @@ function Undo-EdgeBoxVmCreation {
     if ($CreatedVmId) {
         try {
             $created=@(Get-VM -ErrorAction Stop | Where-Object { [string]$_.Id -eq $CreatedVmId })
-            if ($created.Count -gt 1) { throw '作成した VM の ID が重複しています。' }
+            if ($created.Count -gt 1) { throw '作成した EdgeBox の登録 ID が重複しています。' }
             if ($created.Count) {
-                if ([string]$created[0].State -ne 'Off') { throw '作成した VM の停止を確認できません。削除・強制停止しません。' }
+                if ([string]$created[0].State -ne 'Off') { throw '作成した EdgeBox の停止を確認できません。削除・強制停止しません。' }
                 Remove-VM -VM $created[0] -Force -ErrorAction Stop
             }
-            if (@(Get-VM -ErrorAction Stop | Where-Object { [string]$_.Id -eq $CreatedVmId }).Count) { throw 'VM の削除を確認できません。' }
+            if (@(Get-VM -ErrorAction Stop | Where-Object { [string]$_.Id -eq $CreatedVmId }).Count) { throw 'EdgeBox の登録を削除できたか確認できません。' }
             $vmRemoved=$true
-            Write-Host '  - 作成途中の VM の削除を確認しました'
-        } catch { Write-Warning ('VM の後処理を保留しました: '+$_.Exception.Message) }
+            Write-Host '  - 作成途中の EdgeBox の登録を削除しました'
+        } catch { Write-Warning ('EdgeBox の後処理を保留しました。 '+$_.Exception.Message) }
     }
     if ($RestoreDiskOnline -and $vmRemoved) {
         try {
@@ -80,10 +80,10 @@ function Undo-EdgeBoxVmCreation {
             $check=@(Get-Disk -ErrorAction Stop | Where-Object Number -eq $DiskSnapshot.Number)
             if ($check.Count -ne 1 -or [string]$check[0].UniqueId -ne [string]$DiskSnapshot.UniqueId -or $check[0].IsOffline) { throw '元ディスクのオンライン状態を確認できません。' }
             $diskOnline=$true
-            Write-Host '  - 他 VM の未使用を確認し、元ディスクをオンラインに戻しました'
+            Write-Host '  - 他の登録先で使用していないことを確認し、元ディスクをオンラインに戻しました'
         } catch { Write-Warning ('ディスクをオンラインに戻せませんでした。オフラインのまま確認してください: '+$_.Exception.Message) }
     } elseif ($RestoreDiskOnline) {
-        Write-Warning 'VM の削除を確認できないため、ディスクはオフラインのまま保持します。'
+        Write-Warning 'EdgeBox の登録を削除できたか確認できないため、ディスクはオフラインのまま保持します。'
     }
     if ($CreatedSwitchId -and $vmRemoved) {
         try {
@@ -92,7 +92,7 @@ function Undo-EdgeBoxVmCreation {
             if ($switch.Count) {
                 foreach ($vm in @(Get-VM -ErrorAction Stop)) {
                     $using=@(Get-VMNetworkAdapter -VMName $vm.Name -ErrorAction Stop | Where-Object { [string]$_.SwitchId -eq $CreatedSwitchId -or $_.SwitchName -eq $switch[0].Name })
-                    if ($using.Count) { throw '作成したスイッチを使用中の VM があります。' }
+                    if ($using.Count) { throw '作成したスイッチを使用中の登録先があります。' }
                 }
                 Remove-VMSwitch -VMSwitch $switch[0] -Force -ErrorAction Stop
             }

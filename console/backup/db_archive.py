@@ -214,7 +214,7 @@ def audit(source):
     raise ValueError('Missing database manifest')
 
 def emit(store, read, source, deadline):
-    require(source['State'] == 'Off', 'An offline VM is required')
+    require(source['State'] == 'Off', 'EdgeBox must be stopped')
     guard = SpaceGuard(store, sys.stdout.buffer)
     guard.check()
     start, size, number, sb = locate(read, source)

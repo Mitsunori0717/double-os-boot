@@ -4,7 +4,7 @@ title Edge Box - Step 04 LAN repair
 cd /d "%SystemRoot%\System32" || exit /b 1
 set "PSModulePath=%SystemRoot%\System32\WindowsPowerShell\v1.0\Modules"
 echo Edge Box - fix the Step 04 network argument in C:\double-os-boot.
-echo No VM, network adapter, SSD or settings will be changed.
+echo No EdgeBox, network adapter, SSD or settings will be changed.
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command ^
   "$ErrorActionPreference='Stop';" ^
   "$dir='C:\double-os-boot\setup';" ^

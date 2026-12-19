@@ -121,7 +121,7 @@ $CpuDirectory = Get-LocalPath $CpuDirectory
 $OutputDirectory = Get-LocalPath $OutputDirectory
 if (Test-Path -LiteralPath $OutputDirectory) { throw 'Output directory already exists.' }
 $before = Get-HostSnapshot
-if (-not $before.TargetMatched) { throw 'Check the running VM, CPU plan, LP indices and mode.' }
+if (-not $before.TargetMatched) { throw 'Check the running EdgeBox, CPU plan, LP indices and mode.' }
 $null = New-Item -ItemType Directory -Path $OutputDirectory
 $before | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'before.json') -Encoding UTF8
 $stream = [IO.File]::Open((Join-Path $OutputDirectory 'host.jsonl'), 'CreateNew', 'Write', 'Read')

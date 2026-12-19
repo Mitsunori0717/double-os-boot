@@ -49,7 +49,7 @@ function Test-Admin {
 if (-not (Test-Admin)) { Write-Error "管理者権限で実行してください (管理者の PowerShell)。"; exit 1 }
 
 if ([string]::IsNullOrWhiteSpace($VMName) -or [Management.Automation.WildcardPattern]::ContainsWildcardCharacters($VMName)) {
-    throw '対象 VM の正確な登録名を指定してください。'
+    throw 'EdgeBox の正確な登録名を指定してください。'
 }
 $vm = Get-VM -Name $VMName -ErrorAction SilentlyContinue
 if (-not $vm) { Write-Error "登録 '$VMName' が見つかりません。"; exit 1 }
@@ -63,7 +63,7 @@ if ($ApplyPending) {
     try {
         $pend = Get-Content $PendingFile -Raw -Encoding UTF8 | ConvertFrom-Json
         if (-not $pend.VMId -or [string]$pend.VMId -ne [string]$vm.Id) {
-            throw '予約した対象の VM ID と一致しません。対象を確認して予約を作り直してください。'
+            throw '予約時の EdgeBox の登録 ID と一致しません。対象を確認して予約を作り直してください。'
         }
         $done = @()
         if ($pend.FixMemory) {
@@ -165,7 +165,7 @@ if (-not $memFixed -and (Test-Path $PendingFile)) {
 
 Line ""
 Line "[LAN の直結 (SR-IOV)]" "White"
-Mark $hostIov ("この PC (Hyper-V) で SR-IOV が使える: " + $(if ($hostIov) { "はい" } else { "いいえ" }))
+Mark $hostIov ("この PC で SR-IOV が使える: " + $(if ($hostIov) { "はい" } else { "いいえ" }))
 if (-not $hostIov) {
     foreach ($r in $hostWhy) { Line ("      理由: " + $r) "DarkYellow" }
     foreach ($h in (ConvertTo-BiosHint $hostWhy)) { Line ("      → " + $h) "Yellow" }

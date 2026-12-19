@@ -36,7 +36,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 if ([string]::IsNullOrWhiteSpace($VMName) -or $VMName -match '["\r\n]|\\$' -or [Management.Automation.WildcardPattern]::ContainsWildcardCharacters($VMName)) {
-    throw '対象 VM の正確な登録名を指定してください。'
+    throw 'EdgeBox の正確な登録名を指定してください。'
 }
 
 $Script03 = Join-Path $PSScriptRoot "03-field-display-kiosk.ps1"
@@ -248,7 +248,7 @@ Import-Module (Join-Path $PSScriptRoot 'vm-shutdown.psm1') -ErrorAction Stop
 try {
     Wait-EdgeBoxShutdown -VMName $VMName -ExpectedVmId $vm.Id -TimeoutSec 180 -NextAction '停止を確認すると Edge Box を起動し直します。'
     $current = Get-VM -Id $vm.Id -ErrorAction Stop
-    if ($current.Name -ne $VMName -or $current.State -ne 'Off') { throw '停止した VM の登録情報または状態が変わりました。' }
+    if ($current.Name -ne $VMName -or $current.State -ne 'Off') { throw '停止した EdgeBox の登録情報または状態が変わりました。' }
 } catch {
     Show-Msg $_.Exception.Message "Edge Box 再起動" "Warning"
     exit 1

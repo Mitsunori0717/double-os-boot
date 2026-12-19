@@ -1,14 +1,14 @@
 # windows-cpu-partition — Windows 用 CPU コア分割ツール (別口・独立)
 
-Windows と Hyper-V Edge Box の間で **CPU コアを分割し、両者の処理が混ざらないように固定**する
+Windows と EdgeBox の間で **CPU コアを分割し、両者の処理が混ざらないように固定**する
 独立ツールです。GUI の設定コンソール (`cpu-console.ps1`)、リアルタイム監視 (`cpu-monitor.ps1`)、
 その実体 (`cpu-partition.ps1` / `cpu-apps.ps1`) の構成です。
 2 つの画面の見た目 (配色・部品) は `cpu-ui-theme.ps1` にまとめています (設定や割り当ての処理は持ちません)。
 **Windows 側のアプリを特定のコアに固定する機能**も同じ画面から設定できます。
 
-CPU の計画と状態はこのフォルダに保存します。対象の Hyper-V VM は `-VMName` で指定します (既定は `EdgeBox`)。
-完全分離を適用すると、`windows-host/` の起動処理が VM の所属グループと論理 CPU の割り当てを確認します。
-設定画面からの PC 再起動とメモリ変更時の VM 正常終了には `console/windows-host/vm-shutdown.psm1` を使います。
+CPU の計画と状態はこのフォルダに保存します。EdgeBox の登録名は `-VMName` で指定します (既定は `EdgeBox`)。
+完全分離を適用すると、`windows-host/` の起動処理が EdgeBox の所属グループと論理 CPU の割り当てを確認します。
+設定画面からの PC 再起動とメモリ変更時の EdgeBox 正常終了には `console/windows-host/vm-shutdown.psm1` を使います。
 
 ## 分離の範囲と確認方法
 
@@ -16,32 +16,32 @@ i7-14700 で P コア 8 個が LP 0～15、E コア 12 個が LP 16～27 の場�
 
 | 項目 | full | runtime |
 |---|---|---|
-| 仕組み | minroot のルート VP と VM の CPU グループを分ける | 対象 vmwp と vmmem のプロセスアフィニティを設定し読み戻す |
+| 仕組み | minroot による Windows 用 CPU と EdgeBox の CPU グループを分ける | 対象 vmwp と vmmem のプロセスアフィニティを設定し読み戻す |
 | Windows クライアント | core/classic への変更は Microsoft サポート外 | 既定の root を維持 |
-| 適用 | BCD 変更時は正常な再起動が必要 | 既定の起動構成なら再起動なし。vCPU 数の変更には VM の正常停止が必要 |
-| 確認 | 署名済み CpuGroups、物理コア、VM ID、グループ、vCPU 数 | PID、生成時刻、親子関係、マスク、固定できないプロセス |
-| 限界 | 共有 I/O、電力、キャッシュ、ファームウェア等の遅延が残る | 保護プロセス、例外アプリ、割り込み、他 VM などが同じコアで動く可能性あり |
+| 適用 | BCD 変更時は正常な再起動が必要 | 既定の起動構成なら再起動なし。割り当て CPU 数の変更には EdgeBox の正常停止が必要 |
+| 確認 | 署名済み CpuGroups、物理コア、登録 ID、グループ、割り当て CPU 数 | PID、生成時刻、親子関係、マスク、固定できないプロセス |
+| 限界 | 共有 I/O、電力、キャッシュ、ファームウェア等の遅延が残る | 保護プロセス、例外アプリ、割り込み、他の登録先 などが同じコアで動く可能性あり |
 
 どちらの方式でも、割り当ての検査から収集周期や最大遅延の保証は導けません。[TwinBE リアルタイム性能試験仕様書](../../dev/docs/TWINBE-REALTIME-TEST.md) に単独起動との比較方法をまとめています。
 
 ### full の適用・起動保留時の確認
 
-1. 既存の BCD、VM、CPU 設定と起動タスクを控え、復旧方法を確認します。専用機で他の VM を停止し、Microsoft 署名済みの `CpuGroups.exe` を用意します。例の LP が実機と同じ場合に限り、管理者の Windows PowerShell で `.\cpu-partition.ps1 -Apply -Mode full -HostLps "0-15" -GuestLps "16-27"` を実行します。BCD を変更したら収集を正常に止め、VM の正常停止を確認して再起動します。
-2. `CpuPartition-Boot` は起動時、ログオン時、独立の 5 分タイマーで検査します。VM の自動起動は `Nothing` にしてタスクに任せます。手動停止済みの VM は同じ Windows 起動中に繰り返し自動起動しません。タスク・手動適用は共通のロックを使います。
+1. 既存の BCD、EdgeBox、CPU 設定と起動タスクを控え、復旧方法を確認します。専用機で他の登録先を停止し、Microsoft 署名済みの `CpuGroups.exe` を用意します。例の LP が実機と同じ場合に限り、管理者の Windows PowerShell で `.\cpu-partition.ps1 -Apply -Mode full -HostLps "0-15" -GuestLps "16-27"` を実行します。BCD を変更したら収集を正常に止め、EdgeBox の正常停止を確認して再起動します。
+2. `CpuPartition-Boot` は起動時、ログオン時、独立の 5 分タイマーで検査します。EdgeBox の自動起動は `Nothing` にしてタスクに任せます。手動停止済みの EdgeBox は同じ Windows 起動中に繰り返し自動起動しません。タスク・手動適用は共通のロックを使います。
 3. `cpu-full-status.json` の `RequestedScheduler`、`Scheduler`、`MinrootOk`、`Bound`、`Message` を確認します。指定と実効が一致する場合も、core 指定で classic 動作の場合も、全 LP を `GetCpuTopology` で確認します。Windows の LP は 0 始まりで同番号の RootVpIndex、ゲストは -1 で同一 PackageId/CoreId の他の LP がないことを要求します。ゲスト内の SMT 兄弟、未割り当て LP を許容しません。
-4. `GetGroups` で他グループとの重複を確認し、`GetVmGroup` と `GetGroupVms` で所属を双方向に確認します。他の登録 VM が Off / Saved 以外のとき、別の VM が同居しているとき、または表を読めないときは起動を保留します。稼働中の VM は強制停止しません。再確認の失敗時は記録を確認し、保守時間に原因を取り除いてください。
+4. `GetGroups` で他グループとの重複を確認し、`GetVmGroup` と `GetGroupVms` で所属を双方向に確認します。他の登録先が Off / Saved 以外のとき、別の登録先が同居しているとき、または表を読めないときは起動を保留します。稼働中の EdgeBox は強制停止しません。再確認の失敗時は記録を確認し、保守時間に原因を取り除いてください。
 5. BOX Operator と保存先で、収集データが対象ごとに更新されたことを確認します。解除は `.\cpu-partition.ps1 -Undo` と正常再起動で行い、元の管理者設定や予約率を控えと照合します。
 
 [Microsoft のスケジューラ解説](https://learn.microsoft.com/windows-server/virtualization/hyper-v/manage/manage-hyper-v-scheduler-types) と [CPU グループの仕様](https://learn.microsoft.com/windows-server/virtualization/hyper-v/manage/manage-hyper-v-cpugroups) を参照してください。
 
 ### 分離に疑問があるときの読み取り専用検査
 
-監視画面の**旧版では青に Hyper-V 内部の実行も含まれます**。Edge Box 用の棒の上に青が出た場合、色だけで Windows が動いたとは判断できません。Running は VM の稼働状態です。
+監視画面の**旧版では青に内部処理も含まれます**。Edge Box 用の棒の上に青が出た場合、色だけで Windows が動いたとは判断できません。Running は EdgeBox の稼働状態です。
 
 1. 更新前の PC は、診断 ZIP を運用フォルダーの外に新しく展開します。既定の運用先は `C:\double-os-boot\console\windows-cpu-partition` です。Edge Box が動いているときに、展開先の `check-cpu.cmd` を右クリックし「管理者として実行」を選びます。リポジトリ全体から実行するときは [dev/tools/check-cpu.cmd](../../dev/tools/check-cpu.cmd) を使います。
-2. 約 30 秒の計測と構成照合の後、起動ファイルの隣に `cpu-check-*.txt` ができます。運用先に対する更新、VM 操作、タスク登録、BCD 変更、再起動は行いません。運用先が別の場合は、管理者 Windows PowerShell で `.\twinbe_check.ps1 -Directory 'D:\運用\console\windows-cpu-partition'` のように指定します。
-3. 例として、Windows が CPU 0–19、Edge Box が CPU 20–27 の full 計画なら、結果の「実効配置」で Windows 可視 20 LP、Edge Box 8 vCPU、専用グループ 20–27 を確認します。照合では、署名済みの `tools\CpuGroups.exe` を使ってゲスト側の RootVpIndex がすべて −1 であり、物理コア共有やグループの重複がないことも検査します。「未確認」の場合は続く理由を確認します。権限不足やツールの欠落でも未確認になります。
-4. 「Edge Box 用 CPU の平均」で Windows と Hyper-V を読み分けます。たとえば Windows 0%、Hyper-V 4% なら、後者は仮想化の処理時間です。収集周期への影響は別途測定してください。`monitor-cpu.cmd` では配布先を上書きせずに新しいグラフを開けます。古い監査記録のままでは「分離未確認」と表示されるため、今回の実効配置は診断結果を参照します。
+2. 約 30 秒の計測と構成照合の後、起動ファイルの隣に `cpu-check-*.txt` ができます。運用先に対する更新、EdgeBox 操作、タスク登録、BCD 変更、再起動は行いません。運用先が別の場合は、管理者 Windows PowerShell で `.\twinbe_check.ps1 -Directory 'D:\運用\console\windows-cpu-partition'` のように指定します。
+3. 例として、Windows が CPU 0–19、Edge Box が CPU 20–27 の full 計画なら、結果の「実効配置」で Windows 可視 20 LP、EdgeBox の割り当て 8 スレッド、専用グループ 20–27 を確認します。照合では、署名済みの `tools\CpuGroups.exe` を使ってEdgeBox 側の RootVpIndex がすべて −1 であり、物理コア共有やグループの重複がないことも検査します。「未確認」の場合は続く理由を確認します。権限不足やツールの欠落でも未確認になります。
+4. 「Edge Box 用 CPU の平均」で Windows の値を確認します。たとえば Windows 0%、内部処理 4% なら、その 4% は新しい監視画面では緑に含まれます。収集周期への影響は別途測定してください。`monitor-cpu.cmd` では配布先を上書きせずに新しいグラフを開けます。古い監査記録のままでは「分離未確認」と表示されるため、今回の実効配置は診断結果を参照します。
 
 ### 既存 full を停止せずに再検査し、起動タスクを更新する
 
@@ -51,9 +51,9 @@ i7-14700 で P コア 8 個が LP 0～15、E コア 12 個が LP 16～27 の場�
 .\cpu-partition.ps1 -RefreshFull -ExpectedComputerName 'LAB-PC' -AllowedIPv4 '192.0.2.1','192.0.2.2'
 ```
 
-実機名が一致し、候補のうち 1 件だけが有効で、既存の full 計画と実行中の VM が一致する場合に照合します。分離と監査の記録を確認した後で `CpuPartition-Boot` を登録します。再起動、VM の開始・停止、BCD 変更、コア再配分は行いません。コマンド実行後は 5 分経過時の再検査ログも確認します。初期構築や配分変更は通常の適用手順を使ってください。
+実機名が一致し、候補のうち 1 件だけが有効で、既存の full 計画と実行中の EdgeBox が一致する場合に照合します。分離と監査の記録を確認した後で `CpuPartition-Boot` を登録します。再起動、EdgeBox の開始・停止、BCD 変更、コア再配分は行いません。コマンド実行後は 5 分経過時の再検査ログも確認します。初期構築や配分変更は通常の適用手順を使ってください。
 
-### 保守 PC で #131・#132 の CPU ファイルだけをオフライン更新する
+### 保守 PC で #131・#132・#135・#134 の CPU ファイルをオフライン更新する
 
 既存の full 機を対象に、[保守ツール](../../dev/tools/twinbe_refresh.ps1)と同梱の CPU ファイルを使います。信頼できる配布 ZIP を対象 Windows のローカルディスクに新規展開します。既存の C:\double-os-boot への上書き展開はしないでください。保守中はコンソールを閉じて、設定変更・サインイン・別の更新を同時に行わないでください。管理者 Windows PowerShell で展開先のルートから次のように実行します。PC 名とアドレスは例です。
 
@@ -61,10 +61,10 @@ i7-14700 で P コア 8 個が LP 0～15、E コア 12 個が LP 16～27 の場�
 .\dev\tools\twinbe_refresh.ps1 -ExpectedComputerName 'LAB-PC' -AllowedIPv4 '192.0.2.1','192.0.2.2'
 ~~~
 
-- 固定の配置先は C:\double-os-boot\console\windows-cpu-partition です。ホスト名と稼働中の IPv4 のうち候補 1 件、既存計画、対象 VM の単独稼働、同梱済みの Microsoft 署名付き tools\CpuGroups.exe、待機中の既存起動タスクを照合します。PC 名と IP の照合後、同フォルダーの cpu-maintenance-日時-識別子 に result.jsonl を作成します。ホスト照合以前のエラーは画面で確認します。
-- CPU の cpu-partition.ps1、cpu-tool.psm1、cpu-monitor.ps1 が一式で #131・#132・#135 のいずれかと一致するか、#131・#132 の監視だけを #135 または今回の版に更新済みなら、タスク XML・計画・既存の状態を退避し、3 ファイルの旧版を保存し、差分のあるファイルだけを置き換えます。改行変換、独自変更、その他の組み合わせは拒否します。すべて今回の版と一致する場合はスクリプトを置き換えずに再検査に進みます。セットアップや他のツールは更新しません。
+- 固定の配置先は C:\double-os-boot\console\windows-cpu-partition です。ホスト名と稼働中の IPv4 のうち候補 1 件、既存計画、対象 EdgeBox の単独稼働、同梱済みの Microsoft 署名付き tools\CpuGroups.exe、待機中の既存起動タスクを照合します。PC 名と IP の照合後、同フォルダーの cpu-maintenance-日時-識別子 に result.jsonl を作成します。ホスト照合以前のエラーは画面で確認します。
+- `cpu-partition.ps1`、`cpu-tool.psm1`、`cpu-monitor.ps1` の SHA-256 を照合します。#131・#132・#135・#134 の構成で、変更のあるファイルだけを更新します。#131・#132 の監視だけを #135・#134・今回の版に更新した構成と、#134 の監視だけを今回の版に更新した構成にも対応します。変更前にタスク XML・計画・既存の状態を退避し、ファイルの更新時には 3 ファイルすべての旧版を保存します。すべて最新版なら再検査に進みます。セットアップや他のツールは更新しません。改行変換、独自変更、その他の組み合わせは拒否します。
 - 置換中の例外では変更済みファイルの復元を試みます。電源断や復元失敗時は自動復元を前提とせず、保守時間に退避分とハッシュを確認してから復旧します。置換完了後は上記の -RefreshFull を実行します。再検査やタスク登録の失敗時も更新済みファイルは残ります。再起動前に原因、タスクと控えの差異、現行の CPU 計画を確認してください。復旧時は同じ機体の控えのみを使用し、現在の計画に後続の変更がないことを確認します。
-- 作業結果が registered でも、5 分後の同一起動・同一 VM の監査記録と収集の継続を別々に確認してください。端末名・IP・タスク・監査記録は社内で保管し、GitHub に登録しないでください。
+- 作業結果が registered でも、5 分後の同一起動・同じ EdgeBox の監査記録と収集の継続を別々に確認してください。端末名・IP・タスク・監査記録は社内で保管し、GitHub に登録しないでください。
 
 ### runtime
 
@@ -74,7 +74,7 @@ i7-14700 で P コア 8 個が LP 0～15、E コア 12 個が LP 16～27 の場�
 
 ### 監査ログを後から確認する
 
-日ごとの `cpu-audit-YYYYMMDD.jsonl` は UTC、UTF-8、1 行 1 イベントです。起動 ID と VM ID で対象を絞れます。最新状態と履歴は別ファイルです。直近の full 成功が 7 分より古い、起動が変わった、計画が変わった場合は「未確認」として扱います。
+日ごとの `cpu-audit-YYYYMMDD.jsonl` は UTC、UTF-8、1 行 1 イベントです。起動 ID と 登録 ID で対象を絞れます。最新状態と履歴は別ファイルです。直近の full 成功が 7 分より古い、起動が変わった、計画が変わった場合は「未確認」として扱います。
 
 ```powershell
 Get-ChildItem .\cpu-audit-*.jsonl | Sort-Object Name -Descending | Select-Object -First 2 |
@@ -127,7 +127,7 @@ Get-ChildItem .\cpu-audit-*.jsonl | Sort-Object Name -Descending | Select-Object
 | Windows の最低コア数 | Windows 側が 2 コア未満 (Edge Box の I/O 処理も Windows 側で動くため。4 未満は注意表示) |
 | 方式の前提 | runtime なのにスケジューラが root でない / full 用の設定が書き込み済みで矛盾している / minroot 中の runtime |
 | full の連番規則 | Windows 側が CPU 0 からの続き番号でない (minroot の仕様)。[full 用に並べ直す] で自動修正 |
-| 登録名・環境 | 対象の登録名が空 / Hyper-V が無効 |
+| 登録名・環境 | 対象の登録名が空 / EdgeBox の管理機能が無効 |
 
 ### Edge Box がまだ無くても設定できます
 
@@ -154,11 +154,11 @@ SETTING の「アプリの割り当て」にある **[編集]** から、アプ�
 各スレッド (論理 CPU) の負荷を毎秒表示する別ウィンドウです。デスクトップの『Edge Box 監視』か、
 設定コンソールの [MONITOR] から開きます。最小化中は測定を休みます。
 
-**棒の色は負荷の推定、枠は割り当て計画です。** 旧版は Hyper-V 自身の処理時間を青に含めていたため、正常に分離されていても Edge Box の棒の上に青い帯が出ることがありました。今の版では Hyper-V 自身の時間を棒と使用率から除きます。監視画面を更新しても CPU の設定は変わりません。
+**棒の色は負荷の推定、枠は割り当て計画です。** 青は Windows、緑は EdgeBox です。どの CPU でも内部処理の時間は緑にまとめます。Windows 用の棒に少し緑があっても、内部処理だけなら赤い下線は出ません。実際の分離状況は上部の検査結果と監査記録で確認します。
 
-上部の Windows 平均はルート VP の合計実行率を Windows から見える論理 CPU 数で割ります。Edge Box 平均には対象の vCPU 数を使います。棒は各論理 CPU の GuestRunTime と同じ番号の Windows ルート VP を比較します。読み取り時刻のずれで説明できる差は Edge Box の実行に数えません。別のコアに測定差を配分しないため、棒の平均と上部の表示は多少ずれることがあります。ほかの VM が動く場合は Edge Box のコア別の内訳を表示できません。
+上部の Windows の平均は Windows 用 CPU の青い部分、EdgeBox の平均は EdgeBox 用 CPU の緑の部分から求めます。例えば EdgeBox の実行が 24%、内部処理が 3% なら、緑は 27% です。読み取り時刻のずれで説明できる差は EdgeBox の実行に数えません。負荷を他の CPU に振り分けることもありません。測定できない項目があるときは取得できた分だけを描き、合計を `--` と表示します。
 
-「直近の分離検査 OK」は直近 7 分以内の稼働中の full 検査結果と、現在の起動・計画・対象 VM・カウンターを照合できた場合に表示します。旧版の起動タスクや監査機能のない版で監視画面だけを更新した場合は「未確認」になることがあります。未確認のときは [分離の範囲と確認方法](#分離の範囲と確認方法) と監査記録を参照してください。
+「直近の分離検査 OK」は直近 7 分以内の稼働中の full 検査結果と、現在の起動・計画・対象 EdgeBox・カウンターを照合できた場合に表示します。旧版の起動タスクや監査機能のない版で監視画面だけを更新した場合は「未確認」になることがあります。未確認のときは [分離の範囲と確認方法](#分離の範囲と確認方法) と監査記録を参照してください。
 
 ```
  Windows : 平均 6%   (割り当て CPU 0-15 / 16 スレッド)
@@ -174,8 +174,8 @@ SETTING の「アプリの割り当て」にある **[編集]** から、アプ�
 |---|---|
 | **この画面自身の負荷** | 上部の状態行に出る、監視画面そのものが使っている CPU (Windows が使える CPU 全体に対する %)。監視は読むだけで、閉じても分離には影響しない。測定時には監視自体の負荷も記録する |
 | **区画** | Windows 用 / Edge Box 用に分けて、それぞれ CPU 番号の順。どの区画も同じ大きさの棒で並べる |
-| **CPU の下の使用率** | 青と緑の合計使用率。区画に合わない側の推定負荷が 1% を超えると赤い数字と下線で表示。計測できないときは `--` |
-| 棒の色 | 緑 = Edge Box の実行 / 青 = Windows の実行 |
+| **CPU の下の使用率** | 青と緑の合計使用率。内部処理を除いて、区画に合わない側の推定負荷が 1% を超えると赤い数字と下線で表示。計測できないときは `--` |
+| 棒の色 | 緑 = EdgeBox (内部処理を含む) / 青 = Windows |
 | **P0 / E3 の印** | その CPU が属するコア (明るい灰 = P コア / 暗い灰 = E コア) |
 
 ```powershell
@@ -208,8 +208,8 @@ SETTING の「アプリの割り当て」にある **[編集]** から、アプ�
 
 - 混成 CPU では `-HostCores` (コア数指定) は曖昧になるため、論理 CPU 番号での明示指定 (`-HostLps` / `-GuestLps`) を求めます
 - full の minroot は「先頭から N 個」方式のため、Windows 側は必ず論理 0 始まりの連番です
-- 監視と -Verify はそれぞれの計測区間で各 CPU の内訳を推定します。論理 CPU の Guest には Windows 自身も含まれます。同番号のルート VP の実行時間を引き、残りを単独稼働中の Edge Box の推定値とします。Hyper-V 内部は Total と Guest の差です。[Microsoft の性能カウンターの説明](https://learn.microsoft.com/en-us/windows-server/administration/performance-tuning/role/hyper-v-server/configuration)も参照してください。
-- 別々に読み取るカウンターには時刻の差があるため、短い測定では割り当て外に見えることがあります。双方の割り当て外の負荷は相殺しません。他の VM やカウンターの欠落がある場合は帰属の判断を保留します。
+- 監視と -Verify はそれぞれの計測区間で各 CPU の内訳を推定します。論理 CPU の Guest には Windows 自身も含まれます。同番号の Windows 用 CPU の実行時間を引き、残りを単独稼働中の Edge Box の推定値とします。内部処理の時間は、監視画面では専用カウンターを優先し、取得できない場合は Total と Guest の差を使います。[Microsoft の性能カウンターの説明](https://learn.microsoft.com/en-us/windows-server/administration/performance-tuning/role/hyper-v-server/configuration)も参照してください。
+- 別々に読み取るカウンターには時刻の差があるため、短い測定では割り当て外に見えることがあります。双方の割り当て外の負荷は相殺しません。他の登録先やカウンターの欠落がある場合は帰属の判断を保留します。
 - 終了コード 0 は、full では採取と実効配置の照合成功、runtime では負荷の採取成功を表します。1 は未確認またはエラーです。稼働中の全期間の専有や収集性能を保証するものではありません。
 
 ## 自動タスク・常駐の一覧
@@ -232,8 +232,8 @@ SETTING の「アプリの割り当て」にある **[編集]** から、アプ�
 
 | 症状 | 対処 |
 |---|---|
-| `.\cpu-partition.ps1` の現状表示が「準分割 (Edge Box の固定が効いていません …)」と出る (full) | 記録 (`cpu-partition-log.txt`) を見る。「登録 '...' が見つかりません」なら登録名の不一致。設定コンソールで対象を確認し、正しい VM 名で計画を設定し直す。「割り当てられません: 0x80048007」は Edge Box 実行中に固定しようとしたもの → 『Edge Box 再起動』で停止中に固定される。それでも駄目なら CpuGroups.exe が使えない環境: [分割を解除] → 再起動 → runtime で適用 |
-| 『Edge Box 監視』に割り当て外の色や赤い使用率が出続ける | 上の読み取り専用検査で区画平均と実効配置を確認。結果と監査ログを保存し、稼働中に分割を解除したり再適用したりしない |
+| `.\cpu-partition.ps1` の現状表示が「準分割 (Edge Box の固定が効いていません …)」と出る (full) | 記録 (`cpu-partition-log.txt`) を見る。「登録 '...' が見つかりません」なら登録名の不一致。設定コンソールで対象を確認し、正しい登録名で計画を設定し直す。「割り当てられません: 0x80048007」は Edge Box 実行中に固定しようとしたもの → 『Edge Box 再起動』で停止中に固定される。それでも駄目なら CpuGroups.exe が使えない環境: [分割を解除] → 再起動 → runtime で適用 |
+| 『Edge Box 監視』で区画に合わない色・赤い使用率が出続ける | 内部処理だけで警告は出ません。上記の読み取り専用検査で実効配置を確認します。上部の検査結果と `cpu-full-status.json` の時刻・`MinrootOk`・`Bound`・`Message` を確認します。表示だけで再適用や解除を決めず、full では実際の物理コアと CPU グループの所属を照合してください。 |
 | full 適用後に「反映されていません」 | 再起動したか確認。再起動済みなら、その PC では minroot が効かないため `-Undo` して runtime へ |
 | Edge Box の動きが悪くなった | Windows 側を細くしすぎていないか (Edge Box のディスク/ネットワーク処理は Windows 側コアで動く)。実際の負荷を記録し、配分を見直す |
 | 元に全部戻したい | `.\cpu-partition.ps1 -Undo` → 再起動 |

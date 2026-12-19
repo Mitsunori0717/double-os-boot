@@ -4,7 +4,7 @@ setlocal DisableDelayedExpansion
 title Edge Box - Recovery menu 2 update
 cd /d "%SystemRoot%\System32" || exit /b 1
 echo Edge Box - Offline update for restore menu 2 and 3.
-echo Close restore.cmd and setup before continuing. No VM or physical disk operations.
+echo Close restore.cmd and setup before continuing. No EdgeBox or physical disk operations.
 python.exe -I -B -X utf8 -x "%~f0"
 set "result=%errorlevel%"
 if not "%result%"=="0" echo STOP. Do not restore. Check the message above.

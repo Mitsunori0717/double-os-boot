@@ -185,7 +185,7 @@ function Get-BiosManualSteps([string]$Vendor) {
         "3. 再起動して $flash でファイルを選び、更新します。",
         '   更新中は電源を切らない・リセットしないでください (失敗すると起動しなくなります)。',
         '4. 更新後は BIOS の設定が初期値に戻ることがあります。次を確認してください:',
-        '   - CPU の仮想化 (Intel Virtualization Technology / VT-x、SVM) と VT-d (IOMMU) を有効',
+        '   - CPU 設定で VT-x (AMD は SVM) と VT-d (IOMMU) を有効にする',
         '   - Intel 第 13・14 世代は「Intel Default Settings」(Intel の推奨電力設定) を選択',
         '   - 起動順 (Windows のディスクが先頭)',
         '5. Windows が起動したら setup\00-check-all.cmd で全体を確認し、この 01 をもう一度クリックして「最新」を記録します。'
@@ -327,7 +327,7 @@ if ($asusLatest) {
     if (Get-Command Get-VM -ErrorAction SilentlyContinue) { try { $running=@(Get-VM -ErrorAction Stop | Where-Object State -ne 'Off') } catch {} }
     if ($running.Count) {
         Write-Host ''
-        Write-Host ("Edge Box などの VM が動いています ({0})。デスクトップの「全部シャットダウン」以外では再起動しません。VM を正常終了してから、もう一度クリックしてください。" -f (($running | ForEach-Object Name) -join ', ')) -ForegroundColor Yellow
+        Write-Host ("停止を確認できない登録先があります ({0})。デスクトップの「全部シャットダウン」以外では再起動しません。表示された対象をすべて正常終了してから、もう一度クリックしてください。" -f (($running | ForEach-Object Name) -join ', ')) -ForegroundColor Yellow
         exit 0
     }
     $battery=Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1

@@ -69,7 +69,7 @@ function Resolve-EdgeBoxCpuGroup([string]$Output, [guid]$GroupId, [int[]]$GuestL
         if ($id -eq $GroupId) {
             $state = [pscustomobject]@{ Exists = $true; Lps = $lps; CpuCap = $cap }
         } elseif (@($lps | Where-Object { $_ -in $GuestLps }).Count) {
-            throw "別の CPU グループ $id がゲスト用 LP を含んでいます。"
+            throw "別の CPU グループ $id が EdgeBox 用の論理 CPU を含んでいます。"
         }
     }
     return $state
@@ -210,8 +210,8 @@ function Measure-EdgeBoxCpuSample($A, $B, [int[]]$HostLps, [int[]]$GuestLps, [in
     }
     $reason = if (-not $lpOk) { '論理 CPU の計測欠落または計画不一致' }
               elseif (-not $rootOk) { 'Windows の計測欠落またはリセット' }
-              elseif ($other) { '他の VM を検出' }
-              elseif (-not $vpOk) { '対象 VM の計測欠落・リセットまたは vCPU 数不一致' }
+              elseif ($other) { '別の登録先の稼働を検出' }
+              elseif (-not $vpOk) { 'EdgeBox の計測値の欠落・リセット、またはプロセッサ数の不一致' }
               else { '' }
     [pscustomobject]@{
         Stat=$stat; Complete=($reason -eq ''); Reason=$reason
@@ -228,12 +228,12 @@ function Get-EdgeBoxHypervisorLpCount([int]$Visible) {
     $counters = @(Get-CimInstance -ClassName Win32_PerfRawData_HvStats_HyperVHypervisorLogicalProcessor -Property Name -ErrorAction Stop)
     $ids = @(foreach ($counter in $counters) {
         if ($counter.Name -eq '_Total') { continue }
-        if ($counter.Name -notmatch '^Hv LP (\d+)$') { throw 'Hyper-V の論理 CPU 番号を読み取れません。' }
+        if ($counter.Name -notmatch '^Hv LP (\d+)$') { throw 'EdgeBox の管理機能から論理 CPU 番号を読み取れません。' }
         [int]$Matches[1]
     })
     if ($ids.Count -lt $Visible -or -not $ids.Count -or
         (Compare-Object ($ids | Sort-Object) @(0..($ids.Count-1)))) {
-        throw 'Hyper-V の論理 CPU 一覧を確認できません。ハイパーバイザーのパフォーマンスカウンターを確認してください。'
+        throw '論理 CPU の一覧を取得できません。Windows のパフォーマンスカウンターを確認してください。'
     }
     return $ids.Count
 }
@@ -325,11 +325,11 @@ function Set-EdgeBoxManualCpuStop($VM) {
     try {
         if (-not (Test-Path -LiteralPath $path -ErrorAction Stop)) { return }
         $config = Get-Content -LiteralPath $path -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-        if ($config.Mode -notin @('runtime','full') -or -not $config.VMName) { throw 'CPU 計画の対象 VM と方式を確認できません。' }
+        if ($config.Mode -notin @('runtime','full') -or -not $config.VMName) { throw 'CPU 計画にある EdgeBox の登録名と分割方式を確認できません。' }
         if ($config.Mode -ne 'full' -or $config.VMName -ne $VM.Name) { return }
-        if (-not $VM.Id -or ($config.VMId -and [string]$VM.Id -ne [string]$config.VMId)) { throw '停止対象の VM ID が CPU 計画と一致しません。' }
+        if (-not $VM.Id -or ($config.VMId -and [string]$VM.Id -ne [string]$config.VMId)) { throw '停止する EdgeBox の登録 ID が CPU 計画と一致しません。' }
         $current = @(Get-VM -Id $VM.Id -ErrorAction Stop)
-        if ($current.Count -ne 1 -or $current[0].Name -ne $VM.Name -or $current[0].Id -ne $VM.Id) { throw '停止対象の VM を確認できません。' }
+        if ($current.Count -ne 1 -or $current[0].Name -ne $VM.Name -or $current[0].Id -ne $VM.Id) { throw '停止する EdgeBox の登録を確認できません。' }
         $config | Add-Member NoteProperty VMId ([string]$VM.Id) -Force
         $config | Add-Member NoteProperty ManualStopBootId (Get-EdgeBoxCpuHostBootId) -Force
         Write-EdgeBoxCpuJson $path $config

@@ -57,7 +57,7 @@ function Get-BackupTarget {
         $matched = @($drives | Where-Object { $null -ne $_.DiskNumber -and $_.DiskNumber -eq $disk.Number })
         if (-not $matched.Count) { continue }
         if ($vm -or $drives.Count -ne 1) {
-            throw 'VM に別のディスクがあるか、物理ディスクが重複接続されています。'
+            throw 'EdgeBox に別のディスクがあるか、物理ディスクが重複接続されています。'
         }
         $vm = $candidate
         $drive = $matched[0]
@@ -76,7 +76,7 @@ function Get-BackupTarget {
         $cfg = Get-Content -LiteralPath $file -Encoding UTF8 -Raw | ConvertFrom-Json
         if ($cfg.Mode -notin 'full','runtime' -or $cfg.VMName -ne $vm.Name -or
             ($cfg.VMId -and [string]$cfg.VMId -ne [string]$vm.Id)) {
-            throw "CPU 計画の対象 VM を照合できません。$file"
+            throw "CPU 計画の対象と EdgeBox の登録を照合できません。$file"
         }
         $selection = $cfg | Select-Object Mode,HostLps,GuestLps,Scheduler,PendingReboot,PendingVM
         if ($plan) {
@@ -113,7 +113,7 @@ function Get-BackupTarget {
 function Get-CheckedBackupTarget($Root, $Expected) {
     $current = Get-BackupTarget -ProjectRoot $Root
     foreach ($key in 'VMId','VMName','DiskNumber','DiskGuid','UniqueId','SerialNumber','Size','LogicalSectorSize','HostDir','Generation') {
-        if ([string]$current.$key -cne [string]$Expected.$key) { throw "Edge Box の対象情報が変更されました ($key)。" }
+        if ([string]$current.$key -cne [string]$Expected.$key) { throw "EdgeBox の対象情報が変更されました ($($key -replace '^VMId$', '登録 ID' -replace '^VMName$', '登録名'))。" }
     }
     if (($current.CpuPlan | ConvertTo-Json -Compress) -ne ($Expected.CpuPlan | ConvertTo-Json -Compress)) {
         throw 'Edge Box の CPU 計画が変更されました。'
@@ -142,7 +142,7 @@ function Wait-BackupHeartbeat($Before) {
     for ($n=0; $n -le 45; $n++) {
         $vm = @(Get-VM -Id $Before.VMId -ErrorAction Stop)
         if ($vm.Count -ne 1 -or [string]$vm[0].Id -ne $Before.VMId -or $vm[0].Name -ne $Before.VMName -or
-            $vm[0].State -notin 'Running','Starting') { throw '同一 VM の稼働を確認できません。' }
+            $vm[0].State -notin 'Running','Starting') { throw '同じ EdgeBox の稼働を確認できません。' }
         if ($vm[0].State -eq 'Running') {
             if ([string]$vm[0].Heartbeat -in 'OkApplicationsHealthy','OkApplicationsUnknown') {
                 Write-Host 'Edge Box の Running 状態とハートビートを確認しました。'
@@ -155,7 +155,7 @@ function Wait-BackupHeartbeat($Before) {
         }
         if ($n -lt 45) { Start-Sleep -Seconds 2 }
     }
-    throw '起動後90秒以内にゲストの応答を確認できません。'
+    throw '起動後90秒以内に EdgeBox の応答を確認できません。'
 }
 
 function Invoke-BackupWindow {
@@ -217,7 +217,7 @@ function Invoke-BackupWindow {
                     if ($restore.State -notin 'Running','Starting') { throw "現在の状態は $($restore.State) です。" }
                     Wait-BackupHeartbeat $before
                 } catch {
-                    throw "Edge Box の稼働復帰を確認できません。Hyper-V で確認してください。$($_.Exception.Message)"
+                    throw "EdgeBox の稼働復帰を確認できません。起動状態を確認してください。$($_.Exception.Message)"
                 }
             }
         }

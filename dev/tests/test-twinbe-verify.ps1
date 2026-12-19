@@ -139,7 +139,7 @@ $ErrorActionPreference = 'Stop'
             Check-Verification (($calls -join ',') -eq 'GetCpuTopology,GetVmGroup,GetGroups,GetGroupVms') 'live checks independent of counters'
         }
         if ($scenario -eq 'ok') {
-            Check-Verification ($lines -match '平均.*Windows 0[.,]00% / Hyper-V 4[.,]00%') 'hypervisor cost is separate'
+            Check-Verification ($lines -match '平均.*Windows 0[.,]00% / 内部処理 4[.,]00%') 'hypervisor cost is separate'
         }
     }
 }

@@ -48,7 +48,7 @@ function Invoke-FitPreparation($Plan,$Image) {
     $previous=$env:EDGEBOX_SPARE
     try {
         $env:EDGEBOX_SPARE=ConvertTo-Argument $Plan.Spare
-        Write-Host 'バックアップのデータ領域を一時コピーし、容量を調整して照合します。まだ VM・SSD は変更しません。' -ForegroundColor Cyan
+        Write-Host 'バックアップのデータ領域を一時コピーし、容量を調整して照合します。まだ EdgeBox・SSD は変更しません。' -ForegroundColor Cyan
         $result=Invoke-Worker @('fit-prepare','--snapshot',$Plan.Snapshot,'--distro',$script:GrowthDistro) | ConvertFrom-Json
         if ($result.fitVerified -isnot [bool] -or !$result.fitVerified -or $result.targetSize -ne $Plan.Spare.Size -or
             $result.dataSize -le 0 -or !(Test-Path -LiteralPath $temp -PathType Leaf)) {
