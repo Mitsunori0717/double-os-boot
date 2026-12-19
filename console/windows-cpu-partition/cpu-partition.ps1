@@ -446,8 +446,9 @@ function Get-CpuGroupsExe {
 # --- Edge Box がいまどの CPU グループに属しているか (GUID 小文字。無し/不明は "") ---
 # 実機の出力: "VmName VmId CpuGroupId / Edge Box CB46099F-... B0EDB0ED-..." のように
 # Edge Box 自身の ID (VmId) も GUID で出るため、それを除いた最後の GUID をグループ ID とみなす
-function Get-VmGroupId([string]$Exe, [string]$Name, [string]$ExpectedVmId = '') {
+function Get-VmGroupId([string]$Exe, [string]$Name, [string]$ExpectedVmId = '', [hashtable]$Evidence = @{}) {
     $r = Invoke-CpuGroups $Exe @("GetVmGroup", "/VmName:$Name")
+    $Evidence.VmGroupTable = $r.Output
     if (-not $r.Ok) { return "" }
     try { $vmid = [guid](Get-VM -Name $Name -ErrorAction Stop).Id } catch { return "" }
     if ($ExpectedVmId -and $vmid.ToString() -ne $ExpectedVmId) { return "" }
@@ -458,14 +459,16 @@ function Get-VmGroupId([string]$Exe, [string]$Name, [string]$ExpectedVmId = '') 
 
 # Microsoft の表形式: CpuGroupId CpuCap LpIndexes (LP はカンマ区切り)。
 # https://learn.microsoft.com/windows-server/virtualization/hyper-v/manage/manage-hyper-v-cpugroups
-function Get-FullGroupState([string]$Exe, [int[]]$GuestLpsToCheck) {
+function Get-FullGroupState([string]$Exe, [int[]]$GuestLpsToCheck, [hashtable]$Evidence = @{}) {
     $r = Invoke-CpuGroups $Exe @('GetGroups')
+    $Evidence.GroupTable = $r.Output
     if (-not $r.Ok) { throw 'GetGroups で CPU グループ全件を確認できません。' }
     Resolve-EdgeBoxCpuGroup $r.Output $GroupId $GuestLpsToCheck
 }
 
-function Assert-FullMembers([string]$Exe, $VM, [bool]$Attached) {
+function Assert-FullMembers([string]$Exe, $VM, [bool]$Attached, [hashtable]$Evidence = @{}) {
     $members = Invoke-CpuGroups $Exe @('GetGroupVms', "/GroupId:$GroupId")
+    $Evidence.MemberTable = $members.Output
     if (-not $members.Ok -or -not (Test-EdgeBoxGroupMembers $members.Output $GroupId $VM.Id $Attached)) {
         throw 'GetGroupVms で他 VM の同居または所属の不整合を検出しました。専有を確認できません。'
     }
@@ -508,24 +511,27 @@ function Start-AfterMemoryChange($ExpectedVM) {
 # --- CPU グループを作り直して Edge Box を固定する (何度呼んでも同じ結果になる) ---
 # 所属と実際の LP の両方を確認する。変更は停止中だけ、他 VM の使うグループは変更しない。
 # 戻り値: @{ Bound = 成立したか; Message = 説明 }
-function Invoke-FullBind([string]$Exe, [int[]]$GuestArr, $VmObj, [switch]$VerifyOnly) {
+function Invoke-FullBind([string]$Exe, [int[]]$GuestArr, $VmObj, [switch]$VerifyOnly, [hashtable]$Evidence = @{}) {
     if (-not $Exe) { return [pscustomobject]@{ Bound = $false; Message = "CpuGroups.exe がありません" } }
     if (-not $VmObj) {
         $names = @(Get-VM -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
         return [pscustomobject]@{ Bound = $false; Message = ("登録 '$VMName' が見つかりません (ある登録: " + $(if ($names.Count -gt 0) { $names -join ", " } else { "なし" }) + ")") }
     }
     $lpText = ConvertTo-LpRangeText $GuestArr
+    $Evidence.VmGroupTable = $null
+    $Evidence.GroupTable = $null
+    $Evidence.MemberTable = $null
     try {
         if (-not $GuestArr.Count -or @($GuestArr | Where-Object { $_ -lt 0 }).Count -or
             @($GuestArr | Sort-Object -Unique).Count -ne $GuestArr.Count) { throw 'CPU 計画の LP 番号が不正です。計画を作成し直してください。' }
         $expectedLps = (@($GuestArr | Sort-Object) -join ',')
         $VmObj = Get-FullPlanVM $VmObj
-        $cur = Get-VmGroupId $Exe $VmObj.Name ([string]$VmObj.Id)
+        $cur = Get-VmGroupId $Exe $VmObj.Name ([string]$VmObj.Id) $Evidence
         if (-not $cur) { throw 'CPU グループ所属を確認できません。CpuGroups.exe GetVmGroup で対象 VM の ID を確認してください。' }
-        $group = Get-FullGroupState $Exe $GuestArr
+        $group = Get-FullGroupState $Exe $GuestArr $Evidence
         if ($cur -notin @('none',$GroupId)) { throw "対象 VM は別の CPU グループに所属しています ($cur)。" }
         if ($group.Exists) {
-            Assert-FullMembers $Exe $VmObj ($cur -eq $GroupId)
+            Assert-FullMembers $Exe $VmObj ($cur -eq $GroupId) $Evidence
         } elseif ($cur -eq $GroupId) { throw '所属先がグループ一覧にありません。' }
         $affinityMatches = $group.Exists -and (($group.Lps -join ',') -eq $expectedLps)
         if ($cur -eq $GroupId -and $affinityMatches) {
@@ -540,34 +546,36 @@ function Invoke-FullBind([string]$Exe, [int[]]$GuestArr, $VmObj, [switch]$Verify
             if ($cur -eq $GroupId) {
                 $VmObj = Get-FullPlanVM $VmObj -RequireOff
                 $detach = Invoke-CpuGroups $Exe @('SetVmGroup', "/VmName:$($VmObj.Name)", "/GroupId:$NullGroupId")
-                if (-not $detach.Ok -or (Get-VmGroupId $Exe $VmObj.Name ([string]$VmObj.Id)) -ne 'none') {
+                if (-not $detach.Ok -or (Get-VmGroupId $Exe $VmObj.Name ([string]$VmObj.Id) $Evidence) -ne 'none') {
                     throw "古い CPU グループの解除を確認できません: $($detach.Output)"
                 }
             }
             $VmObj = Get-FullPlanVM $VmObj -RequireOff
-            Assert-FullMembers $Exe $VmObj $false
+            Assert-FullMembers $Exe $VmObj $false $Evidence
             $deleted = Invoke-CpuGroups $Exe @('DeleteGroup', "/GroupId:$GroupId")
             if (-not $deleted.Ok) { throw "古い CPU グループを削除できません: $($deleted.Output)" }
-            $group = Get-FullGroupState $Exe $GuestArr
+            $group = Get-FullGroupState $Exe $GuestArr $Evidence
             if ($group.Exists) { throw '古い CPU グループが残っています。GetGroups を確認して再適用してください。' }
         }
         if (-not $group.Exists) {
+            $Evidence.BeforeCreate = $Evidence.GroupTable
             $VmObj = Get-FullPlanVM $VmObj -RequireOff
             $created = Invoke-CpuGroups $Exe @('CreateGroup', "/GroupId:$GroupId", "/GroupAffinity:$($GuestArr -join ',')")
             if (-not $created.Ok) { throw "CPU グループを作成できません: $($created.Output)" }
-            $group = Get-FullGroupState $Exe $GuestArr
+            $group = Get-FullGroupState $Exe $GuestArr $Evidence
             if (-not $group.Exists -or ($group.Lps -join ',') -ne $expectedLps) { throw '作成した CPU グループの LP が計画と一致しません。GetGroups の LpIndexes を確認してください。' }
         }
         $VmObj = Get-FullPlanVM $VmObj -RequireOff
-        Assert-FullMembers $Exe $VmObj $false
+        Assert-FullMembers $Exe $VmObj $false $Evidence
+        $Evidence.BeforeAttach = $Evidence.MemberTable
         $bound = Invoke-CpuGroups $Exe @('SetVmGroup', "/VmName:$($VmObj.Name)", "/GroupId:$GroupId")
         if (-not $bound.Ok) { throw "CPU グループを割り当てられません: $($bound.Output)" }
-        $group = Get-FullGroupState $Exe $GuestArr
-        if ((Get-VmGroupId $Exe $VmObj.Name ([string]$VmObj.Id)) -ne $GroupId -or
+        $group = Get-FullGroupState $Exe $GuestArr $Evidence
+        if ((Get-VmGroupId $Exe $VmObj.Name ([string]$VmObj.Id) $Evidence) -ne $GroupId -or
             -not $group.Exists -or ($group.Lps -join ',') -ne $expectedLps) {
             throw '割り当て後の CPU グループ所属または LP を確認できません。GetVmGroup と GetGroups を確認してください。'
         }
-        Assert-FullMembers $Exe $VmObj $true
+        Assert-FullMembers $Exe $VmObj $true $Evidence
         $null = Get-FullPlanVM $VmObj -RequireOff
         return [pscustomobject]@{ Bound = $true; CpuCap = $group.CpuCap; ObservedLps = $group.Lps; Message = "CPU グループを作成し、Edge Box を CPU $lpText に固定しました" }
     } catch {
@@ -581,6 +589,7 @@ function Write-FullStatus([hashtable]$H) {
     $H.RequestedScheduler = $Scheduler
     $H.GroupId = $GroupId
     if (-not $H.Source) { $H.Source = 'plan' }
+    if ($H.Bound -eq $false) { $H.ObservedLps = $null; $H.CpuCap = $null }
     Write-CpuAudit 'full' $H
     Write-EdgeBoxCpuJson $FullStatusFile $H
 }
@@ -696,7 +705,7 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
         [string]$cfg2.LastVmStartBootId -eq $proof.BootId -and [string]$vm2.State -eq 'Running' -and
         [string]$vm2.AutomaticStartAction -eq 'Nothing' -and
         [int](Get-VMProcessor -VM $vm2 -ErrorAction Stop).Count -eq $GuestArr.Count) {
-        $existing = Invoke-FullBind $exe2 $GuestArr $vm2 -VerifyOnly
+        $existing = Invoke-FullBind $exe2 $GuestArr $vm2 -Evidence $proof -VerifyOnly
         $proof.Source = 'recheck'
         $proof.Bound = [bool]$existing.Bound
         $proof.Message = $existing.Message
@@ -725,7 +734,7 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
             throw "Edge Box の vCPU 数 ($vcpu2) が計画 ($($GuestArr.Count)) と一致しません。正常停止後に再適用してください。"
         }
         $proof.VcpuCount = $vcpu2
-        $bind = Invoke-FullBind $exe2 $GuestArr $vm2
+        $bind = Invoke-FullBind $exe2 $GuestArr $vm2 -Evidence $proof
     } catch { $bind = [pscustomobject]@{ Bound = $false; Message = $_.Exception.Message } }
     Write-PinLog "Full: $($bind.Message)"
     if ($bind.Bound) {
@@ -762,7 +771,7 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
             $vm2 = Get-FullPlanVM $vm2
             Assert-OnlyEdgeBoxActive $vm2 $proof
             Assert-FullLayout $exe2 $HostArr $GuestArr $Scheduler $proof
-            $final = Invoke-FullBind $exe2 $GuestArr $vm2 -VerifyOnly
+            $final = Invoke-FullBind $exe2 $GuestArr $vm2 -Evidence $proof -VerifyOnly
             $proof.VcpuCount = [int](Get-VMProcessor -VM $vm2 -ErrorAction Stop).Count
             $proof.ObservedLps = $final.ObservedLps; $proof.CpuCap = $final.CpuCap
             if (-not $final.Bound -or $proof.VcpuCount -ne $GuestArr.Count) { throw "起動準備後の割り当て不一致。$($final.Message)" }
@@ -799,7 +808,7 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
         try {
             $vm2 = Get-FullPlanVM $vm2 -RequireOff
             Assert-FullLayout $exe2 $HostArr $GuestArr $Scheduler $proof
-            $finalBind = Invoke-FullBind $exe2 $GuestArr $vm2 -VerifyOnly
+            $finalBind = Invoke-FullBind $exe2 $GuestArr $vm2 -Evidence $proof -VerifyOnly
             if ($finalBind.Bound -and [int](Get-VMProcessor -VM $vm2 -ErrorAction Stop).Count -ne $GuestArr.Count) {
                 throw '起動直前の vCPU 数が計画と一致しません。'
             }
@@ -820,7 +829,7 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
             if ([string]$vm2.State -ne 'Running') { throw 'Edge Box の Running 状態を確認できません。次回の確認で再試行します。' }
             Assert-OnlyEdgeBoxActive $vm2 $proof
             Assert-FullLayout $exe2 $HostArr $GuestArr $Scheduler $proof
-            $after = Invoke-FullBind $exe2 $GuestArr $vm2 -VerifyOnly
+            $after = Invoke-FullBind $exe2 $GuestArr $vm2 -Evidence $proof -VerifyOnly
             $proof.Source = 'running'; $proof.VMState = 'Running'
             $proof.ObservedLps = $after.ObservedLps; $proof.CpuCap = $after.CpuCap
             $proof.VcpuCount = [int](Get-VMProcessor -VM $vm2 -ErrorAction Stop).Count
@@ -1612,6 +1621,13 @@ if ($Undo) {
     }
 
     $cfgU = Get-SavedConfig
+    if ($cfgU -and ($cfgU.VMName -ne $VMName -or ($cfgU.VMId -and
+        [string](Get-VM -Name $VMName -ErrorAction Stop).Id -ne [string]$cfgU.VMId))) {
+        throw '解除対象の VM が保存された CPU 計画と一致しません。'
+    }
+    if ($cfgU) {
+        Write-CpuAudit $cfgU.Mode @{Source='undo';Result='requested';VMName=$VMName;VMId=$cfgU.VMId;HostIndexes=$cfgU.HostLps;GuestIndexes=$cfgU.GuestLps}
+    }
 
     # 0) 締め出しの常駐を止める (先に止めないと固定し直されてしまう)。固定していたプロセスを全コアへ戻す
     $hadWatch = [bool](Get-ScheduledTask -TaskName $WatchTaskName -ErrorAction SilentlyContinue)
@@ -1669,26 +1685,21 @@ if ($Undo) {
 
     # 3) CPU グループ
     $exe = Find-CpuGroupsExe
-    if ($exe) {
-        $r1 = Invoke-CpuGroups $exe @("SetVmGroup", "/VmName:$VMName", "/GroupId:$NullGroupId")
-        $r2 = Invoke-CpuGroups $exe @("DeleteGroup", "/GroupId:$GroupId")
-        if ($r1.Ok -or $r2.Ok) { Write-Host "  CPU グループを解除・削除しました" -ForegroundColor Green }
-        else { Write-Host "  CPU グループ: 登録なし" }
+    if ($exe -and $cfgU.Mode -eq 'full' -and $cfgU.VMId) {
+        $owned = Get-VmGroupId $exe $VMName $cfgU.VMId
+        if ($owned -eq $GroupId) {
+            $undoVM = Get-VM -Name $VMName -ErrorAction Stop
+            Assert-FullMembers $exe $undoVM $true
+            $r1 = Invoke-CpuGroups $exe @("SetVmGroup", "/VmName:$VMName", "/GroupId:$NullGroupId")
+            if ($r1.Ok -and (Get-VmGroupId $exe $VMName $cfgU.VMId) -eq 'none') {
+                Assert-FullMembers $exe $undoVM $false
+                $r2 = Invoke-CpuGroups $exe @("DeleteGroup", "/GroupId:$GroupId")
+                if (-not $r2.Ok) { Write-Warning '空グループを削除できません。GetGroups を確認してください。' }
+            } else { Write-Warning 'CPU グループの解除を確認できません。再起動後に再確認してください。' }
+        }
     }
 
-    # 4) 処理能力予約を戻す (Edge Box 停止中のみ変更可能)
-    try {
-        $vm = Get-VM -Name $VMName -ErrorAction Stop
-        if ((Get-VMProcessor -VMName $VMName).Reserve -gt 0) {
-            if ($vm.State -eq "Off") {
-                Set-VMProcessor -VMName $VMName -Reserve 0
-                Write-Host "  処理能力予約 (Reserve) を 0 に戻しました" -ForegroundColor Green
-            } else {
-                Write-Host "  処理能力予約 (Reserve) は Edge Box 停止中に次で戻せます: Set-VMProcessor -VMName $VMName -Reserve 0" -ForegroundColor Yellow
-            }
-        }
-    } catch { }
-
+    # 4) 予約率は変更しない。既存の管理者設定を保存する。
     # 5) bcdedit (minroot・スケジューラ) を既定へ
     $bcdTouched = $false
     foreach ($name in @("hypervisorrootproc", "hypervisorschedulertype")) {
@@ -1700,7 +1711,10 @@ if ($Undo) {
 
     # 6) 設定ファイル
     if (Test-Path $ConfigFile) { Remove-Item $ConfigFile -Force }
-    Write-PinLog "Undo: 全設定を解除"
+    Write-PinLog "Undo: 計画を解除。再起動後に実効設定を確認してください。"
+    if ($cfgU) {
+        Write-CpuAudit $cfgU.Mode @{Source='undo';Result='plan-removed';VMName=$VMName;VMId=$cfgU.VMId;BcdTouched=$bcdTouched}
+    }
 
     Write-Host ""
     if ($bcdTouched) {

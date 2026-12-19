@@ -129,7 +129,9 @@ exit 0
     }
     Reset-GroupFixture
     $vm.State='Running'
-    Check (Invoke-FullBind 'fixture' @(2,1) $vm).Bound 'official table accepts the same LP set in any order'
+    $tables=@{}
+    Check (Invoke-FullBind 'fixture' @(2,1) $vm -Evidence $tables).Bound 'official table accepts the same LP set in any order'
+    Check ($tables.MemberTable -like "*$id*" -and $tables.GroupTable -like '*65536*' -and $tables.VmGroupTable -like "*$GroupId*") 'capture live group tables'
     Check ($cg.Mutations.Count -eq 0) 'matching running group must stay untouched'
     Check (-not (Invoke-FullBind 'fixture' @(1,3) $vm).Bound) 'same ID with different running affinity must fail'
     Check ($cg.Mutations.Count -eq 0) 'running affinity mismatch must not mutate any group'
@@ -284,15 +286,15 @@ exit 0
     }
     Reset-StageFixture
     $conflict = {
-        function Get-VM {
+        function Get-VM([string]$Name) {
             $script:vm
-            if ($script:bindCalls -ge 1) { [pscustomobject]@{Name='Concurrent';Id=$other;State='Running'} }
+            if (-not $Name -and $script:bindCalls -ge 1) { [pscustomobject]@{Name='Concurrent';Id=$other;State='Running'} }
         }
         foreach ($PrepareOnly in @($true,$false)) {
             Reset-StageFixture
             $accepted=$false
             try { $accepted=Invoke-FullStage2 $hostLps $guestLps $false } catch { }
-            Check (!$accepted -and !$started.Count -and !$fullStatus.Bound -and $fullStatus.OtherActiveVMs.Count -eq 1) 'other VM started during I/O preparation'
+            Check (!$accepted -and !$started.Count -and !$fullStatus.Bound -and $fullStatus.OtherActiveVMs.Count -eq 1) "other VM started during I/O preparation (prepare=$PrepareOnly reason=$($fullStatus.Message))"
         }
     }
     & $conflict
