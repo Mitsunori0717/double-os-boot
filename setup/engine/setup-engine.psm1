@@ -76,6 +76,10 @@ function Test-SetupTask([string]$Name, [string]$Script, [string]$Argument = '', 
     if (-not $a.Count) { return $false }
     if ($ExactAction -and (@($t.Actions).Count -ne 1 -or [string]$a[0].Arguments -ne $ExactAction)) { return $false }
     if ($Boot) {
+        if ($Name -eq 'CpuPartition-Boot') {
+            Import-Module (Join-Path $script:Root 'console\windows-cpu-partition\cpu-tool.psm1') -ErrorAction Stop
+            if (-not (Test-EdgeBoxBootRepeat $t)) { return $false }
+        }
         $enabledBoot = @($t.Triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger' -and $_.Enabled })
         if (-not $enabledBoot.Count -or $t.Principal.UserId -notin @('SYSTEM','NT AUTHORITY\SYSTEM','S-1-5-18') -or
             @($t.Actions).Count -ne 1 -or $a[0].Arguments -match '(?i)(?:^|\s)-PrepareOnly(?:\s|$)') { return $false }
@@ -182,24 +186,25 @@ function Get-SetupCpuState {
         return (New-SetupState NeedsWork 'BCD または CPU 起動タスクが計画と一致していません。')
     }
     $sched = Get-SetupScheduler
-    $p = @(Get-CimInstance Win32_Processor -ErrorAction Stop)
-    $cores = ($p | Measure-Object NumberOfCores -Sum).Sum
-    $lps = ($p | Measure-Object NumberOfLogicalProcessors -Sum).Sum
-    # cpu-partition.ps1 の Get-CpuTopology と同じ判定（混成コアの端数も含む）。
-    $smt=1
-    if ($cores -gt 0 -and ($lps % $cores) -eq 0) { $smt=[int]($lps/$cores) }
-    $schedOk = $sched -eq $expected -or ($expected -eq 'core' -and $sched -eq 'classic' -and $smt -eq 1)
+    $schedOk = $expected -in 'core','classic' -and ($sched -eq $expected -or ($expected -eq 'core' -and $sched -eq 'classic'))
     if ([Environment]::ProcessorCount -ne $bcd.RootProc -or -not $schedOk) {
         return (New-SetupState RebootRequired 'BCD は設定済みですが、現在の CPU 数・スケジューラに反映されていません。')
     }
     $st = Read-SetupJson (Join-Path $script:Root 'console\windows-cpu-partition\cpu-full-status.json')
     $boot = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
     # 古い Bound=true を信用しない。現在の起動の状態と CPU グループを読み取りで照合する。
-    $fresh = $st -and $st.At -and ([datetime]$st.At -ge $boot.AddSeconds(-5)) -and $st.MinrootOk -and $st.Bound
     $exe = Join-Path $script:Root 'console\windows-cpu-partition\tools\CpuGroups.exe'
     if (-not (Test-Path -LiteralPath $exe)) { return (New-SetupState NeedsWork 'CpuGroups.exe がありません。') }
     Import-Module (Join-Path $script:Root 'console\windows-cpu-partition\cpu-tool.psm1') -ErrorAction Stop
     $groupId='b0edb0ed-c01e-4a11-8000-0000000000e1'
+    $fresh = Test-EdgeBoxFullStatus $st $cfg ($boot.ToUniversalTime().Ticks.ToString([Globalization.CultureInfo]::InvariantCulture))
+    $topology=Get-SetupCpuGroupOutput $exe @('GetCpuTopology')
+    if ($topology.ExitCode -ne 0 -or -not (Test-GuestCoresExclusive $topology.Output $hostLps $guestLps)) {
+        throw 'ゲスト用の物理コアと RootVpIndex を確認できません。'
+    }
+    if (@(Get-VM -ErrorAction Stop | Where-Object { $_.Id -ne $vm.Id -and [string]$_.State -notin 'Off','Saved' }).Count) {
+        throw '別の VM が稼働中または状態不明です。専用機の構成を確認してください。'
+    }
     $membership=Get-SetupCpuGroupOutput $exe @('GetVmGroup',('/VmName:'+$vm.Name))
     if ($membership.ExitCode -ne 0) { throw 'CPU グループへの所属を照会できません。' }
     $group=Resolve-EdgeBoxVmGroupId $membership.Output ([guid]$vm.Id)
@@ -208,7 +213,11 @@ function Get-SetupCpuState {
     }
     $groups=Get-SetupCpuGroupOutput $exe @('GetGroups')
     if ($groups.ExitCode -ne 0) { throw 'CPU グループの論理 CPU 番号を照会できません。' }
-    $affinity=Resolve-EdgeBoxCpuGroup $groups.Output ([guid]$groupId)
+    $members=Get-SetupCpuGroupOutput $exe @('GetGroupVms',('/GroupId:'+$groupId))
+    if ($members.ExitCode -ne 0 -or -not (Test-EdgeBoxGroupMembers $members.Output $groupId $vm.Id $true)) {
+        throw '対象 VM の CPU グループ専有を確認できません。'
+    }
+    $affinity=Resolve-EdgeBoxCpuGroup $groups.Output ([guid]$groupId) $guestLps
     if (-not $affinity.Exists -or ($affinity.Lps -join ',') -ne ($guestLps -join ',') -or
         [int](Get-VMProcessor -VM $vm -ErrorAction Stop).Count -ne $guestLps.Count) {
         return (New-SetupState NeedsWork 'CPU グループの論理 CPU 番号または VM のプロセッサ数が計画と異なります。')

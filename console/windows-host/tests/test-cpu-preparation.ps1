@@ -61,7 +61,7 @@ exit 0
     # Use real table parsing and binding functions with synthetic Hyper-V responses.
     $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'windows-cpu-partition/cpu-partition.ps1'),[ref]$null,[ref]$null)
     foreach ($f in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-                $n.Name -in @('Get-VmGroupId','Assert-FullMembers','Get-FullGroupState','Get-FullPlanVM','Invoke-FullBind','Invoke-FullStage2','Assert-FullLayout','Write-CpuAudit','Write-FullStatus',
+                $n.Name -in @('Get-VmGroupId','Assert-OnlyEdgeBoxActive','Assert-FullMembers','Get-FullGroupState','Get-FullPlanVM','Invoke-FullBind','Invoke-FullStage2','Assert-FullLayout','Write-CpuAudit','Write-FullStatus',
                     'ConvertTo-LpArray','Resolve-Plan','Assert-FullPlanTarget','Save-FullPlan','Start-AfterMemoryChange')},$false)) {
         # Extracted functions have no source path; keep optional I/O work inside the empty fixture.
         $definition=$f.Extent.Text.Replace('$PSScriptRoot','$cpu')
@@ -282,6 +282,20 @@ exit 0
             Check ((Invoke-FullStage2 $hostLps $guestLps $false) -eq $expected) 'only core to classic fallback allowed'
         }
     }
+    Reset-StageFixture
+    $conflict = {
+        function Get-VM {
+            $script:vm
+            if ($script:bindCalls -ge 1) { [pscustomobject]@{Name='Concurrent';Id=$other;State='Running'} }
+        }
+        foreach ($PrepareOnly in @($true,$false)) {
+            Reset-StageFixture
+            $accepted=$false
+            try { $accepted=Invoke-FullStage2 $hostLps $guestLps $false } catch { }
+            Check (!$accepted -and !$started.Count -and !$fullStatus.Bound -and $fullStatus.OtherActiveVMs.Count -eq 1) 'other VM started during I/O preparation'
+        }
+    }
+    & $conflict
     Reset-StageFixture
     $failAt=3
     Check (-not (Invoke-FullStage2 $hostLps $guestLps $false)) 'post-start drift is not success'

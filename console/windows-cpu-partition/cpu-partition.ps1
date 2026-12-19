@@ -471,6 +471,14 @@ function Assert-FullMembers([string]$Exe, $VM, [bool]$Attached) {
     }
 }
 
+# グループ未所属の VM が同じ LP で動く可能性があるため、認識できる他 VM を毎回再照会する。
+function Assert-OnlyEdgeBoxActive($VM, [hashtable]$Evidence) {
+    $Evidence.OtherActiveVMs = @(Get-VM -ErrorAction Stop |
+        Where-Object { $_.Id -ne $VM.Id -and [string]$_.State -notin 'Off','Saved' } |
+        ForEach-Object { [string]$_.Id })
+    if ($Evidence.OtherActiveVMs.Count) { throw '別の Hyper-V VM が稼働中または状態不明のため、この専用機での独立性を確認できません。' }
+}
+
 function Get-FullPlanVM($ExpectedVM, [switch]$RequireOff) {
     $found = @(Get-VM -Name $ExpectedVM.Name -ErrorAction Stop)
     if ($found.Count -ne 1 -or $found[0].Name -ne $ExpectedVM.Name -or
@@ -588,7 +596,8 @@ function Register-BootTask {
     $boot.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) `
         -RepetitionInterval (New-TimeSpan -Minutes 5)).Repetition
     $logon = New-ScheduledTaskTrigger -AtLogOn
-    $registered = Register-ScheduledTask -TaskName $BootTaskName -Trigger @($boot,$logon) -Action $action -Principal $principal -Settings $settings -Force -ErrorAction Stop
+    Register-ScheduledTask -TaskName $BootTaskName -Trigger @($boot,$logon) -Action $action -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+    $registered = Get-ScheduledTask -TaskName $BootTaskName -TaskPath '\' -ErrorAction Stop
     if (-not (Test-EdgeBoxBootRepeat $registered)) { throw '起動後 5 分ごとの CPU 再検査を登録できません。' }
 }
 function Unregister-BootTask {
@@ -657,10 +666,7 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
             throw "実効スケジューラ=$schedNow2 (指定=$Scheduler)、Windows LP 数=$visibleLps (計画=$wantRootProc)。再起動と現在の起動イベントを確認してください。"
         }
         if ([string]$vm2.State -notin 'Running','Off') { throw "Edge Box は状態遷移中です ($($vm2.State))。" }
-        # 未所属の VM はグループ外からも同じ LP を使える。専用機では他 VM を自動停止しない。
-        $proof.OtherActiveVMs = @($allVMs | Where-Object { $_.Id -ne $vm2.Id -and [string]$_.State -notin 'Off','Saved' } |
-            ForEach-Object { [string]$_.Id })
-        if ($proof.OtherActiveVMs.Count) { throw '別の Hyper-V VM が稼働中または状態不明のため、この専用機での独立性を確認できません。' }
+        Assert-OnlyEdgeBoxActive $vm2 $proof
         # CpuGroups.exe
         $exe2 = Find-CpuGroupsExe
         if (-not $exe2) {
@@ -750,7 +756,23 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
         $s11 = Join-Path (Split-Path $PSScriptRoot -Parent) "windows-host\11-io-passthrough.ps1"
         if (Test-Path $s11) { try { $r11 = & $s11 -VMName $VMName -ApplyPending -Quiet; if ($r11) { Write-PinLog ([string]$r11) } } catch { } }
     }
-    if ($PrepareOnly -or -not $cfg2.ManageVmStart -or $cfg2.VMName -ne $VMName) { return $true }
+    if ($PrepareOnly) {
+        $proof.Source = 'prepare-final'
+        try {
+            $vm2 = Get-FullPlanVM $vm2
+            Assert-OnlyEdgeBoxActive $vm2 $proof
+            Assert-FullLayout $exe2 $HostArr $GuestArr $Scheduler $proof
+            $final = Invoke-FullBind $exe2 $GuestArr $vm2 -VerifyOnly
+            $proof.VcpuCount = [int](Get-VMProcessor -VM $vm2 -ErrorAction Stop).Count
+            $proof.ObservedLps = $final.ObservedLps; $proof.CpuCap = $final.CpuCap
+            if (-not $final.Bound -or $proof.VcpuCount -ne $GuestArr.Count) { throw "起動準備後の割り当て不一致。$($final.Message)" }
+        } catch {
+            $proof.Bound = $false; $proof.Message = $_.Exception.Message
+        }
+        Write-FullStatus $proof
+        return $proof.Bound
+    }
+    if (-not $cfg2.ManageVmStart -or $cfg2.VMName -ne $VMName) { return $true }
     $bootId = $proof.BootId
     if ([string]$cfg2.LastVmStartBootId -eq $bootId -or [string]$cfg2.ManualStopBootId -eq $bootId) { return $true }
 
@@ -792,9 +814,12 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
         }
         try {
             $vm2 = Get-FullPlanVM $vm2 -RequireOff
+            Assert-OnlyEdgeBoxActive $vm2 $proof
             Start-VM -VM $vm2 -ErrorAction Stop
             $vm2 = Get-FullPlanVM $vm2
             if ([string]$vm2.State -ne 'Running') { throw 'Edge Box の Running 状態を確認できません。次回の確認で再試行します。' }
+            Assert-OnlyEdgeBoxActive $vm2 $proof
+            Assert-FullLayout $exe2 $HostArr $GuestArr $Scheduler $proof
             $after = Invoke-FullBind $exe2 $GuestArr $vm2 -VerifyOnly
             $proof.Source = 'running'; $proof.VMState = 'Running'
             $proof.ObservedLps = $after.ObservedLps; $proof.CpuCap = $after.CpuCap
@@ -809,7 +834,14 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
             Write-FullStatus $proof
             Write-PinLog "Full: 起動後 $($proof.Message)"
         }
-        catch { Write-PinLog "Full: Edge Box の起動に失敗: $($_.Exception.Message)"; throw }
+        catch {
+            $proof.Source = 'start-error'
+            $proof.Bound = $false
+            $proof.Message = $_.Exception.Message
+            Write-FullStatus $proof
+            Write-PinLog "Full: 起動時のエラー $($proof.Message)"
+            throw
+        }
     }
     if ([string]$vm2.State -eq 'Running') {
         $cfg2 | Add-Member -NotePropertyName LastVmStartBootId -NotePropertyValue $bootId -Force
@@ -2097,11 +2129,10 @@ if (-not $bcdReady) {
     }
 
     if (-not $exe) { throw '署名済み CpuGroups.exe を準備できないため、BCD は変更しません。' }
-    Invoke-Bcdedit @("/set", "hypervisorschedulertype", $Scheduler)
-    Invoke-Bcdedit @("/set", "hypervisorrootproc", "$wantRootProc")
-
     Register-BootTask
     Save-FullPlan $plan $vm $cfg $true
+    Invoke-Bcdedit @("/set", "hypervisorschedulertype", $Scheduler)
+    Invoke-Bcdedit @("/set", "hypervisorrootproc", "$wantRootProc")
     Write-PinLog "Apply(full) 第1段階: sched=$Scheduler rootproc=$wantRootProc"
 
     # runtime 用の自動タスク・常駐は外し、full 用の起動タスクを登録する

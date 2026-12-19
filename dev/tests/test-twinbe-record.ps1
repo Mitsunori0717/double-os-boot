@@ -26,8 +26,8 @@ $data = Measure-HostCounters $a $b @(0,2)
 Check ($data.HostBusyPct -eq 90 -and $data.HostLps.Count -eq 2) 'average only planned Windows LPs'
 Check ($data.HostLps[1].LP -eq 2 -and $data.HostLps[1].BusyPct -eq 80) 'inverse CPU timer'
 Check ($data.HostLps[0].DpcPct -eq 0.5 -and $data.HostLps[0].InterruptPct -eq 0.25) 'DPC and interrupt fractions'
-Check ($data.HostLps[0].IntervalMs -eq 2000 -and $data.DiskReadBytesSec -eq 50 -and $data.DiskWriteBytesSec -eq 300) 'actual interval for disk rates'
-Check ($data.Interfaces[0].RxBytesSec -eq 400 -and $data.Interfaces[0].TxBytesSec -eq 150) 'per-interface network rates'
+Check ($data.HostLps[0].IntervalMs -eq 2000 -and [Math]::Abs($data.DiskReadBytesSec - 50) -lt 1e-6 -and [Math]::Abs($data.DiskWriteBytesSec - 300) -lt 1e-6) 'actual interval for disk rates'
+Check ([Math]::Abs($data.Interfaces[0].RxBytesSec - 400) -lt 1e-6 -and [Math]::Abs($data.Interfaces[0].TxBytesSec - 150) -lt 1e-6) 'per-interface network rates'
 foreach ($condition in @('stale','reset','missing','network')) {
     $b = CounterFixture 2
     switch ($condition) {
