@@ -77,7 +77,7 @@ try {
             Invoke-FileCheck ($directory.Replace('\','-')+'-'+$test.BaseName) $powershell @('-NoProfile','-ExecutionPolicy','Bypass','-File',$test.FullName)
         }
     }
-    foreach ($test in @(Get-ChildItem -LiteralPath (Join-Path $root 'dev\tests') -Filter 'test-backup-*.ps1' -File | Sort-Object Name)) {
+    foreach ($test in @(Get-ChildItem -LiteralPath (Join-Path $root 'dev\tests') -Filter 'test-*.ps1' -File | Sort-Object Name)) {
         Invoke-FileCheck $test.BaseName $powershell @('-NoProfile','-ExecutionPolicy','Bypass','-File',$test.FullName)
     }
     Invoke-FileCheck 'Python-release' $python @('-B','-m','unittest','discover','-s','dev/tests','-p','test_*.py','-v')

@@ -61,11 +61,24 @@ exit 0
     # Use real table parsing and binding functions with synthetic Hyper-V responses.
     $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'windows-cpu-partition/cpu-partition.ps1'),[ref]$null,[ref]$null)
     foreach ($f in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-                $n.Name -in @('Get-VmGroupId','Get-GuidsInText','Get-FullGroupState','Get-FullPlanVM','Invoke-FullBind','Invoke-FullStage2','Test-GuestCoresExclusive','Test-ClassicGuestLayout',
+                $n.Name -in @('Get-VmGroupId','Assert-RefreshTarget','Assert-OnlyEdgeBoxActive','Assert-FullMembers','Get-FullGroupState','Get-FullPlanVM','Invoke-FullBind','Invoke-FullStage2','Assert-FullLayout','Write-CpuAudit','Write-FullStatus',
                     'ConvertTo-LpArray','Resolve-Plan','Assert-FullPlanTarget','Save-FullPlan','Start-AfterMemoryChange')},$false)) {
         # Extracted functions have no source path; keep optional I/O work inside the empty fixture.
         $definition=$f.Extent.Text.Replace('$PSScriptRoot','$cpu')
         . ([scriptblock]::Create($definition))
+    }
+    $candidates=@('192.0.2.1','192.0.2.2')
+    Assert-RefreshTarget 'fixture' $candidates 'FIXTURE' @('192.0.2.2','192.0.2.3')
+    foreach ($scenario in @('wrong-name','wrong-ip','two-matches')) {
+        $blocked=$false
+        try {
+            switch ($scenario) {
+                'wrong-name' { Assert-RefreshTarget 'fixture' $candidates 'other' @('192.0.2.1') }
+                'wrong-ip' { Assert-RefreshTarget 'fixture' $candidates 'fixture' @('192.0.2.3') }
+                'two-matches' { Assert-RefreshTarget 'fixture' $candidates 'fixture' $candidates }
+            }
+        } catch { $blocked=$true }
+        Check $blocked "reject $scenario"
     }
     $GroupId = 'b0edb0ed-c01e-4a11-8000-0000000000e1'
     $NullGroupId = [guid]::Empty.ToString()
@@ -96,10 +109,13 @@ exit 0
                 if ($cg.QueryFails -or ($cg.FilteredFails -and $CgArgs.Count -gt 1)) { $result.Ok=$false;break }
                 $result.Output = "CpuGroupId CpuCap LpIndexes`n------------------------------------ ------ ---------"
                 if ($cg.Exists) { $result.Output += "`n$GroupId 65536 " + ($cg.Lps -join ',') }
+                if ($cg.Foreign) { $result.Output += "`n$other 65536 " + $cg.Foreign }
                 if ($cg.Malformed) { $result.Output = "CpuGroupId CpuCap LpIndexes`n$GroupId 65536 unknown" }
             }
             'GetGroupVms' {
                 $result.Output = "CpuGroupId VmName VmId`n------------------------------------ ------ ------------------------------------"
+                if ($cg.MemberFail) { $result.Ok = $false; break }
+                if ($cg.NoMember) { break }
                 if ($cg.Current -eq $GroupId) { $result.Output += "`n$GroupId $name $id" }
                 if ($cg.OtherMember) { $result.Output += "`n$GroupId Other $other" }
             }
@@ -109,6 +125,7 @@ exit 0
                 switch ($cmd) {
                     'SetVmGroup' {
                         $cg.Current = ($CgArgs | Where-Object { $_ -like '/GroupId:*' }) -replace '^/GroupId:',''
+                        if ($cg.ShareAfterBind) { $cg.OtherMember=$true }
                         if ($cg.ReplaceAfterBind) { $script:vm = [pscustomobject]@{Name=$name;Id=$other;State='Off'} }
                     }
                     'DeleteGroup' { $cg.Exists=$false }
@@ -125,7 +142,9 @@ exit 0
     }
     Reset-GroupFixture
     $vm.State='Running'
-    Check (Invoke-FullBind 'fixture' @(2,1) $vm).Bound 'official table accepts the same LP set in any order'
+    $tables=@{}
+    Check (Invoke-FullBind 'fixture' @(2,1) $vm -Evidence $tables).Bound 'official table accepts the same LP set in any order'
+    Check ($tables.MemberTable -like "*$id*" -and $tables.GroupTable -like '*65536*' -and $tables.VmGroupTable -like "*$GroupId*") 'capture live group tables'
     Check ($cg.Mutations.Count -eq 0) 'matching running group must stay untouched'
     Check (-not (Invoke-FullBind 'fixture' @(1,3) $vm).Bound) 'same ID with different running affinity must fail'
     Check ($cg.Mutations.Count -eq 0) 'running affinity mismatch must not mutate any group'
@@ -140,6 +159,29 @@ exit 0
     $cg.OtherMember=$true
     Check (-not (Invoke-FullBind 'fixture' @(1,3) $vm).Bound) 'shared group affinity must not be changed'
     Check ($cg.Mutations.Count -eq 0) 'shared group rejection must precede any mutation'
+    foreach ($flag in @('OtherMember','MemberFail','NoMember')) {
+        Reset-GroupFixture
+        $cg[$flag]=$true
+        Check (-not (Invoke-FullBind 'fixture' @(1,2) $vm -VerifyOnly).Bound) "same LPs require exclusive membership: $flag"
+        Check (-not (Invoke-FullBind 'fixture' @(1,2) $vm).Bound) "repair must not touch uncertain group: $flag"
+        Check (-not $cg.Mutations.Count) 'no mutation with ambiguous members'
+    }
+    Reset-GroupFixture
+    $cg.Current=$NullGroupId; $cg.OtherMember=$true
+    Check (-not (Invoke-FullBind 'fixture' @(1,2) $vm).Bound -and !$cg.Mutations.Count) 'do not join a shared group'
+    Reset-GroupFixture
+    $cg.Current=$NullGroupId; $cg.ShareAfterBind=$true
+    Check (-not (Invoke-FullBind 'fixture' @(1,2) $vm).Bound) 'verify reverse membership after binding'
+    Reset-GroupFixture
+    $cg.Foreign='3,4'
+    Check ((Invoke-FullBind 'fixture' @(1,2) $vm).CpuCap -eq 65536) 'disjoint groups and cap accepted'
+    $cg.Foreign='2,4'
+    Check (-not (Invoke-FullBind 'fixture' @(1,2) $vm).Bound -and !$cg.Mutations.Count) 'overlapping foreign group'
+    $cg.Foreign='bad'
+    Check (-not (Invoke-FullBind 'fixture' @(1,2) $vm).Bound) 'unparseable foreign group'
+    Reset-GroupFixture
+    $cg.Current=$other
+    Check (-not (Invoke-FullBind 'fixture' @(1,2) $vm).Bound -and !$cg.Mutations.Count) 'do not detach an unrelated group'
     foreach ($flag in @('Malformed','QueryFails')) {
         Reset-GroupFixture
         $cg[$flag]=$true
@@ -173,21 +215,39 @@ exit 0
     Check (-not (Test-GuestCoresExclusive ($validTable.Replace('1 0 0 0 1','1 0 0 0 0')) @(0,1) @(2,3))) 'root mapping mismatch'
     Check (-not (Test-GuestCoresExclusive $validTable @(0,2) @(2,3))) 'overlap'
     Check (-not (Test-GuestCoresExclusive ($validTable + [char]10 + '4 0 0 4 -1') @(0,1) @(2,3))) 'extra LP'
-    $classicCase = {
-        function Get-BcdHvSettings { [pscustomobject]@{SchedulerType='core';RootProc=$rootCount} }
-        function Find-CpuGroupsExe { 'fixture' }
-        function Invoke-CpuGroups { [pscustomobject]@{Ok=$ok;Output=$validTable} }
-        $ok=$true; $rootCount=2
-        Check (Test-ClassicGuestLayout @(0,1) @(2,3)) 'validated BCD and live topology'
-        $ok=$false
-        Check (-not (Test-ClassicGuestLayout @(0,1) @(2,3))) 'failed topology command must not validate'
-        $ok=$true; $rootCount=3
-        Check (-not (Test-ClassicGuestLayout @(0,1) @(2,3))) 'BCD mismatch must not validate'
+    # Exercise serialization before replacing the status writer with the fixture.
+    $FullStatusFile=Join-Path $cpu 'cpu-full-status.json'
+    $Scheduler='core'
+    $auditPlan=@{Mode='full';VMName=$VMName;VMId=[string]$id;HostLps=@(0,1);GuestLps=@(2,3);Scheduler='core'}
+    foreach ($verdict in @($false,$true)) {
+        Write-FullStatus @{Bound=$verdict;MinrootOk=$true;BootId='fixture';VMId=[string]$id;HostIndexes=@(0,1);GuestIndexes=@(2,3);Topology=$validTable}
     }
-    & $classicCase
+    $history=@(Get-ChildItem $cpu -Filter 'cpu-audit-*.jsonl' | Sort-Object Name | Get-Content -Encoding UTF8 | ForEach-Object { $_ | ConvertFrom-Json })
+    Check ($history.Count -eq 2 -and !$history[0].Bound -and $history[1].Bound -and $history[1].Topology -eq $validTable) 'failure and success must both remain in local history'
+    $latest=Get-Content $FullStatusFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    Check (Test-EdgeBoxFullStatus $latest $auditPlan 'fixture') 'fresh status'
+    Check (-not (Test-EdgeBoxFullStatus $latest $auditPlan 'other')) 'previous boot'
+    $latest.GuestIndexes=@(3,4)
+    Check (-not (Test-EdgeBoxFullStatus $latest $auditPlan 'fixture')) 'changed LP plan'
+    $latest.GuestIndexes=@(2,3);$latest.AtUtc=[datetime]::UtcNow.AddMinutes(-8).ToString('o')
+    Check (-not (Test-EdgeBoxFullStatus $latest $auditPlan 'fixture')) 'expired status'
+    $bootTrigger=@{Enabled=$true;CimClass=@{CimClassName='MSFT_TaskBootTrigger'}}
+    $timerTrigger=@{Enabled=$true;CimClass=@{CimClassName='MSFT_TaskTimeTrigger'};Repetition=@{Interval='PT5M'};StartBoundary=[datetime]::Now.AddMinutes(5).ToString('o')}
+    Check (Test-EdgeBoxBootRepeat @{Triggers=@($bootTrigger,$timerTrigger)}) '5 minute timer even before next reboot'
+    Check (-not (Test-EdgeBoxBootRepeat @{Triggers=@($bootTrigger)})) 'boot alone is insufficient'
+    $timerTrigger.Repetition.Duration='PT1H'
+    Check (-not (Test-EdgeBoxBootRepeat @{Triggers=@($bootTrigger,$timerTrigger)})) 'timer must not expire'
+    # Only construct the real Windows objects in memory. No task registration.
+    $bootTrigger=New-ScheduledTaskTrigger -AtStartup
+    $timerTrigger=New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 5)
+    Check (Test-EdgeBoxBootRepeat @{Triggers=@($bootTrigger,$timerTrigger)}) 'Windows trigger representation'
     # Execute the actual stage-two orchestration; all host mutation boundaries are mocked.
-    function Get-CpuTopology { [pscustomobject]@{SmtPerCore=1} }
-    function Get-HvSchedulerType { 'core' }
+    function Get-HvSchedulerType { $script:actualScheduler }
+    function Get-BcdHvSettings { [pscustomobject]@{SchedulerType=$script:bcdScheduler;RootProc=$script:rootCount} }
+    function Invoke-CpuGroups([string]$Exe,[string[]]$CgArgs) {
+        if ($CgArgs[0] -ne 'GetCpuTopology') { throw 'unexpected command' }
+        [pscustomobject]@{Ok=$script:topologyOk;Output=$script:liveTable}
+    }
     function Get-EdgeBoxCpuHostBootId { $script:bootId }
     function Write-PinLog { }
     function Say { }
@@ -214,11 +274,59 @@ exit 0
     function Reset-StageFixture {
         Reset-GroupFixture
         $script:vm | Add-Member NoteProperty AutomaticStartAction 'Nothing'
+        $script:actualScheduler='core'; $script:bcdScheduler='core'; $script:Scheduler='core'
+        $script:rootCount=$hostLps.Count
+        $script:liveTable = "LpIndex NodeNumber PackageId CoreId RootVpIndex`n------- ---------- --------- ------ -----------"
+        foreach ($lp in $hostLps) { $script:liveTable += "`n$lp 0 0 $lp $lp" }
+        foreach ($lp in $guestLps) { $script:liveTable += "`n$lp 0 0 $lp -1" }
+        $script:topologyOk=$true
         $script:processorCount=2
         $script:bootId='fixture-boot';$script:startFails=$false
         $script:savedConfig=[pscustomobject]@{Mode='full';VMName=$name;VMId=[string]$id;ManageVmStart=$true}
         $script:started=@();$script:bindCalls=0;$script:bindOk=$true;$script:failAt=[int]::MaxValue
     }
+    Reset-StageFixture
+    foreach ($requested in 'core','classic') {
+        foreach ($actual in 'core','classic') {
+            Reset-StageFixture
+            $Scheduler=$requested; $bcdScheduler=$requested; $actualScheduler=$actual
+            $topologyOk=$false
+            Check (-not (Invoke-FullStage2 $hostLps $guestLps $false)) 'all scheduler paths must require topology'
+            $topologyOk=$true; $valid=$liveTable
+            $liveTable=$valid.Replace("$($guestLps[0]) 0 0 $($guestLps[0]) -1","$($guestLps[0]) 0 0 0 -1")
+            Check (-not (Invoke-FullStage2 $hostLps $guestLps $false)) 'shared physical core must fail even for a matching scheduler'
+            $liveTable=$valid; $rootCount++
+            Check (-not (Invoke-FullStage2 $hostLps $guestLps $false)) 'BCD mismatch'
+            Check (-not $started.Count -and -not $bindCalls) 'no bind before physical proof'
+            $rootCount--
+            $expected=($requested -eq 'core' -or $actual -eq 'classic')
+            Check ((Invoke-FullStage2 $hostLps $guestLps $false) -eq $expected) 'only core to classic fallback allowed'
+        }
+    }
+    Reset-StageFixture
+    $RefreshFull=$true
+    Check (-not (Invoke-FullStage2 $hostLps $guestLps $false) -and !$started.Count -and !$bindCalls) 'refresh cannot start or reconfigure an offline VM'
+    $vm.State='Running'
+    Check ((Invoke-FullStage2 $hostLps $guestLps $false) -and !$started.Count -and $fullStatus.Source -eq 'refresh') 'refresh verifies running VM without startup'
+    $RefreshFull=$false
+    Reset-StageFixture
+    $conflict = {
+        function Get-VM([string]$Name) {
+            $script:vm
+            if (-not $Name -and $script:bindCalls -ge 1) { [pscustomobject]@{Name='Concurrent';Id=$other;State='Running'} }
+        }
+        foreach ($PrepareOnly in @($true,$false)) {
+            Reset-StageFixture
+            $accepted=$false
+            try { $accepted=Invoke-FullStage2 $hostLps $guestLps $false } catch { }
+            Check (!$accepted -and !$started.Count -and !$fullStatus.Bound -and $fullStatus.OtherActiveVMs.Count -eq 1) "other VM started during I/O preparation (prepare=$PrepareOnly reason=$($fullStatus.Message))"
+        }
+    }
+    & $conflict
+    Reset-StageFixture
+    $failAt=3
+    Check (-not (Invoke-FullStage2 $hostLps $guestLps $false)) 'post-start drift is not success'
+    Check ($started.Count -eq 1 -and $vm.State -eq 'Running' -and -not $fullStatus.Bound) 'do not power off on drift'
     Reset-StageFixture
     $overlapRejected=$false
     try { Invoke-FullStage2 $hostLps @(0,1) $false | Out-Null } catch { $overlapRejected=$true }
@@ -241,6 +349,10 @@ exit 0
     $beforeCalls=$bindCalls
     Check (Invoke-FullStage2 $hostLps $guestLps $false) 'duplicate boot command verifies running VM'
     Check ($started.Count -eq 1 -and $bindCalls -eq ($beforeCalls+1)) 'no repeated VM start for duplicate request'
+    Check ($fullStatus.Source -eq 'recheck' -and $fullStatus.Bound) 'heartbeat even on fast path'
+    $bindOk=$false
+    Check (-not (Invoke-FullStage2 $hostLps $guestLps $false) -and -not $fullStatus.Bound -and $started.Count -eq 1) 'recheck drift invalidates status without restart'
+    $bindOk=$true
     $vm.State='Off'
     Check (Invoke-FullStage2 $hostLps $guestLps $false) 'periodic validation must still work after manual shutdown'
     Check ($started.Count -eq 1 -and $vm.State -eq 'Off') 'periodic validation must respect an intentional shutdown during the same boot'

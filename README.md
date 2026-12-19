@@ -2,6 +2,10 @@
 
 Windows と Edge Box (FsBP) で CPU のコアを分けて動かす仕組み「CORE SPLIT」と、その初期設定です。
 
+## TwinBE の収集性能とコア分離
+
+[リアルタイム性能試験仕様書](dev/docs/TWINBE-REALTIME-TEST.md) に、FsBP 単独起動・full・runtime の比較、Windows 負荷の記録、実測 CSV の集計、合格条件案をまとめています。[分離の検査と監査ログ](console/windows-cpu-partition/README.md) では、既存 full の再確認方法も説明しています。実機での時間性能は未検証です。
+
 ## 物理SSDのバックアップと復元
 
 [start.cmd](start.cmd) を開くと、Edge Box を使いながら使用量を調査できます。取得時には正常停止し、取得前に稼働中だった場合は自動で起動し直します。復元は空の予備SSDに限定します。**D** でイベントDBとコモンDBの関連ファイルを退避できます。

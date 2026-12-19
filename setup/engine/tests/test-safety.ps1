@@ -417,11 +417,21 @@ try {
             if ($ClassName -eq 'Win32_Processor') { [pscustomobject]@{NumberOfCores=[Environment]::ProcessorCount;NumberOfLogicalProcessors=[Environment]::ProcessorCount} }
             else { [pscustomobject]@{LastBootUpTime=$script:CpuBoot} }
         }
-        function Read-SetupJson { [pscustomobject]@{At=[datetime]::UtcNow;MinrootOk=$true;Bound=$true} }
+        $script:StatusAge=0
+        function Read-SetupJson {
+            [pscustomobject]@{AtUtc=[datetime]::UtcNow.AddMinutes(-$script:StatusAge).ToString('o');MinrootOk=$true;Bound=$true
+                BootId=$script:CpuBoot.Ticks.ToString();VMId=$script:MockVm.Id;VMName='CpuVm';RequestedScheduler='core'
+                HostIndexes=$script:CpuConfig.HostLps;GuestIndexes=$script:CpuConfig.GuestLps}
+        }
+        $script:TopoTable = "LpIndex NodeNumber PackageId CoreId RootVpIndex`n------- ---------- --------- ------ -----------"
+        foreach ($lp in $script:CpuConfig.HostLps) { $script:TopoTable += "`n$lp 0 0 $lp $lp" }
+        foreach ($lp in $script:CpuConfig.GuestLps) { $script:TopoTable += "`n$lp 0 0 $lp -1" }
         function Get-SetupCpuGroupOutput([string]$Exe,[string[]]$Arguments) {
             switch ($Arguments[0]) {
                 'GetVmGroup' { Assert ($Arguments[1] -eq '/VmName:CpuVm') 'query the selected VM'; $script:CpuResult }
                 'GetGroups' { $script:Groups }
+                'GetCpuTopology' { [pscustomobject]@{ExitCode=0;Output=$script:TopoTable} }
+                'GetGroupVms' { [pscustomobject]@{ExitCode=0;Output=$script:MemberTable} }
                 default { throw 'Unexpected CpuGroups invocation' }
             }
         }
@@ -431,9 +441,21 @@ try {
             Microsoft.PowerShell.Management\Test-Path @PSBoundParameters
         }
         $vmId=$script:MockVm.Id;$groupId='b0edb0ed-c01e-4a11-8000-0000000000e1';$otherVm='44444444-4444-4444-4444-444444444444'
+        $script:MemberTable="CpuGroupId VmName VmId`n$groupId CpuVm $vmId"
         $script:Groups=[pscustomobject]@{ExitCode=0;Output="CpuGroupId CpuCap LpIndexes`n$groupId 65536 $($guestStart+1),$guestStart"}
         $script:CpuResult.Output="VmName VmId CpuGroupId`r`nCpuVm $vmId $groupId"
         Assert ((Get-SetupCpuState).State -eq 'Done') 'the target VM and expected CPU group on one unambiguous row may pass'
+        $script:StatusAge=8
+        Assert ((Get-SetupCpuState).State -eq 'NeedsWork') 'stale status cannot pass setup'
+        $script:StatusAge=0
+        $validMembers=$script:MemberTable
+        $script:MemberTable+="`n$groupId Other $otherVm"
+        Assert-Throws { Get-SetupCpuState } 'shared group must block setup'
+        $script:MemberTable=$validMembers
+        $validTopo=$script:TopoTable
+        $script:TopoTable+='invalid'
+        Assert-Throws { Get-SetupCpuState } 'setup must verify live physical topology'
+        $script:TopoTable=$validTopo
         foreach ($badOutput in @("OtherVm $otherVm $groupId", "$vmId`n$groupId", "group $groupId", "CpuVm $vmId $groupId`nCpuVm $vmId $groupId", "CpuVm $vmId 00000000-0000-0000-0000-000000000000")) {
             $script:CpuResult.Output=$badOutput
             Assert ((Get-SetupCpuState).State -eq 'NeedsWork') 'unrelated, split, duplicate or unbound group evidence must not report CPU separation complete'

@@ -242,13 +242,18 @@ function Get-VpCounterMap([string]$ClassName, [string]$Name) {
     }
     return $map
 }
-# full モードで Edge Box が Edge Box 用 CPU に固定済みか (起動タスクの記録)
+Import-Module (Join-Path $PSScriptRoot 'cpu-tool.psm1') -ErrorAction Stop
+$script:CpuBootId = try { Get-EdgeBoxCpuHostBootId } catch { '' }
+# 現在の起動・計画に一致する直近の記録のみを扱う。
 function Test-FullBound {
     try {
         if (-not $script:Plan -or $script:Plan.Mode -ne "full") { return $false }
         if (-not (Test-Path $FullFile)) { return $false }
         $fs = Get-Content $FullFile -Raw -Encoding UTF8 | ConvertFrom-Json
-        return [bool]$fs.Bound
+        $planNow = Get-Content -LiteralPath $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($planNow.VMName -ne $VMName -or ($script:Plan.Host -join ',') -ne ($planNow.HostLps -join ',') -or
+            ($script:Plan.Guest -join ',') -ne ($planNow.GuestLps -join ',')) { return $false }
+        return (Test-EdgeBoxFullStatus $fs $planNow $script:CpuBootId)
     } catch { return $false }
 }
 
@@ -353,7 +358,6 @@ function Sample {
                 # 構造上の確認: Windows 側の実行単位は Windows 用 CPU の分しか無いか / 他の登録 (別の VM) は無いか / Edge Box は固定済みか
                 $rootOnGuest = 0; foreach ($i in @($rv.Keys)) { if ($guestLps -contains [int]$i) { $rootOnGuest++ } }
                 $script:WinStructOk = ($rv.Count -gt 0 -and $rootOnGuest -eq 0 -and $script:OtherVpCount -eq 0)
-                $script:VmStructOk  = (Test-FullBound)
                 $gOnGuest = 0.0; foreach ($l in $guestLps) { if ($new.ContainsKey([int]$l)) { $gOnGuest += [double]$new[[int]$l].G } }
                 $gOnHost  = 0.0; foreach ($l in $hostLps)  { if ($new.ContainsKey([int]$l)) { $gOnHost  += [double]$new[[int]$l].G } }
                 if ($vpOk) {
@@ -719,7 +723,12 @@ $timer.Add_Tick({
     if ($script:LastErr) { $lblStatus.Text = "エラー: $($script:LastErr)" }
     else {
         $selfTxt = if ($script:SelfPct -ge 0) { "   この画面自身の負荷 {0:N1}%" -f $script:SelfPct } else { "" }
-        $lblStatus.Text = "更新 " + (Get-Date -Format "HH:mm:ss") + $selfTxt + "   (数値は直前の更新間隔での平均。枠の色 = 割り当ての計画)"
+        $proofText = 'プロセス割り当て・負荷推定'
+        if ($script:Plan.Mode -eq 'full') {
+            $script:VmStructOk = Test-FullBound
+            $proofText = if ($script:VmStructOk -and $script:WinStructOk) { '直近の分離検査 OK' } else { '分離未確認・ログを確認' }
+        }
+        $lblStatus.Text = "更新 " + (Get-Date -Format "HH:mm:ss") + $selfTxt + "   $proofText   (枠の色は計画)"
     }
     $panel.Invalidate()
 })
