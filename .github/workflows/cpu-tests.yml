@@ -1,0 +1,33 @@
+name: CPU isolation tests
+on:
+  push:
+    paths:
+      - '.github/workflows/cpu-tests.yml'
+      - 'console/windows-cpu-partition/**'
+      - 'console/windows-host/**'
+      - 'setup/engine/**'
+      - 'dev/**/twinbe*'
+      - 'dev/tests/test-runtime-pin.ps1'
+      - 'dev/tests/test_twinbe_metrics.py'
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run non-destructive Windows PowerShell and Python tests
+        shell: powershell
+        run: |
+          & .\dev\tests\run-all.ps1 -ReportDirectory "$env:RUNNER_TEMP\twinbe-check"
+          $code = $LASTEXITCODE
+          if ($code) {
+            Get-ChildItem "$env:RUNNER_TEMP\twinbe-check" -File | ForEach-Object {
+              Write-Host $_.Name
+              Get-Content $_.FullName -Tail 30
+            }
+          }
+          exit $code

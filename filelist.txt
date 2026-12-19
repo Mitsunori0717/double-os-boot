@@ -1,4 +1,5 @@
 # Raw update inventory. Regenerate from git ls-files (including dotfiles).
+.github/workflows/cpu-tests.yml
 .gitignore
 AGENTS.md
 README.md

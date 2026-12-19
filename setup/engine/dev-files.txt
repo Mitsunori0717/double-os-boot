@@ -9,3 +9,4 @@ console/windows-cpu-partition/README.md
 console/windows-host/.gitignore
 console/windows-host/README.md
 console/windows-host/tests/
+.github/
