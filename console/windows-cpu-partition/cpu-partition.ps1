@@ -1,44 +1,22 @@
 ﻿<#
 .SYNOPSIS
     Windows と Hyper-V Edge Box の間で CPU コアを分割し、固定割り当て (ピンニング) します。
-    主構成 (Linux Windows) の isolcpus + vcpupin に相当する機能の Windows版です。
 
 .DESCRIPTION
     2 つの分割モードがあります。どちらも -Undo で完全に元へ戻せます。
 
-    ■ runtime モード (推奨の入口。再起動不要・Windows 標準構成のまま)
-        クライアント版 Windows の Hyper-V は既定で「root スケジューラ」で動いており、
-        Edge Box のプロセッサは vmmem プロセスのスレッドとして Windows の
-        スケジューラが実行しています。この性質を利用して:
-          - vmmem (= Edge Box の CPU 実行の実体) をEdge Box 用コアへ物理固定
-          - vmwp (= Edge Box のディスク/ネットワーク処理) をWindows 用コアへ固定
-          - vmmem の優先度を High に昇格 (Edge Box 用コアを Windows 側の処理が
-            奪いにくくする)
-          - 常駐 'CpuPartition-Watch' が 3 秒ごとに、vmmem 以外の全プロセス
-            (Windows 側のすべて) を Windows 用コアへ固定し直す = Windows 側の締め出し。
-            新しく起動したプロセスも数秒以内に Windows 用コアへ戻される
-        Edge Box の起動を検出して自動で再適用するタスクも登録するため、一度 -Apply
-        すれば電源 ON だけの運用でも効き続けます。
-        残る混ざりは、固定できない保護されたシステムプロセス (csrss 等) とカーネル・
-        割り込みの分だけ (通常 1% 未満)。それも無くすには full モード。
+    ■ runtime モード (再起動不要・root スケジューラ用)
+        Edge Box の VM ID と親子関係を確認し、vmmem と vmwp のプロセスアフィニティを
+        設定して読み戻します。対応を特定できないときは設定を保留します。
+        常駐 'CpuPartition-Watch' は変更可能な Windows プロセスを 3 秒ごとに見回り、
+        対象 VM を約 10 秒ごとに再確認します。保護プロセス、割り込み、他 VM 等が
+        同じコアを使う可能性があり、物理コアの専有や収集期限は保証できません。
 
-    ■ full モード (完全分割。要再起動 + 設定変更 2 段階)
-        ハイパーバイザーのスケジューラを core に切り替えたうえで:
-          - minroot (bcdedit hypervisorrootproc) で Windows自体を
-            下位コアへ封じ込める (Linux の isolcpus 相当。Windows のプロセス・
-            割り込みはEdge Box 用コアに一切載らなくなる)
-          - CPU グループ (Microsoft 製 CpuGroups.exe) でEdge Box を上位コアへ
-            固定する (Linux の vcpupin 相当)
-        両方向とも物理的な分割になります。CpuGroups.exe が使えない環境では
-        minroot + 処理能力予約 (-Reserve) までの「準分割」で止まり、その旨を
-        正直に報告します。
-        手順は「-Apply -Mode full → 再起動」だけ。再起動後は起動タスク 'CpuPartition-Boot' が
-        CPU グループの作成と Edge Box の固定を自動で行い、以後も起動のたびに作り直します
-        (CPU グループは再起動で消えるため)。成立状態は cpu-full-status.json に書き、
-        引数なしの実行 (現状表示) で確認できます。
-        ※ スケジューラ変更はクライアント版 Windows では Microsoft の公式
-           サポート外の構成です (動作実績は広くあります)。工場 PC のような
-           専用用途向けで、-Undo でいつでも既定へ戻せます。
+    ■ full モード (起動設定と再起動後の実効検査)
+        Windows ルート VP の配置と Edge Box 用の物理コア、CPU グループを照合します。
+        独立性を確認できない場合は管理対象 VM の新規起動を保留します。
+        稼働中の VM は強制停止しません。専用コアでも割り込みや共有 I/O の時間は保証できません。
+        Windows クライアントでのスケジューラ変更は Microsoft のサポート外です。
 
 .EXAMPLE
     .\cpu-partition.ps1                                   # 現状の確認 (何も変更しない)
@@ -83,7 +61,7 @@ param(
 
     [switch]$NoPriorityBoost,   # runtime: vmmem の優先度昇格をしない
     [switch]$NoContain,         # runtime: Windows 側のプロセスを Windows 用コアへ締め出す常駐 (CpuPartition-Watch) を使わない
-    [switch]$NoReserve,         # full: CPU グループ不成立時の処理能力予約をしない
+    [switch]$NoReserve,         # 旧コマンド互換。分離失敗時に予約率は変更しない
     [switch]$AutoGetTools,      # full: CpuGroups.exe を確認なしで取得する (設定コンソール用)
     [switch]$AllowMissingVM,    # Edge Box が未作成でも計画を保存する (作成・起動後に自動タスクが適用)
 
@@ -139,6 +117,36 @@ function Write-PinLog([string]$Text) {
             $lines | Select-Object -Last 200 | Set-Content -Path $LogFile -Encoding UTF8
         }
     } catch { }
+}
+
+# 1 行 1 イベント。人向けの短いログとは別に、日ごとの検査証跡を残す。
+function Write-CpuAudit([string]$Mode, [hashtable]$Entry) {
+    $now = [datetime]::UtcNow
+    $Entry['AtUtc'] = $now.ToString('o')
+    $Entry['Mode'] = $Mode
+    $Entry['Computer'] = $env:COMPUTERNAME
+    $Entry['ProcessId'] = $PID
+    if (-not $Entry.BootId) {
+        try { $Entry['BootId'] = Get-EdgeBoxCpuHostBootId } catch { $Entry['BootId'] = $null }
+    }
+    $path = Join-Path $PSScriptRoot ('cpu-audit-' + $now.ToString('yyyyMMdd') + '.jsonl')
+    try {
+        $line = (ConvertTo-Json -InputObject $Entry -Compress -Depth 6) + [Environment]::NewLine
+        for ($attempt=0; $attempt -lt 4; $attempt++) {
+            try {
+                [IO.File]::AppendAllText($path, $line, [Text.UTF8Encoding]::new($false))
+                return
+            } catch [IO.IOException] {
+                if ($attempt -eq 3) { throw }
+                Start-Sleep -Milliseconds 50
+            }
+        }
+    } catch {
+        $reason = "CPU audit write failed: $($_.Exception.Message)"
+        Write-PinLog $reason
+        Write-Warning $reason
+        $Entry['AuditError'] = $reason
+    }
 }
 
 function Say([string]$Text, [string]$Color = "Gray") {
@@ -223,6 +231,8 @@ function Get-HvSchedulerType {
     try {
         $ev = Get-WinEvent -FilterHashtable @{ ProviderName = "Microsoft-Windows-Hyper-V-Hypervisor"; Id = 2 } `
             -MaxEvents 1 -ErrorAction Stop
+        $boot = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
+        if (-not $ev.TimeCreated -or $ev.TimeCreated -lt $boot.AddSeconds(-5) -or $ev.TimeCreated -gt (Get-Date)) { return 'unknown' }
         $val = 0
         if ($ev.Properties.Count -ge 1) { $val = [int]$ev.Properties[0].Value }
         if ($val -eq 0 -and $ev.Message -match '0x([0-9a-fA-F]+)') {
@@ -355,21 +365,28 @@ function Test-MemoryPlan([double]$TotalGB, [int]$GuestGB, [string]$Name) {
 
 # --- Edge Box に対応する vmwp / vmmem プロセスを探す ---
 function Get-VmProcesses([string]$Name) {
-    $vm = Get-VM -Name $Name -ErrorAction SilentlyContinue
-    if (-not $vm) { return [pscustomobject]@{ Vm = $null; Vmwp = $null; Vmmem = $null } }
-    $vmId = $vm.Id.Guid
-    $vmwp = $null; $vmmem = $null
-    foreach ($w in @(Get-CimInstance Win32_Process -Filter "Name='vmwp.exe'")) {
-        if ($w.CommandLine -and $w.CommandLine -match [regex]::Escape($vmId)) { $vmwp = $w; break }
+    $found = @(Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq $Name })
+    if ($found.Count -gt 1) { throw '対象の VM 名が一意ではありません。' }
+    $result = [pscustomobject]@{ Vm = $found[0]; Vmwp = $null; Vmmem = $null }
+    if (-not $result.Vm -or $result.Vm.State -ne 'Running') { return $result }
+    $vmId = [guid]$result.Vm.Id
+    if ($vmId -eq [guid]::Empty) { throw 'VM ID を確認できません。' }
+
+    # 同名の別 VM や単独で残った WSL の vmmem を候補にしない。
+    $pattern = '(?<![\w-])' + [regex]::Escape($vmId.ToString('D')) + '(?![\w-])'
+    $workers = @(Get-CimInstance Win32_Process -Filter "Name='vmwp.exe'" -ErrorAction Stop |
+        Where-Object { $_.CommandLine -match $pattern -and $_.ProcessId -gt 4 })
+    if ($workers.Count -ne 1) { return $result }
+    $worker = $workers[0]
+    $children = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'vmmem%'" -ErrorAction Stop |
+        Where-Object { $_.Name -match '^vmmem(?:\.exe)?$' -and $_.ParentProcessId -eq $worker.ProcessId -and
+            $_.ProcessId -gt 4 -and $_.ProcessId -ne $worker.ProcessId })
+    if ($children.Count -eq 1 -and $worker.CreationDate -is [datetime] -and
+        $children[0].CreationDate -is [datetime] -and $children[0].CreationDate -ge $worker.CreationDate) {
+        $result.Vmwp = $worker
+        $result.Vmmem = $children[0]
     }
-    $mems = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'vmmem%'")
-    if ($vmwp) {
-        foreach ($m in $mems) {
-            if ($m.ParentProcessId -eq $vmwp.ProcessId) { $vmmem = $m; break }
-        }
-    }
-    if (-not $vmmem -and $mems.Count -eq 1) { $vmmem = $mems[0] }
-    [pscustomobject]@{ Vm = $vm; Vmwp = $vmwp; Vmmem = $vmmem }
+    return $result
 }
 
 # --- CpuGroups.exe を探す ---
@@ -387,42 +404,19 @@ function Invoke-CpuGroups([string]$Exe, [string[]]$CgArgs) {
     [pscustomobject]@{ Ok = ($LASTEXITCODE -eq 0); ExitCode = $LASTEXITCODE; Output = $out }
 }
 
-# minroot 後に Windows が列挙できるのはホスト用 CPU だけ。
-# 実行中のハイパーバイザーから取得した表で、ゲストの全 LP が独立した物理コアかを確認する。
-function Test-GuestCoresExclusive([string]$Table, [int[]]$HostArr, [int[]]$GuestArr) {
-    $lines = @($Table -split '\r?\n' | Where-Object { $_.Trim() })
-    if (-not $HostArr.Count -or -not $GuestArr.Count -or
-        $lines.Count -ne (2 + $HostArr.Count + $GuestArr.Count) -or
-        $lines[0] -notmatch '^\s*LpIndex\s+NodeNumber\s+PackageId\s+CoreId\s+RootVpIndex\s*$' -or
-        $lines[1] -notmatch '^\s*-+\s+-+\s+-+\s+-+\s+-+\s*$') { return $false }
-    $cores = @{}
-    $seen = @{}
-    for ($i = 2; $i -lt $lines.Count; $i++) {
-        if ($lines[$i] -notmatch '^\s*(\d+)\s+\d+\s+(\d+)\s+(\d+)\s+(-?\d+)\s*$') { return $false }
-        $lp = [int]$Matches[1]
-        $key = '{0}/{1}' -f [int]$Matches[2], [int]$Matches[3]
-        $rootVp = [int]$Matches[4]
-        if ($seen.ContainsKey($lp) -or $lp -ge $lines.Count - 2) { return $false }
-        $seen[$lp] = $true
-        $guest = $lp -in $GuestArr
-        if ($guest -eq ($lp -in $HostArr)) { return $false }
-        if ($guest) {
-            if ($rootVp -ne -1) { return $false }
-        } elseif ($rootVp -ne $lp) { return $false }
-        # ゲストとホストの共有、ゲスト内の SMT 兄弟をどちらも拒否。
-        if ($cores.ContainsKey($key) -and ($guest -or $cores[$key])) { return $false }
-        $cores[$key] = $guest
-    }
-    return $true
-}
-
-function Test-ClassicGuestLayout([int[]]$HostArr, [int[]]$GuestArr) {
+function Assert-FullLayout([string]$Exe, [int[]]$HostArr, [int[]]$GuestArr, [string]$Requested, [hashtable]$Evidence) {
     $settings = Get-BcdHvSettings
-    if ($settings.SchedulerType -ne 'core' -or $settings.RootProc -ne $HostArr.Count) { return $false }
-    $tool = Find-CpuGroupsExe
-    if (-not $tool) { return $false }
-    $live = Invoke-CpuGroups $tool @('GetCpuTopology')
-    return ($live.Ok -and (Test-GuestCoresExclusive $live.Output $HostArr $GuestArr))
+    $Evidence.BcdScheduler = $settings.SchedulerType
+    $Evidence.RootProc = $settings.RootProc
+    if ($Requested -notin 'core','classic' -or $settings.SchedulerType -ne $Requested -or $settings.RootProc -ne $HostArr.Count) {
+        throw 'BCD のスケジューラまたはルート VP 数が計画と異なります。'
+    }
+    if (-not $Exe) { throw 'Microsoft 署名を確認した CpuGroups.exe が必要です。' }
+    $live = Invoke-CpuGroups $Exe @('GetCpuTopology')
+    $Evidence.Topology = [string]$live.Output
+    if (-not $live.Ok -or -not (Test-GuestCoresExclusive $live.Output $HostArr $GuestArr)) {
+        throw 'GetCpuTopology で各ゲスト物理コアの独立性を確認できません。LP 欠落・重複、SMT 共有、RootVpIndex を確認してください。'
+    }
 }
 
 # --- CpuGroups.exe の取得 (Microsoft Download Center)。戻り値: パス (取れなければ $null) ---
@@ -449,13 +443,6 @@ function Get-CpuGroupsExe {
     }
 }
 
-# --- CpuGroups.exe の出力から GUID を拾う (小文字) ---
-function Get-GuidsInText([string]$Text) {
-    $list = @()
-    foreach ($m in [regex]::Matches([string]$Text, '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')) { $list += $m.Value.ToLower() }
-    return $list
-}
-
 # --- Edge Box がいまどの CPU グループに属しているか (GUID 小文字。無し/不明は "") ---
 # 実機の出力: "VmName VmId CpuGroupId / Edge Box CB46099F-... B0EDB0ED-..." のように
 # Edge Box 自身の ID (VmId) も GUID で出るため、それを除いた最後の GUID をグループ ID とみなす
@@ -471,14 +458,17 @@ function Get-VmGroupId([string]$Exe, [string]$Name, [string]$ExpectedVmId = '') 
 
 # Microsoft の表形式: CpuGroupId CpuCap LpIndexes (LP はカンマ区切り)。
 # https://learn.microsoft.com/windows-server/virtualization/hyper-v/manage/manage-hyper-v-cpugroups
-function Get-FullGroupState([string]$Exe) {
-    $r = Invoke-CpuGroups $Exe @('GetGroups', "/GroupId:$GroupId")
-    # 未作成の ID を指定したときのエラーは、全件一覧で不存在を確認する。
-    if (-not $r.Ok) { $r = Invoke-CpuGroups $Exe @('GetGroups') }
-    if (-not $r.Ok) {
-        throw 'CPU グループの LP 一覧を確認できません。管理者権限と CpuGroups.exe GetGroups の結果を確認してください。'
+function Get-FullGroupState([string]$Exe, [int[]]$GuestLpsToCheck) {
+    $r = Invoke-CpuGroups $Exe @('GetGroups')
+    if (-not $r.Ok) { throw 'GetGroups で CPU グループ全件を確認できません。' }
+    Resolve-EdgeBoxCpuGroup $r.Output $GroupId $GuestLpsToCheck
+}
+
+function Assert-FullMembers([string]$Exe, $VM, [bool]$Attached) {
+    $members = Invoke-CpuGroups $Exe @('GetGroupVms', "/GroupId:$GroupId")
+    if (-not $members.Ok -or -not (Test-EdgeBoxGroupMembers $members.Output $GroupId $VM.Id $Attached)) {
+        throw 'GetGroupVms で他 VM の同居または所属の不整合を検出しました。専有を確認できません。'
     }
-    Resolve-EdgeBoxCpuGroup $r.Output $GroupId
 }
 
 function Get-FullPlanVM($ExpectedVM, [switch]$RequireOff) {
@@ -524,27 +514,21 @@ function Invoke-FullBind([string]$Exe, [int[]]$GuestArr, $VmObj, [switch]$Verify
         $VmObj = Get-FullPlanVM $VmObj
         $cur = Get-VmGroupId $Exe $VmObj.Name ([string]$VmObj.Id)
         if (-not $cur) { throw 'CPU グループ所属を確認できません。CpuGroups.exe GetVmGroup で対象 VM の ID を確認してください。' }
-        $group = Get-FullGroupState $Exe
+        $group = Get-FullGroupState $Exe $GuestArr
+        if ($cur -notin @('none',$GroupId)) { throw "対象 VM は別の CPU グループに所属しています ($cur)。" }
+        if ($group.Exists) {
+            Assert-FullMembers $Exe $VmObj ($cur -eq $GroupId)
+        } elseif ($cur -eq $GroupId) { throw '所属先がグループ一覧にありません。' }
         $affinityMatches = $group.Exists -and (($group.Lps -join ',') -eq $expectedLps)
         if ($cur -eq $GroupId -and $affinityMatches) {
-            return [pscustomobject]@{ Bound = $true; Message = "Edge Box は CPU グループ (CPU $lpText) に固定済み" }
+            $null = Get-FullPlanVM $VmObj
+            return [pscustomobject]@{ Bound = $true; CpuCap = $group.CpuCap; ObservedLps = $group.Lps; Message = "Edge Box は CPU グループ (CPU $lpText) に固定済み" }
         }
         if ($VerifyOnly -or [string]$VmObj.State -ne 'Off') {
             throw "CPU グループが計画と一致しません (所属=$cur / LpIndexes=$($group.Lps -join ',') / 計画=$expectedLps)。Edge Box を正常停止してから再適用してください。"
         }
         $VmObj = Get-FullPlanVM $VmObj -RequireOff
         if ($group.Exists -and -not $affinityMatches) {
-            $members = Invoke-CpuGroups $Exe @('GetGroupVms', "/GroupId:$GroupId")
-            if (-not $members.Ok -or $members.Output -notmatch '(?m)^\s*CpuGroupId\s+VmName\s+VmId\s*$') {
-                throw 'LP 不一致ですがグループ利用者を確認できません。CpuGroups.exe GetGroupVms を確認し、停止後に再適用してください。'
-            }
-            foreach ($line in ($members.Output -split '\r?\n')) {
-                if (-not $line.Trim() -or $line -match '^\s*(CpuGroupId\s|[-\s]+$)') { continue }
-                $ids = @(Get-GuidsInText $line)
-                if ($ids.Count -lt 2 -or $ids[0] -ne $GroupId -or $ids[-1] -ne [string]$VmObj.Id) {
-                    throw 'LP 不一致の CPU グループを別の VM が使用中、または利用者が不明です。GetGroupVms の結果を確認し、他 VM の割り当てを管理者が解決してから再適用してください。'
-                }
-            }
             if ($cur -eq $GroupId) {
                 $VmObj = Get-FullPlanVM $VmObj -RequireOff
                 $detach = Invoke-CpuGroups $Exe @('SetVmGroup', "/VmName:$($VmObj.Name)", "/GroupId:$NullGroupId")
@@ -553,40 +537,47 @@ function Invoke-FullBind([string]$Exe, [int[]]$GuestArr, $VmObj, [switch]$Verify
                 }
             }
             $VmObj = Get-FullPlanVM $VmObj -RequireOff
+            Assert-FullMembers $Exe $VmObj $false
             $deleted = Invoke-CpuGroups $Exe @('DeleteGroup', "/GroupId:$GroupId")
             if (-not $deleted.Ok) { throw "古い CPU グループを削除できません: $($deleted.Output)" }
-            $group = Get-FullGroupState $Exe
+            $group = Get-FullGroupState $Exe $GuestArr
             if ($group.Exists) { throw '古い CPU グループが残っています。GetGroups を確認して再適用してください。' }
         }
         if (-not $group.Exists) {
             $VmObj = Get-FullPlanVM $VmObj -RequireOff
             $created = Invoke-CpuGroups $Exe @('CreateGroup', "/GroupId:$GroupId", "/GroupAffinity:$($GuestArr -join ',')")
             if (-not $created.Ok) { throw "CPU グループを作成できません: $($created.Output)" }
-            $group = Get-FullGroupState $Exe
+            $group = Get-FullGroupState $Exe $GuestArr
             if (-not $group.Exists -or ($group.Lps -join ',') -ne $expectedLps) { throw '作成した CPU グループの LP が計画と一致しません。GetGroups の LpIndexes を確認してください。' }
         }
         $VmObj = Get-FullPlanVM $VmObj -RequireOff
+        Assert-FullMembers $Exe $VmObj $false
         $bound = Invoke-CpuGroups $Exe @('SetVmGroup', "/VmName:$($VmObj.Name)", "/GroupId:$GroupId")
         if (-not $bound.Ok) { throw "CPU グループを割り当てられません: $($bound.Output)" }
-        $group = Get-FullGroupState $Exe
+        $group = Get-FullGroupState $Exe $GuestArr
         if ((Get-VmGroupId $Exe $VmObj.Name ([string]$VmObj.Id)) -ne $GroupId -or
             -not $group.Exists -or ($group.Lps -join ',') -ne $expectedLps) {
             throw '割り当て後の CPU グループ所属または LP を確認できません。GetVmGroup と GetGroups を確認してください。'
         }
-        return [pscustomobject]@{ Bound = $true; Message = "CPU グループを作成し、Edge Box を CPU $lpText に固定しました" }
+        Assert-FullMembers $Exe $VmObj $true
+        $null = Get-FullPlanVM $VmObj -RequireOff
+        return [pscustomobject]@{ Bound = $true; CpuCap = $group.CpuCap; ObservedLps = $group.Lps; Message = "CPU グループを作成し、Edge Box を CPU $lpText に固定しました" }
     } catch {
         return [pscustomobject]@{ Bound = $false; Message = $_.Exception.Message }
     }
 }
 
 function Write-FullStatus([hashtable]$H) {
-    try {
-        $H["At"] = (Get-Date -Format "yyyy-MM-dd HH:mm:ss")
-        [pscustomobject]$H | ConvertTo-Json -Depth 3 | Set-Content -Path $FullStatusFile -Encoding UTF8
-    } catch { }
+    $H.At = (Get-Date -Format "yyyy-MM-dd HH:mm:ss")
+    $H.VMName = $VMName
+    $H.RequestedScheduler = $Scheduler
+    $H.GroupId = $GroupId
+    if (-not $H.Source) { $H.Source = 'plan' }
+    Write-CpuAudit 'full' $H
+    Write-EdgeBoxCpuJson $FullStatusFile $H
 }
 
-# full モードの起動時タスク (SYSTEM・起動時に開始・その後 5 分ごとに確かめ直す)
+# 起動トリガーに反復を設定し、未ログオンでも再検査する。
 function Register-BootTask {
     $action = New-ScheduledTaskAction -Execute "powershell.exe" `
         -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" -BootApply -Quiet"
@@ -594,20 +585,11 @@ function Register-BootTask {
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
     $boot = New-ScheduledTaskTrigger -AtStartup
-    $logonRep = New-ScheduledTaskTrigger -AtLogOn
-    try {
-        $logonRep.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) `
-            -RepetitionInterval (New-TimeSpan -Minutes 5)).Repetition
-    } catch { }
-    $logonPlain = New-ScheduledTaskTrigger -AtLogOn
-    $lastErr = $null
-    foreach ($trig in @(@($boot, $logonRep), @($boot, $logonPlain), @($boot))) {
-        try {
-            Register-ScheduledTask -TaskName $BootTaskName -Trigger $trig -Action $action -Principal $principal -Settings $settings -Force | Out-Null
-            return
-        } catch { $lastErr = $_ }
-    }
-    throw "起動タスク '$BootTaskName' を登録できませんでした: $($lastErr.Exception.Message)"
+    $boot.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) `
+        -RepetitionInterval (New-TimeSpan -Minutes 5)).Repetition
+    $logon = New-ScheduledTaskTrigger -AtLogOn
+    $registered = Register-ScheduledTask -TaskName $BootTaskName -Trigger @($boot,$logon) -Action $action -Principal $principal -Settings $settings -Force -ErrorAction Stop
+    if (-not (Test-EdgeBoxBootRepeat $registered)) { throw '起動後 5 分ごとの CPU 再検査を登録できません。' }
 }
 function Unregister-BootTask {
     try { Unregister-ScheduledTask -TaskName $BootTaskName -Confirm:$false -ErrorAction SilentlyContinue } catch { }
@@ -619,7 +601,8 @@ function Get-FullStatusText {
     $st = $null
     try { if (Test-Path $FullStatusFile) { $st = Get-Content $FullStatusFile -Raw -Encoding UTF8 | ConvertFrom-Json } } catch { }
     if (-not $st) { return "まだ起動タスクが動いていません (再起動後に自動で行います)" }
-    if ($st.Bound) { return ("完全分割 成立 — Windows は CPU {0} に封じ込め (minroot) / Edge Box は CPU {1} に固定 (CPU グループ)  最終確認 {2}" -f $st.HostLps, $st.GuestLps, $st.At) }
+    if ($st.Bound -and -not (Test-EdgeBoxFullStatus $st (Get-SavedConfig) (Get-EdgeBoxCpuHostBootId))) { return "未確認 — 古い記録または計画不一致。CpuPartition-Boot の結果を確認してください。" }
+    if ($st.Bound) { return ("検査時の割り当てを確認 — Windows は CPU {0} に封じ込め (minroot) / Edge Box は CPU {1} に固定 (CPU グループ)  最終確認 {2}" -f $st.HostLps, $st.GuestLps, $st.At) }
     if (-not $st.MinrootOk) { return ("未反映 — {0}  最終確認 {1}" -f $st.Message, $st.At) }
     return ("準分割 (Edge Box の固定が効いていません: {0})  最終確認 {1}" -f $st.Message, $st.At)
 }
@@ -637,7 +620,13 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
     $hostText = ConvertTo-LpRangeText $HostArr
     $guestText = ConvertTo-LpRangeText $GuestArr
     $wantRootProc = $HostArr.Count
-    $matchingVMs = @(Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq $VMName })
+    $proof = @{
+        Source = $(if ($PrepareOnly) {'prepare'} elseif ($Interactive) {'apply'} else {'boot'})
+        MinrootOk = $false; Bound = $false; HostLps = $hostText; GuestLps = $guestText
+        HostIndexes = $HostArr; GuestIndexes = $GuestArr
+    }
+    $allVMs = @(Get-VM -ErrorAction Stop)
+    $matchingVMs = @($allVMs | Where-Object { $_.Name -eq $VMName })
     if ($matchingVMs.Count -eq 0 -and $AllowMissingVM) {
         $msg = "登録 '$VMName' は未作成です。計画を保存し、作成後に CPU グループを確認します。"
         Write-FullStatus @{ MinrootOk = $false; Bound = $false; PendingVM = $true; Message = $msg; HostLps = $hostText; GuestLps = $guestText }
@@ -646,6 +635,8 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
     }
     if ($matchingVMs.Count -ne 1) { throw 'CPU 計画の対象 VM を一意に確認できません。登録名を確認してください。' }
     $vm2 = $matchingVMs[0]
+    $proof.VMId = [string]$vm2.Id
+    $proof.VMState = [string]$vm2.State
     $cfg2 = Get-SavedConfig
     if ($vm2.Name -ne $VMName -or -not $vm2.Id -or
         ($cfg2 -and $cfg2.VMId -and $cfg2.VMName -eq $VMName -and [string]$cfg2.VMId -ne [string]$vm2.Id)) {
@@ -657,70 +648,63 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
     }
     $schedNow2 = Get-HvSchedulerType
     $visibleLps = [Environment]::ProcessorCount
-    $schedOk = ($schedNow2 -eq $Scheduler)
-    $layoutVerified = $false
-    if ($Scheduler -eq 'core' -and $schedNow2 -eq 'classic' -and $visibleLps -eq $wantRootProc) {
-        $layoutVerified = Test-ClassicGuestLayout $HostArr $GuestArr
-        $schedOk = $layoutVerified
-    }
-    if (-not $schedOk -or $visibleLps -ne $wantRootProc) {
-        $msg = "ハイパーバイザー設定が未反映 (スケジューラ=$schedNow2 期待=$Scheduler / Windows から見える論理 CPU=$visibleLps 期待=$wantRootProc)"
-        if ($visibleLps -eq $wantRootProc -and $schedNow2 -eq 'classic' -and $Scheduler -eq 'core') {
-            $msg = 'classic 動作中にゲスト物理コアの独立性を確認できません。BCD と CpuGroups.exe GetCpuTopology を確認してください。'
+    $proof.Scheduler = $schedNow2
+    $proof.VisibleLps = $visibleLps
+    $proof.BootId = Get-EdgeBoxCpuHostBootId
+    try {
+        if ($visibleLps -ne $wantRootProc -or $schedNow2 -notin 'core','classic' -or
+            ($schedNow2 -ne $Scheduler -and -not ($Scheduler -eq 'core' -and $schedNow2 -eq 'classic'))) {
+            throw "実効スケジューラ=$schedNow2 (指定=$Scheduler)、Windows LP 数=$visibleLps (計画=$wantRootProc)。再起動と現在の起動イベントを確認してください。"
         }
-        Write-FullStatus @{ MinrootOk = $false; Bound = $false; Message = $msg; HostLps = $hostText; GuestLps = $guestText; Scheduler = $schedNow2; VisibleLps = $visibleLps }
-        Write-PinLog "Full: $msg"
-        if ($Interactive) {
-            Write-Host ""
-            Write-Host "設定はまだ反映されていません:" -ForegroundColor Yellow
-            Write-Host "  現在のスケジューラ: $schedNow2 (期待: $Scheduler)"
-            Write-Host "  Windows から見える論理 CPU: $visibleLps (期待: $wantRootProc)"
-            if ($schedNow2 -eq "root") {
-                Write-Host "PC をまだ再起動していない場合は、再起動してください (再起動後は起動タスクが自動で完了します)。" -ForegroundColor Yellow
-            } else {
-                Write-Host $msg -ForegroundColor Red
-                Write-Host "  → .\cpu-partition.ps1 -Undo で戻したうえで、-Mode runtime をご利用ください。" -ForegroundColor Red
+        if ([string]$vm2.State -notin 'Running','Off') { throw "Edge Box は状態遷移中です ($($vm2.State))。" }
+        # 未所属の VM はグループ外からも同じ LP を使える。専用機では他 VM を自動停止しない。
+        $proof.OtherActiveVMs = @($allVMs | Where-Object { $_.Id -ne $vm2.Id -and [string]$_.State -notin 'Off','Saved' } |
+            ForEach-Object { [string]$_.Id })
+        if ($proof.OtherActiveVMs.Count) { throw '別の Hyper-V VM が稼働中または状態不明のため、この専用機での独立性を確認できません。' }
+        # CpuGroups.exe
+        $exe2 = Find-CpuGroupsExe
+        if (-not $exe2) {
+            $get = (-not $Interactive) -or $AutoGetTools
+            if (-not $get -and $Interactive -and -not $NoConfirm) {
+                Write-Host ""
+                Write-Host "Edge Box 側の完全固定には Microsoft 製 CpuGroups.exe が必要です (未検出)。" -ForegroundColor Yellow
+                $get = ((Read-Host "Microsoft Download Center から取得しますか? (y/N)") -eq "y")
             }
+            if ($get) { $exe2 = Get-CpuGroupsExe }
+            if ($exe2) { Say "  CpuGroups.exe を取得しました: $exe2" "Green" }
+            elseif ($Interactive) { Write-Host "  CpuGroups.exe がありません。手動で入手する場合: $CpuGroupsUrl をブラウザで開き、tools\ に置いてください。" -ForegroundColor Yellow }
         }
+
+        Assert-FullLayout $exe2 $HostArr $GuestArr $Scheduler $proof
+        $proof.MinrootOk = $true
+    } catch {
+        $proof.Message = $_.Exception.Message
+        Write-FullStatus $proof
+        Write-PinLog "Full: $($proof.Message)"
+        Say $proof.Message 'Yellow'
         return $false
     }
-    Say "  反映を確認: スケジューラ=$schedNow2 / Windows は論理 $visibleLps 個に封じ込め済み" "Green"
-    Say "  → Windows のプロセス・割り込みは CPU $hostText の外には出られません (isolcpus 相当)"
 
-    # ログオン・タイマー・手動適用が重なっても、同一起動で完了済みの処理を繰り返さない。
-    # 稼働中は所属と実 LP を再確認する。停止中の手動操作やバックアップの準備は尊重する。
+    # 同じ起動中の確認では構成を書き換えず、失敗しても修復処理に進めない。
     if ($cfg2.GroupBound -and -not $cfg2.PendingReboot -and $cfg2.ManageVmStart -and -not $PrepareOnly -and
-        [string]$cfg2.LastVmStartBootId -eq (Get-EdgeBoxCpuHostBootId) -and
-        [string]$vm2.State -eq 'Running' -and [string]$vm2.AutomaticStartAction -eq 'Nothing' -and
+        [string]$cfg2.LastVmStartBootId -eq $proof.BootId -and [string]$vm2.State -eq 'Running' -and
+        [string]$vm2.AutomaticStartAction -eq 'Nothing' -and
         [int](Get-VMProcessor -VM $vm2 -ErrorAction Stop).Count -eq $GuestArr.Count) {
-        $existing = Invoke-FullBind (Find-CpuGroupsExe) $GuestArr $vm2 -VerifyOnly
-        if ($existing.Bound) { return $true }
+        $existing = Invoke-FullBind $exe2 $GuestArr $vm2 -VerifyOnly
+        $proof.Source = 'recheck'
+        $proof.Bound = [bool]$existing.Bound
+        $proof.Message = $existing.Message
+        $proof.ObservedLps = $existing.ObservedLps
+        $proof.CpuCap = $existing.CpuCap
+        $proof.VcpuCount = $GuestArr.Count
+        Write-FullStatus $proof
+        if (-not $existing.Bound) { Write-PinLog "Full: $($existing.Message)" }
+        return $proof.Bound
     }
-    if ([string]$vm2.State -notin 'Running','Off') {
-        throw "Edge Box が状態遷移中のため CPU 設定を変更しません ($($vm2.State))。"
-    }
-    if ($layoutVerified) { Write-PinLog "Full: core 指定 / classic 動作、CPU $guestText の各物理コアは独立、Windows の割り当てなし" }
-
-    # runtime 用の自動タスク・常駐は不要 (minroot が Windows を封じ込める)
     try { Unregister-ScheduledTask -TaskName $PinTaskName -Confirm:$false -ErrorAction Stop } catch { }
     Stop-WatchTask
 
-    # CpuGroups.exe
-    $exe2 = Find-CpuGroupsExe
-    if (-not $exe2) {
-        $get = (-not $Interactive) -or $AutoGetTools
-        if (-not $get -and $Interactive -and -not $NoConfirm) {
-            Write-Host ""
-            Write-Host "Edge Box 側の完全固定には Microsoft 製 CpuGroups.exe が必要です (未検出)。" -ForegroundColor Yellow
-            $get = ((Read-Host "Microsoft Download Center から取得しますか? (y/N)") -eq "y")
-        }
-        if ($get) { $exe2 = Get-CpuGroupsExe }
-        if ($exe2) { Say "  CpuGroups.exe を取得しました: $exe2" "Green" }
-        elseif ($Interactive) { Write-Host "  CpuGroups.exe がありません。手動で入手する場合: $CpuGroupsUrl をブラウザで開き、tools\ に置いてください。" -ForegroundColor Yellow }
-    }
-
     # vCPU 数と Edge Box 用コア数を合わせる (停止中のみ変更可能)
-    $canReserve = $false
     try {
         $vm2 = Get-FullPlanVM $vm2
         if ($cfg2.ManageVmStart -and [string]$vm2.AutomaticStartAction -ne 'Nothing') {
@@ -734,7 +718,7 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
         if ($vcpu2 -ne $GuestArr.Count) {
             throw "Edge Box の vCPU 数 ($vcpu2) が計画 ($($GuestArr.Count)) と一致しません。正常停止後に再適用してください。"
         }
-        $canReserve = $true
+        $proof.VcpuCount = $vcpu2
         $bind = Invoke-FullBind $exe2 $GuestArr $vm2
     } catch { $bind = [pscustomobject]@{ Bound = $false; Message = $_.Exception.Message } }
     Write-PinLog "Full: $($bind.Message)"
@@ -745,10 +729,6 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
         if ($Interactive) {
             Write-Host "  (CPU グループは Windows Server の機能で、クライアント版では動かない環境もあります)" -ForegroundColor Yellow
         }
-        # 準分割の仕上げ: 処理能力予約 (停止中のみ設定可能)
-        if ($canReserve -and -not $NoReserve -and [string]$vm2.State -eq "Off") {
-            try { Set-VMProcessor -VM $vm2 -Reserve 100; Say "  代わりに処理能力予約 (Reserve 100%) を設定しました" "Yellow" } catch { }
-        }
     }
 
     if ($cfg2 -and $cfg2.VMName -eq $VMName) {
@@ -758,7 +738,11 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
         $cfg2 | Add-Member -NotePropertyName PendingReboot -NotePropertyValue $false -Force
         Save-Config $cfg2
     }
-    Write-FullStatus @{ MinrootOk = $true; Bound = [bool]$bind.Bound; Message = $bind.Message; HostLps = $hostText; GuestLps = $guestText; Scheduler = $schedNow2; VisibleLps = $visibleLps }
+    $proof.Bound = [bool]$bind.Bound
+    $proof.Message = $bind.Message
+    $proof.ObservedLps = $bind.ObservedLps
+    $proof.CpuCap = $bind.CpuCap
+    Write-FullStatus $proof
     if (-not $bind.Bound) { return $false }
 
     # 表示ツール側で予約された入出力の設定 (メモリの固定など) があれば、停止中のいまのうちに反映する
@@ -767,7 +751,7 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
         if (Test-Path $s11) { try { $r11 = & $s11 -VMName $VMName -ApplyPending -Quiet; if ($r11) { Write-PinLog ([string]$r11) } } catch { } }
     }
     if ($PrepareOnly -or -not $cfg2.ManageVmStart -or $cfg2.VMName -ne $VMName) { return $true }
-    $bootId = Get-EdgeBoxCpuHostBootId
+    $bootId = $proof.BootId
     if ([string]$cfg2.LastVmStartBootId -eq $bootId -or [string]$cfg2.ManualStopBootId -eq $bootId) { return $true }
 
     # この Windows 起動中に一度 Running を確認したら、以後の定期確認は手動停止を尊重する。
@@ -792,7 +776,8 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
     if ([string]$vm2.State -eq 'Off') {
         try {
             $vm2 = Get-FullPlanVM $vm2 -RequireOff
-            $finalBind = Invoke-FullBind $exe2 $GuestArr $vm2
+            Assert-FullLayout $exe2 $HostArr $GuestArr $Scheduler $proof
+            $finalBind = Invoke-FullBind $exe2 $GuestArr $vm2 -VerifyOnly
             if ($finalBind.Bound -and [int](Get-VMProcessor -VM $vm2 -ErrorAction Stop).Count -ne $GuestArr.Count) {
                 throw '起動直前の vCPU 数が計画と一致しません。'
             }
@@ -800,7 +785,8 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
         if (-not $finalBind.Bound) {
             $cfg2 | Add-Member -NotePropertyName GroupBound -NotePropertyValue $false -Force
             Save-Config $cfg2
-            Write-FullStatus @{ MinrootOk = $true; Bound = $false; Message = $finalBind.Message; HostLps = $hostText; GuestLps = $guestText }
+            $proof.Source = 'prestart'; $proof.Bound = $false; $proof.Message = $finalBind.Message
+            Write-FullStatus $proof
             Write-PinLog "Full: 起動を中止しました: $($finalBind.Message)"
             return $false
         }
@@ -809,7 +795,19 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
             Start-VM -VM $vm2 -ErrorAction Stop
             $vm2 = Get-FullPlanVM $vm2
             if ([string]$vm2.State -ne 'Running') { throw 'Edge Box の Running 状態を確認できません。次回の確認で再試行します。' }
-            Write-PinLog "Full: Edge Box を起動しました"
+            $after = Invoke-FullBind $exe2 $GuestArr $vm2 -VerifyOnly
+            $proof.Source = 'running'; $proof.VMState = 'Running'
+            $proof.ObservedLps = $after.ObservedLps; $proof.CpuCap = $after.CpuCap
+            $proof.VcpuCount = [int](Get-VMProcessor -VM $vm2 -ErrorAction Stop).Count
+            $proof.Bound = $after.Bound -and $proof.VcpuCount -eq $GuestArr.Count
+            $proof.Message = $after.Message
+            if (-not $proof.Bound) {
+                $proof.Message = "起動後のグループまたは vCPU 数が不一致。稼働中の VM は停止しません。$($after.Message)"
+                $cfg2.GroupBound = $false
+                Save-Config $cfg2
+            }
+            Write-FullStatus $proof
+            Write-PinLog "Full: 起動後 $($proof.Message)"
         }
         catch { Write-PinLog "Full: Edge Box の起動に失敗: $($_.Exception.Message)"; throw }
     }
@@ -817,7 +815,7 @@ function Invoke-FullStage2([int[]]$HostArr, [int[]]$GuestArr, [bool]$Interactive
         $cfg2 | Add-Member -NotePropertyName LastVmStartBootId -NotePropertyValue $bootId -Force
         Save-Config $cfg2
     }
-    return [bool]$bind.Bound
+    return [bool]$proof.Bound
 }
 
 # ============================================================ 分割案の決定
@@ -867,6 +865,7 @@ function Resolve-Plan([object]$Topo, [string]$PlanMode) {
     if ($g.Count -lt 1) { throw "Edge Box 側の論理 CPU がありません" }
 
     if ($PlanMode -eq "full") {
+        if (($h.Count + $g.Count) -ne $total) { throw 'full では未割り当ての LP を残せません。全 LP をどちらかに指定してください。' }
         # minroot はWindows を「先頭から N 個」の論理 CPU に閉じ込める方式のため、
         # full モードのWindows 側は 0 始まりの連番であることが必須
         $expected = @(0..($h.Count - 1))
@@ -900,58 +899,85 @@ function Resolve-Plan([object]$Topo, [string]$PlanMode) {
 
 # ============================================================ runtime モードの実体
 
-# vmmem をEdge Box 用コアへ、vmwp をWindows 用コアへ固定する。戻り値: 結果の説明文字列
-function Set-RuntimePin([int[]]$HostArr, [int[]]$GuestArr, [bool]$Boost) {
-    $procs = Get-VmProcesses $VMName
-    if (-not $procs.Vm) {
-        return "skip: 登録 '$VMName' はまだ作成されていません (作成して起動すれば自動で適用します)"
+function Get-RuntimeMasks([int[]]$HostArr, [int[]]$GuestArr) {
+    $all = @($HostArr) + @($GuestArr)
+    if ($HostArr.Count -lt 2 -or -not $GuestArr.Count -or
+        @($all | Sort-Object -Unique).Count -ne $all.Count -or
+        @($all | Where-Object { $_ -lt 0 -or $_ -ge [Environment]::ProcessorCount }).Count) {
+        throw 'runtime の論理 CPU 番号が範囲外、重複、または不足しています。'
     }
-    if ($procs.Vm.State -ne "Running") {
-        return "skip: 登録 '$VMName' が実行中でないため何もしませんでした ($($procs.Vm.State))"
-    }
-    if (-not $procs.Vmmem) {
-        return "fail: vmmem プロセスが見つかりません (Edge Box 起動直後なら数十秒後に自動タスクが再適用します)"
-    }
-    $results = @()
+    return @{ HostMask = Get-LpMask $HostArr; GuestMask = Get-LpMask $GuestArr }
+}
 
-    $guestMask = Get-LpMask $GuestArr
-    $p = Get-Process -Id $procs.Vmmem.ProcessId -ErrorAction Stop
+function Open-RuntimeProcess($Record, [string]$ExpectedName) {
+    $proc = Get-Process -Id $Record.ProcessId -ErrorAction Stop
     try {
-        if ([int64]$p.ProcessorAffinity -ne $guestMask) {
-            $p.ProcessorAffinity = [IntPtr]$guestMask
+        # PID が再利用されても別のプロセスを変更しない。ハンドルを保持し、CIM のマイクロ秒精度で照合する。
+        if (-not $proc.Handle -or $proc.Handle -eq [IntPtr]::Zero -or $proc.HasExited -or
+            $proc.Id -ne $Record.ProcessId -or $proc.ProcessName -ne $ExpectedName -or
+            $Record.CreationDate -isnot [datetime] -or $proc.StartTime -isnot [datetime] -or
+            [Math]::Abs($proc.StartTime.ToUniversalTime().Ticks - $Record.CreationDate.ToUniversalTime().Ticks) -ge 10) {
+            throw "$ExpectedName の PID と生成時刻を照合できません。"
         }
-        $results += "vmmem(PID $($p.Id)) → CPU $(ConvertTo-LpRangeText $GuestArr)"
-    } catch {
-        return "fail: vmmem へのコア固定が拒否されました: $($_.Exception.Message)"
-    }
-    if ($Boost) {
-        try {
-            $p.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::High
-            $results += "vmmem 優先度=High"
-        } catch {
-            $results += "vmmem 優先度昇格は不可でした (固定は有効)"
-        }
-    }
+        return $proc
+    } catch { $proc.Dispose(); throw }
+}
 
-    if ($procs.Vmwp) {
-        try {
-            $hostMask = Get-LpMask $HostArr
-            $w = Get-Process -Id $procs.Vmwp.ProcessId -ErrorAction Stop
-            if ([int64]$w.ProcessorAffinity -ne $hostMask) {
-                $w.ProcessorAffinity = [IntPtr]$hostMask
-            }
-            $results += "vmwp(PID $($w.Id)) → CPU $(ConvertTo-LpRangeText $HostArr)"
-        } catch {
-            $results += "vmwp の固定は不可でした (影響は小)"
+function Set-RuntimePin([int[]]$HostArr, [int[]]$GuestArr, [bool]$Boost, [string]$ExpectedVmId = '') {
+    $mem = $null; $worker = $null
+    try {
+        $masks = Get-RuntimeMasks $HostArr $GuestArr
+        $procs = Get-VmProcesses $VMName
+        if (-not $procs.Vm) { return "skip: 登録 '$VMName' がありません" }
+        if ($ExpectedVmId -and [string]$procs.Vm.Id -ne $ExpectedVmId) { throw '計画と現在の VM ID が異なります。' }
+        if ($procs.Vm.State -ne 'Running') { return "skip: 登録 '$VMName' は $($procs.Vm.State) です" }
+        if (-not $procs.Vmwp -or -not $procs.Vmmem) { throw '対象 VM の vmwp / vmmem の親子関係を一意に確認できません。' }
+        $worker = Open-RuntimeProcess $procs.Vmwp 'vmwp'
+        $mem = Open-RuntimeProcess $procs.Vmmem 'vmmem'
+        $changed = @()
+        if ([int64]$mem.ProcessorAffinity -ne $masks.GuestMask) {
+            $mem.ProcessorAffinity = [IntPtr]$masks.GuestMask
+            $changed += 'vmmem'
         }
+        if ([int64]$worker.ProcessorAffinity -ne $masks.HostMask) {
+            $worker.ProcessorAffinity = [IntPtr]$masks.HostMask
+            $changed += 'vmwp'
+        }
+        if ($Boost -and $mem.PriorityClass -ne 'High') {
+            $mem.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::High
+            $changed += 'High'
+        }
+        $mem.Refresh(); $worker.Refresh()
+        if ($mem.HasExited -or $worker.HasExited) { throw '設定中に vmwp または vmmem が終了しました。' }
+        $actualGuest = [int64]$mem.ProcessorAffinity
+        $actualHost = [int64]$worker.ProcessorAffinity
+        if ($actualGuest -ne $masks.GuestMask -or $actualHost -ne $masks.HostMask -or ($Boost -and $mem.PriorityClass -ne 'High')) {
+            throw "読み戻し不一致: vmmem=$actualGuest vmwp=$actualHost (マスクの十進値) 優先度=$($mem.PriorityClass)"
+        }
+        $message = "ok: VM=$($procs.Vm.Id) vmmem(PID $($mem.Id)) CPU $(ConvertTo-LpRangeText $GuestArr) / vmwp(PID $($worker.Id)) CPU $(ConvertTo-LpRangeText $HostArr)"
+        if ($changed.Count) { $message += " 変更=$($changed -join ',')" }
+        return $message
+    } catch {
+        return "fail: $($_.Exception.Message)"
+    } finally {
+        if ($mem) { $mem.Dispose() }
+        if ($worker) { $worker.Dispose() }
     }
-    return "ok: " + ($results -join " / ")
+}
+
+function Write-RuntimeResult([string]$Source, $Plan, [string]$Message, [string[]]$Unpinnable = @()) {
+    $result = if ($Message -like 'ok:*') { 'ok' } elseif ($Message -like 'skip:*') { 'skip' } else { 'fail' }
+    $sweep = if ($Source -ne 'Watch' -or $result -ne 'ok') { 'not_checked' } elseif ($Unpinnable.Count) { 'partial' } else { 'checked' }
+    Write-PinLog "$($Source): $Message"
+    Write-CpuAudit 'runtime' @{
+        Source = $Source; Result = $result; VMName = $Plan.VMName; VMId = [string]$Plan.VMId
+        HostLps = ConvertTo-LpRangeText $Plan.HostLps; GuestLps = ConvertTo-LpRangeText $Plan.GuestLps
+        Message = $Message; HostSweep = $sweep; Unpinnable = $Unpinnable
+    }
 }
 
 # ============================================================ Windows 側の締め出し (runtime モードの常駐)
-#   vmmem 以外の全プロセスを Windows 用コアに固定し直す。Edge Box 用コアには Windows のプロセスが
-#   載らなくなる (minroot 無しでできる範囲の締め出し)。固定できないのは保護されたシステムプロセス
-#   (csrss, wininit, services, Registry, System など) とカーネルの処理だけで、それらは記録に残す。
+#   vmwp / vmmem は別に照合する。ここでは変更可能な Windows プロセスを対象にする。
 
 # アプリ単位の割り当て (cpu-apps.json) に登録されたプロセスは、そちらの指定を優先して触らない
 function Get-AppExceptionPids {
@@ -960,28 +986,37 @@ function Get-AppExceptionPids {
     try {
         foreach ($a in @(Get-Content $AppsFile -Raw -Encoding UTF8 | ConvertFrom-Json)) {
             if (-not $a.Match) { continue }
-            foreach ($p in @(Get-Process -Name ([string]$a.Match) -ErrorAction SilentlyContinue)) { $set[[int]$p.Id] = $true }
+            foreach ($p in @(Get-Process -Name ([string]$a.Match) -ErrorAction SilentlyContinue)) { $set[[int]$p.Id] = $p.ProcessName }
         }
     } catch { }
     return $set
 }
 
 # 1 回の見回り: Edge Box 用コアに掛かっている Windows 側のプロセスを Windows 用コアへ固定する
-# $Skip = 固定できなかった PID → 時刻 (5 分は再試行しない)。戻り値: 件数と固定できなかった名前
+# 変更できなかったプロセスは 5 分間再試行を控え、再試行待ちの名前も記録する。
 function Invoke-HostContainment([int64]$HostMask, [int64]$GuestMask, [hashtable]$Skip, [hashtable]$Except) {
     $contained = 0; $pinned = 0; $unpin = @{}
     $now = Get-Date
-    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) {
+    foreach ($id in @($Skip.Keys)) {
+        if (($now - $Skip[$id].At).TotalSeconds -ge 300) { $Skip.Remove($id) }
+    }
+    foreach ($p in @(Get-Process -ErrorAction Stop)) {
         $id = [int]$p.Id
-        if ($id -le 4) { continue }                       # Idle / System (固定不可)
+        if ($id -le 4) { continue }
         $n = [string]$p.ProcessName
-        if ($n -like 'vmmem*') { continue }              # Edge Box の CPU 実行そのもの (Edge Box 用コアに固定済み)
-        if ($Except.ContainsKey($id)) { continue }
-        if ($Skip.ContainsKey($id) -and (($now - $Skip[$id]).TotalSeconds -lt 300)) { continue }
+        if ($n -like 'vmmem*' -or $n -eq 'vmwp') { continue }
+        if ($Except[$id] -eq $n) { continue }
+        if ($Skip[$id].Name -eq $n) { $unpin[$n] = $true; continue }
         try {
             $aff = [int64]$p.ProcessorAffinity
+            if (-not $aff) { throw 'Affinity unavailable' }
             if (($aff -band $GuestMask) -ne 0) {
+                if (-not $p.Handle -or $p.HasExited) { throw 'Process unavailable' }
+                $p.Refresh()
+                if ($p.ProcessName -ne $n) { throw 'Process changed' }
                 $p.ProcessorAffinity = [IntPtr]$HostMask
+                $p.Refresh()
+                if ([int64]$p.ProcessorAffinity -ne $HostMask) { throw 'Readback mismatch' }
                 $pinned++
             }
             $contained++
@@ -989,16 +1024,17 @@ function Invoke-HostContainment([int64]$HostMask, [int64]$GuestMask, [hashtable]
             $gone = $false
             try { $gone = $p.HasExited } catch { }
             if ($gone) { continue }
-            $Skip[$id] = $now
+            $Skip[$id] = @{ Name = $n; At = $now }
             $unpin[$n] = $true
-        }
+        } finally { $p.Dispose() }
     }
     return [pscustomobject]@{ Contained = $contained; Pinned = $pinned; Unpinnable = @($unpin.Keys | Sort-Object) }
 }
 
 function Get-WatchProcesses {
+    $pattern = '\s-File\s+"' + [regex]::Escape($PSCommandPath) + '"\s+-Watch\s+-Quiet\s*$'
     return @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -match 'cpu-partition\.ps1' -and $_.CommandLine -match '-Watch' -and $_.ProcessId -ne $PID })
+        Where-Object { $_.CommandLine -match $pattern -and $_.ProcessId -ne $PID })
 }
 
 # 常駐タスクの登録 (SYSTEM 権限・起動時とログオン時に開始・実行時間の制限なし・落ちたら再開)
@@ -1028,7 +1064,14 @@ function Start-WatchTask {
 function Stop-WatchTask {
     try { Stop-ScheduledTask -TaskName $WatchTaskName -ErrorAction SilentlyContinue } catch { }
     try { Unregister-ScheduledTask -TaskName $WatchTaskName -Confirm:$false -ErrorAction SilentlyContinue } catch { }
-    foreach ($w in (Get-WatchProcesses)) { Stop-Process -Id $w.ProcessId -Force -ErrorAction SilentlyContinue }
+    foreach ($w in (Get-WatchProcesses)) {
+        $watchProcess = $null
+        try {
+            $watchProcess = Open-RuntimeProcess $w 'powershell'
+            Stop-Process -InputObject $watchProcess -Force -ErrorAction Stop
+        } catch { Write-PinLog "Watch: 常駐の終了を確認できません: $($_.Exception.Message)" }
+        finally { if ($watchProcess) { $watchProcess.Dispose() } }
+    }
     Remove-Item $ContainStatusFile -Force -ErrorAction SilentlyContinue
 }
 
@@ -1040,11 +1083,11 @@ function Get-ContainStatusText {
     try { if (Test-Path $ContainStatusFile) { $st = Get-Content $ContainStatusFile -Raw -Encoding UTF8 | ConvertFrom-Json } } catch { }
     if (-not $st) { return ("タスクは登録済み (" + $t.State + ") ですが、まだ状態の記録がありません") }
     $age = ((Get-Date) - [datetime]$st.At).TotalSeconds
-    $alive = ($age -lt 30)
+    $alive = ($age -ge 0 -and $age -lt 30 -and $t.State -eq "Running")
     $unp = @($st.Unpinnable)
-    return ("{0} — Windows のプロセス {1} 個を CPU {2} に固定中 (固定不可: {3}) 最終確認 {4}" -f
+    return ("{0} — Windows のプロセス {1} 個を CPU {2} に固定中 (固定不可: {3}) 最終確認 {4} / VM {5}" -f
         $(if ($alive) { "動作中" } else { "停止中? (最終確認から " + [int]$age + " 秒)" }),
-        $st.Contained, $st.HostLps, $(if ($unp.Count -gt 0) { $unp -join ", " } else { "なし" }), $st.At)
+        $st.Contained, $st.HostLps, $(if ($unp.Count -gt 0) { $unp -join ", " } else { "なし" }), $st.At, $(if ($alive) { $st.Vm } else { "未確認" }))
 }
 
 # Edge Box 起動を検出して自動で再適用するタスク (SYSTEM 権限)
@@ -1247,35 +1290,42 @@ if ($BootApply) {
 if ($Watch) {
     Write-PinLog "Watch: 常駐を開始 (PID $PID)"
     $skip = @{}; $except = @{}
+    $schedulerVerified = $false
     $cfgW = $null; $lastCfgRead = [datetime]::MinValue
     $hostArr = @(); $guestArr = @(); $hostMask = [int64]0; $guestMask = [int64]0
     $vmMsg = ""; $lastVmMsg = ""; $lastVmAt = [datetime]::MinValue
-    $acc = 0; $lastAccLog = Get-Date; $lastUnpin = ""
+    $acc = 0; $lastAccLog = Get-Date; $lastUnpin = ""; $lastAudit = [datetime]::MinValue
     while ($true) {
         try {
             if (((Get-Date) - $lastCfgRead).TotalSeconds -gt 30) {
-                $lastCfgRead = Get-Date
                 $cfgW = Get-SavedConfig
                 if (-not $cfgW -or $cfgW.Mode -ne "runtime" -or $cfgW.HostContain -eq $false) {
                     Write-PinLog "Watch: 締め出しの対象外 (設定なし / full モード / 締め出しオフ) のため終了します"
                     Remove-Item $ContainStatusFile -Force -ErrorAction SilentlyContinue
                     exit 0
                 }
-                if ($cfgW.VMName) { $VMName = [string]$cfgW.VMName; Assert-LiteralVMName $VMName }
+                $VMName = [string]$cfgW.VMName
+                Assert-LiteralVMName $VMName
+                # 実行中のスケジューラは次の Windows 起動まで変わらない。
+                if (-not $schedulerVerified) {
+                    if ((Get-HvSchedulerType) -ne 'root') { throw 'root スケジューラを確認できません。' }
+                    $schedulerVerified = $true
+                }
                 $hostArr = @([int[]]$cfgW.HostLps); $guestArr = @([int[]]$cfgW.GuestLps)
-                $hostMask = Get-LpMask $hostArr; $guestMask = Get-LpMask $guestArr
+                $masks = Get-RuntimeMasks $hostArr $guestArr
+                $hostMask = $masks.HostMask; $guestMask = $masks.GuestMask
                 $except = Get-AppExceptionPids
-                try { (Get-Process -Id $PID).ProcessorAffinity = [IntPtr]$hostMask } catch { }   # 自分も Windows 用コアで動く
+                $lastCfgRead = Get-Date
+                $lastVmAt = [datetime]::MinValue
             }
-            # (1) vmmem / vmwp
             if (((Get-Date) - $lastVmAt).TotalSeconds -ge 10) {
                 $lastVmAt = Get-Date
-                try { $vmMsg = Set-RuntimePin $hostArr $guestArr (-not [bool]$cfgW.NoPriorityBoost) } catch { $vmMsg = "fail: " + $_.Exception.Message }
-                if ($vmMsg -ne $lastVmMsg) { Write-PinLog "Watch: $vmMsg"; $lastVmMsg = $vmMsg }
+                $vmMsg = Set-RuntimePin $hostArr $guestArr (-not [bool]$cfgW.NoPriorityBoost) $cfgW.VMId
             }
-            # (2) 締め出し
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            $r = Invoke-HostContainment $hostMask $guestMask $skip $except
+            $r = if ($vmMsg -like 'ok:*') {
+                Invoke-HostContainment $hostMask $guestMask $skip $except
+            } else { [pscustomobject]@{ Contained = 0; Pinned = 0; Unpinnable = @() } }
             $sw.Stop()
             $acc += $r.Pinned
             if ($acc -gt 0 -and ((Get-Date) - $lastAccLog).TotalSeconds -ge 60) {
@@ -1283,18 +1333,25 @@ if ($Watch) {
                 $acc = 0; $lastAccLog = Get-Date
             }
             $unpinText = ($r.Unpinnable -join ", ")
-            if ($unpinText -and $unpinText -ne $lastUnpin) {
-                Write-PinLog "Watch: 固定できないプロセス (保護されたシステムプロセス。カーネルと同様に固定の対象外): $unpinText"
-                $lastUnpin = $unpinText
+            if ($vmMsg -ne $lastVmMsg -or $unpinText -ne $lastUnpin -or ((Get-Date) - $lastAudit).TotalSeconds -ge 300) {
+                Write-RuntimeResult 'Watch' $cfgW $vmMsg $r.Unpinnable
+                if ($unpinText -and $unpinText -ne $lastUnpin) { Write-PinLog "Watch: 固定できないプロセス: $unpinText" }
+                $lastUnpin = $unpinText; $lastVmMsg = $vmMsg; $lastAudit = Get-Date
             }
-            [pscustomobject]@{
+            Write-EdgeBoxCpuJson $ContainStatusFile ([pscustomobject]@{
                 At = (Get-Date -Format "yyyy-MM-dd HH:mm:ss"); Pid = $PID; VMName = $VMName
                 HostLps = (ConvertTo-LpRangeText $hostArr); GuestLps = (ConvertTo-LpRangeText $guestArr)
                 Contained = $r.Contained; Pinned = $r.Pinned; Unpinnable = $r.Unpinnable
                 Vm = $vmMsg; SweepMs = $sw.ElapsedMilliseconds
-            } | ConvertTo-Json -Depth 3 | Set-Content -Path $ContainStatusFile -Encoding UTF8
+            })
         } catch {
-            Write-PinLog ("Watch: エラー " + $_.Exception.Message)
+            $lastCfgRead = [datetime]::MinValue
+            $vmMsg = "fail: $($_.Exception.Message)"
+            if ($vmMsg -ne $lastVmMsg -or ((Get-Date) - $lastAudit).TotalSeconds -ge 300) {
+                Write-PinLog "Watch: $vmMsg"
+                Write-CpuAudit 'runtime' @{ Source = 'Watch'; VMName = $VMName; Result = 'fail'; Message = $vmMsg }
+                $lastVmMsg = $vmMsg; $lastAudit = Get-Date
+            }
         }
         Start-Sleep -Seconds 3
     }
@@ -1306,20 +1363,28 @@ if ($ApplyRuntime) {
     $cfg = Get-SavedConfig
     if (-not $cfg) { Write-PinLog "ApplyRuntime: 設定ファイルなし。何もしません"; exit 0 }
     if ($cfg.Mode -ne "runtime") { exit 0 }   # full モード時はハイパーバイザー側で固定済み
-    if ($cfg.VMName) { $VMName = [string]$cfg.VMName; Assert-LiteralVMName $VMName }
+    $VMName = [string]$cfg.VMName; Assert-LiteralVMName $VMName
+    if ((Get-HvSchedulerType) -ne 'root') {
+        Write-RuntimeResult 'ApplyRuntime' $cfg 'fail: root スケジューラを確認できません。'
+        exit 1
+    }
 
     # Edge Box 起動直後は vmmem が出そろうまで少し待つ (最大 60 秒)
     $msg = ""
     for ($try = 1; $try -le 12; $try++) {
         try {
-            $msg = Set-RuntimePin @([int[]]$cfg.HostLps) @([int[]]$cfg.GuestLps) (-not [bool]$cfg.NoPriorityBoost)
+            if ($try -gt 1) {
+                $cfg = Get-SavedConfig
+                if (-not $cfg -or $cfg.Mode -ne 'runtime' -or $cfg.VMName -ne $VMName) { exit 0 }
+            }
+            $msg = Set-RuntimePin $cfg.HostLps $cfg.GuestLps (-not [bool]$cfg.NoPriorityBoost) $cfg.VMId
         } catch {
             $msg = "fail: $($_.Exception.Message)"
         }
         if ($msg -like "ok:*" -or $msg -like "skip:*") { break }
         Start-Sleep -Seconds 5
     }
-    Write-PinLog "ApplyRuntime: $msg"
+    Write-RuntimeResult "ApplyRuntime" $cfg $msg
     # 締め出しの常駐が止まっていれば起こす (2 分ごとのこのタスクが保険になる)
     if ($cfg.HostContain -ne $false) {
         try { if (Start-WatchTask) { Write-PinLog "ApplyRuntime: 常駐 '$WatchTaskName' を起動し直しました" } } catch { Write-PinLog "ApplyRuntime: 常駐の起動に失敗: $($_.Exception.Message)" }
@@ -1329,7 +1394,7 @@ if ($ApplyRuntime) {
         elseif ($msg -like "skip:*") { Write-Host $msg }
         else { Write-Host "CPU コア固定に失敗: $msg" -ForegroundColor Yellow }
     }
-    if ($msg -like "fail:*") { exit 1 }
+    if ($msg -notlike "ok:*" -and $msg -notlike "skip:*") { exit 1 }
     exit 0
 }
 
@@ -1873,7 +1938,7 @@ if (-not $Apply) {
         if ($GuestLps) { $applyHint += " -GuestLps `"$GuestLps`"" }
         Write-Host "  適用するには: .\cpu-partition.ps1 -Apply -Mode runtime $applyHint" -ForegroundColor Cyan
         Write-Host "    -Mode runtime : 再起動不要。Edge Box を専用コアへ固定 (まず推奨)"
-        Write-Host "    -Mode full    : 再起動 2 回で完全分割 (Windows 側もコアから締め出す)"
+        Write-Host "    -Mode full    : 再起動後にルート VP とグループを検査"
     } else {
         Write-Host ""
         Write-Host "使い方: .\cpu-partition.ps1 -HostCores 4        ← 分割案を見る" -ForegroundColor Cyan
@@ -1925,19 +1990,6 @@ Write-Host "=== CPU コア分割の適用 ($Mode モード) ===" -ForegroundColo
 Write-Host "  Windows : CPU $hostText ($($plan.HostLps.Count) 論理)"
 Write-Host "  Edge Box      : CPU $guestText ($($plan.GuestLps.Count) 論理)"
 
-# vCPU 数とEdge Box 用コア数の一致を確認 (1 論理 CPU = 1 プロセッサが理想形)
-$vcpu = 0
-if ($Mode -eq 'runtime' -and $vm) { $vcpu = [int](Get-VMProcessor -VM $vm).Count }
-if ($Mode -eq 'runtime' -and $vm -and $vcpu -ne $plan.GuestLps.Count) {
-    if ($vm.State -eq "Off") {
-        Write-Host "  プロセッサ数を $vcpu → $($plan.GuestLps.Count) に合わせます (1 コア = 1 プロセッサが理想のため)" -ForegroundColor Cyan
-        Set-VMProcessor -VMName $VMName -Count $plan.GuestLps.Count
-    } else {
-        Write-Host "  注意: プロセッサ数 ($vcpu) がEdge Box 用論理 CPU 数 ($($plan.GuestLps.Count)) と不一致です。" -ForegroundColor Yellow
-        Write-Host "        Edge Box 停止中に再度 -Apply すると自動調整します (ずれたままでも動きますが理想は 1:1)。" -ForegroundColor Yellow
-    }
-}
-
 if ($Mode -eq "runtime") {
     # ======================== runtime モード ========================
     if ($schedNow -ne "root") {
@@ -1945,8 +1997,8 @@ if ($Mode -eq "runtime") {
             "full モードを使うか、.\cpu-partition.ps1 -Undo で既定に戻して再起動してください。")
         exit 1
     }
-    if (-not $bcd) { try { $bcd = Get-BcdHvSettings } catch { } }
-    if ($bcd -and ($bcd.SchedulerType -or $bcd.RootProc)) {
+    if (-not $bcd) { $bcd = Get-BcdHvSettings }
+    if ($bcd.SchedulerType -or $bcd.RootProc) {
         Write-Error ("full モード用のハイパーバイザー設定が書き込み済みです (次回再起動で有効化され、runtime モードと矛盾します)。`n" +
             "full を続けるなら再起動して '-Apply -Mode full' を、runtime にするなら先に '-Undo' を実行してください。")
         exit 1
@@ -1956,14 +2008,28 @@ if ($Mode -eq "runtime") {
         if ($ans -ne "y") { exit 0 }
     }
 
-    Save-Config ([pscustomobject]@{
-        Mode = "runtime"; VMName = $VMName
+    $null = Get-RuntimeMasks $plan.HostLps $plan.GuestLps
+    if (@($vm).Count -gt 1) { throw '対象の VM 名が一意ではありません。' }
+    if ($vm) {
+        $vm = Get-FullPlanVM $vm
+        $vcpu = [int](Get-VMProcessor -VM $vm -ErrorAction Stop).Count
+        if ($vcpu -ne $plan.GuestLps.Count -and $vm.State -eq 'Off') {
+            Set-VMProcessor -VM $vm -Count $plan.GuestLps.Count -ErrorAction Stop
+            $vcpu = [int](Get-VMProcessor -VM $vm -ErrorAction Stop).Count
+        }
+        if ($vcpu -ne $plan.GuestLps.Count) {
+            Write-Host "  注意: vCPU 数 ($vcpu) と対象 LP 数 ($($plan.GuestLps.Count)) が異なります。試験前に正常停止して再適用してください。" -ForegroundColor Yellow
+        }
+    }
+    $runtimePlan = [pscustomobject]@{
+        Mode = "runtime"; VMName = $VMName; VMId = [string]$vm.Id
         HostLps = $plan.HostLps; GuestLps = $plan.GuestLps
         NoPriorityBoost = [bool]$NoPriorityBoost
         HostContain = (-not $NoContain)   # Windows 側のプロセスを Windows 用コアへ締め出す常駐を使う
         PendingVM = (-not $vm)     # Edge Box 未作成のまま保存した計画かどうか
         UpdatedAt = (Get-Date -Format "yyyy-MM-dd HH:mm:ss")
-    })
+    }
+    Save-Config $runtimePlan
     Write-PinLog "Apply(runtime): Windows=$hostText Edge Box=$guestText contain=$(-not $NoContain)"
 
     $taskNote = Register-PinTask
@@ -1981,27 +2047,16 @@ if ($Mode -eq "runtime") {
         Write-Host "  Windows 側のプロセスを CPU $hostText へ締め出す常駐 '$WatchTaskName' を登録して起動しました" -ForegroundColor Green
     }
 
-    if ($vm -and $vm.State -eq "Running") {
-        $msg = Set-RuntimePin $plan.HostLps $plan.GuestLps (-not $NoPriorityBoost)
-        Write-PinLog "Apply(runtime) 即時適用: $msg"
-        if ($msg -like "ok:*") { Write-Host "  即時適用: $($msg.Substring(4))" -ForegroundColor Green }
-        else { Write-Host "  即時適用: $msg" -ForegroundColor Yellow }
-    } elseif ($vm) {
-        Write-Host "  Edge Box は停止中です。次回起動時に自動タスクが適用します。"
-    } else {
-        Write-Host "  Edge Box が未作成のため、作成して起動した時点で自動タスクが適用します。" -ForegroundColor Yellow
+    $msg = Set-RuntimePin $plan.HostLps $plan.GuestLps (-not $NoPriorityBoost) $runtimePlan.VMId
+    Write-RuntimeResult 'Apply' $runtimePlan $msg
+    if ($msg -notlike 'ok:*') {
+        Write-Host "  runtime 計画を保存しました。固定は未確認です。次回の自動適用時に再確認します。$msg" -ForegroundColor Yellow
+        if ($msg -like 'skip:*') { exit 0 }
+        exit 1
     }
-
-    Write-Host ""
-    Write-Host "適用しました (runtime モード)。" -ForegroundColor Green
-    Write-Host "  - $VMName の CPU 実行は CPU $guestText に物理固定されました"
-    if ($NoContain) {
-        Write-Host "  - Windows 側の処理は優先度で押し出されます (締め出しは -NoContain を外すか、完全分割は -Mode full)"
-    } else {
-        Write-Host "  - Windows 側のプロセスは常駐が 3 秒ごとに CPU $hostText へ固定し直します (新しいプロセスも数秒で戻る)"
-        Write-Host "  - 残るのは固定できない保護プロセスとカーネル・割り込みの分だけ (通常 1% 未満)。それも無くすには -Mode full"
-    }
-    Write-Host "  - 効き具合の実測: .\cpu-partition.ps1 -Verify  / 常時の確認: 『Edge Box 監視』の区画ごとの色 (Windows 用に緑・Edge Box 用に青が載らないこと)" -ForegroundColor Cyan
+    Write-Host "  プロセスの設定を読み戻しました。$msg" -ForegroundColor Green
+    Write-Host "  保護プロセス・他 VM・割り込み等は対象外です。物理コア専有や収集期限の保証はありません。"
+    Write-Host "  実行率の確認は .\cpu-partition.ps1 -Verify を使用してください。" -ForegroundColor Cyan
     exit 0
 }
 
@@ -2041,6 +2096,7 @@ if (-not $bcdReady) {
         }
     }
 
+    if (-not $exe) { throw '署名済み CpuGroups.exe を準備できないため、BCD は変更しません。' }
     Invoke-Bcdedit @("/set", "hypervisorschedulertype", $Scheduler)
     Invoke-Bcdedit @("/set", "hypervisorrootproc", "$wantRootProc")
 
@@ -2077,7 +2133,7 @@ if ($vm -and $cfg.Mode -eq 'full' -and $cfg.ManageVmStart -and $cfg.VMName -eq $
         $registered.Principal.UserId -in 'SYSTEM','S-1-5-18','NT AUTHORITY\SYSTEM' -and
         @($registered.Actions).Count -eq 1 -and $registered.Actions[0].Execute -eq 'powershell.exe' -and
         $registered.Actions[0].Arguments -eq ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $PSCommandPath + '" -BootApply -Quiet') -and
-        @($registered.Triggers | Where-Object { $_.Enabled -and $_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger' }).Count -eq 1
+        (Test-EdgeBoxBootRepeat $registered)
 }
 if (-not $samePlan) {
     Register-BootTask
@@ -2093,9 +2149,9 @@ Write-PinLog "Apply(full) 第2段階: groupBound=$bound"
 
 Write-Host ""
 if ($bound) {
-    Write-Host "完全分割が成立しました (Linux 主構成の isolcpus + vcpupin 相当)。" -ForegroundColor Green
-    Write-Host "  - Windows : CPU $hostText から出られません (minroot)"
-    Write-Host "  - Edge Box      : CPU $guestText から出られません (CPU グループ。起動のたびに '$BootTaskName' が作り直します)"
+    Write-Host "検査時のルート VP と CPU グループの分離を確認しました。収集期限は別途測定してください。" -ForegroundColor Green
+    Write-Host "  - Windows ルート VP : CPU $hostText (minroot)"
+    Write-Host "  - Edge Box vCPU : CPU $guestText (CPU グループ。起動のたびに '$BootTaskName' が作り直します)"
 } elseif (-not $vm -and $AllowMissingVM) {
     Write-Host "未作成の Edge Box 用に計画を保存しました。作成後に CPU 固定を確認します。" -ForegroundColor Yellow
 } else {
