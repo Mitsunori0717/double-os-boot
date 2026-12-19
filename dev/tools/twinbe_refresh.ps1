@@ -39,9 +39,9 @@ function Get-CpuKitHashes {
             'cpu-monitor.ps1'='f87f9c2e56407d6c191ce78d9501b35fb39cf0d7716072ae7dd8620aed1f0faa'
         }
         'current' = @{
-            'cpu-partition.ps1'='e2a47c44389f33b7a164cef5f4ce8f26c85cc0b8a18f09e14619917aa6032a96'
+            'cpu-partition.ps1'='3f292189ca4d5f77dc646a9ad1794a6b12dc0c877e867657a5964514b896ff8d'
             'cpu-tool.psm1'='61946432ba2276ca1b49e15816e1855897a9cdeb2f4f473392d3e816d7cd9082'
-            'cpu-monitor.ps1'='555c260c77c4b5131d3b4e11321360305dc52ca127e1e5a3b1a510a00309b778'
+            'cpu-monitor.ps1'='41effd29483f5543e798f6b464571939c0af29ada7fcf7f2e6b9034dc1181d94'
         }
     }
     # Monitor-only releases must keep the other two files from the same base kit.

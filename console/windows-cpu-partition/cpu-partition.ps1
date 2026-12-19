@@ -434,7 +434,7 @@ function Assert-FullLayout([string]$Exe, [int[]]$HostArr, [int[]]$GuestArr, [str
     $Evidence.BcdScheduler = $settings.SchedulerType
     $Evidence.RootProc = $settings.RootProc
     if ($Requested -notin 'core','classic' -or $settings.SchedulerType -ne $Requested -or $settings.RootProc -ne $HostArr.Count) {
-        throw 'BCD のスケジューラまたはルート VP 数が計画と異なります。'
+        throw 'BCD のスケジューラまたは Windows 用 CPU 数が計画と異なります。'
     }
     if (-not $Exe) { throw 'Microsoft 署名を確認した CpuGroups.exe が必要です。' }
     $live = Invoke-CpuGroups $Exe @('GetCpuTopology')
@@ -1816,7 +1816,7 @@ function Get-LiveFullPlacement($Plan, [int]$VisibleLps = [Environment]::Processo
     $g = [int[]]$Plan.GuestLps
     if ($h.Count -lt 2 -or -not $g.Count -or (Compare-Object $h @(0..($h.Count-1))) -or
         (Compare-Object $g @($h.Count..($h.Count + $g.Count - 1)))) {
-        throw '計画の Windows と Edge Box の論理 CPU 番号が不正です。'
+        throw '計画の Windows と EdgeBox の論理 CPU 番号が不正です。'
     }
     $actual = Get-HvSchedulerType
     if ($VisibleLps -ne $h.Count -or $actual -notin 'core','classic' -or
@@ -1824,7 +1824,7 @@ function Get-LiveFullPlacement($Plan, [int]$VisibleLps = [Environment]::Processo
         throw "Windows 可視 LP 数=$VisibleLps (計画=$($h.Count))、実効スケジューラ=$actual (指定=$($Plan.Scheduler))。"
     }
     $vm = Get-FullPlanVM ([pscustomobject]@{Name=$VMName; Id=$Plan.VMId})
-    if ([string]$vm.State -ne 'Running') { throw "Edge Box は実行中ではありません ($($vm.State))。" }
+    if ([string]$vm.State -ne 'Running') { throw "EdgeBox は実行中ではありません ($($vm.State))。" }
     $proof = @{}
     Assert-OnlyEdgeBoxActive $vm $proof
     $exe = Join-Path $ToolsDir 'CpuGroups.exe'
@@ -1879,9 +1879,9 @@ function Show-CpuMeasurement($Measurement, [int[]]$Hosts, [int[]]$Guests) {
     $numbers = @(@($stat.Keys) + $Hosts + $Guests | Sort-Object -Unique)
     Write-Host ''
     Write-Host '負荷の推定 (%)　内部処理の時間を Windows と EdgeBox の実行時間から分けて表示します。'
-    Write-Host ('  {0,4} {1,-10} {2,10} {3,10} {4,10} {5,8} {6,8} {7,8}' -f 'CPU','計画','Edge Box','Windows','内部処理','時差内','不明','合計')
+    Write-Host ('  {0,4} {1,-10} {2,10} {3,10} {4,10} {5,8} {6,8} {7,8}' -f 'CPU','計画','EdgeBox','Windows','内部処理','時差内','不明','合計')
     foreach ($lp in $numbers) {
-        $side = if ($Guests -contains $lp) { 'Edge Box' } elseif ($Hosts -contains $lp) { 'Windows' } else { '-' }
+        $side = if ($Guests -contains $lp) { 'EdgeBox' } elseif ($Hosts -contains $lp) { 'Windows' } else { '-' }
         $r = $stat[$lp]
         if (-not $r) {
             Write-Host ('  {0,4} {1,-12}  取得不可' -f $lp,$side)
@@ -1898,8 +1898,8 @@ function Show-CpuMeasurement($Measurement, [int[]]$Hosts, [int[]]$Guests) {
     $vmOnHost = 0.0; $winOnGuest = 0.0; $hvHost = 0.0; $hvGuest = 0.0
     foreach ($lp in $Hosts) { $vmOnHost += $stat[$lp].Vm; $hvHost += $stat[$lp].Hv }
     foreach ($lp in $Guests) { $winOnGuest += $stat[$lp].Win; $hvGuest += $stat[$lp].Hv }
-    Write-Host ('  Windows 用 CPU の平均　Edge Box {0:N2}% / 内部処理 {1:N2}%' -f ($vmOnHost/$Hosts.Count),($hvHost/$Hosts.Count))
-    Write-Host ('  Edge Box 用 CPU の平均　Windows {0:N2}% / 内部処理 {1:N2}%' -f ($winOnGuest/$Guests.Count),($hvGuest/$Guests.Count))
+    Write-Host ('  Windows 用 CPU の平均　EdgeBox {0:N2}% / 内部処理 {1:N2}%' -f ($vmOnHost/$Hosts.Count),($hvHost/$Hosts.Count))
+    Write-Host ('  EdgeBox 用 CPU の平均　Windows {0:N2}% / 内部処理 {1:N2}%' -f ($winOnGuest/$Guests.Count),($hvGuest/$Guests.Count))
     Write-Host '  「時差内」は読み取り時刻のずれで説明できる差です。使用率から物理コアの専有は判定できません。'
     return $true
 }
@@ -1911,7 +1911,7 @@ function Invoke-CpuVerification {
     if ($plan) {
         if ($plan.VMName -ne $VMName) { throw '選択した EdgeBox の登録名が保存した計画と異なります。' }
         $h = [int[]]$plan.HostLps; $g = [int[]]$plan.GuestLps
-        Write-Host "  計画 ($($plan.Mode))　Windows = CPU $(ConvertTo-LpRangeText $h) / Edge Box = CPU $(ConvertTo-LpRangeText $g)"
+        Write-Host "  計画 ($($plan.Mode))　Windows = CPU $(ConvertTo-LpRangeText $h) / EdgeBox = CPU $(ConvertTo-LpRangeText $g)"
         if ($plan.Mode -eq 'full') { Show-CpuVerificationTask $BootTaskName }
         elseif ($plan.Mode -eq 'runtime') {
             Show-CpuVerificationTask $PinTaskName
@@ -1929,7 +1929,7 @@ function Invoke-CpuVerification {
         $m = Measure-EdgeBoxCpuSample $a $b $h $g
         $sampleOk = Show-CpuMeasurement $m $h $g
         if ($sampleOk -and $plan.Mode -eq 'full' -and -not $m.RootExclusive) {
-            Write-Host '  ルート VP の番号が Windows 用 CPU の計画と一致しません。' -ForegroundColor Yellow
+            Write-Host '  Windows が使用している CPU の番号が計画と一致しません。' -ForegroundColor Yellow
             $sampleOk = $false
         }
     } catch {
@@ -1949,7 +1949,7 @@ function Invoke-CpuVerification {
         }
         Write-Host ''
         Write-Host "  実効配置 (検査時点)　スケジューラ $($live.Scheduler) / Windows 可視 $($live.VisibleLps) LP / EdgeBox プロセッサ数 $($live.VcpuCount)"
-        Write-Host "  Windows のルート VP は CPU $(ConvertTo-LpRangeText $h)、Edge Box 専用グループは CPU $(ConvertTo-LpRangeText $live.Lps)。"
+        Write-Host "  Windows の割り当ては CPU $(ConvertTo-LpRangeText $h)、EdgeBox 専用グループは CPU $(ConvertTo-LpRangeText $live.Lps)。"
         if ($sampleOk) {
             Write-Host '  実効配置は計画と一致しました。' -ForegroundColor Green
         } else {
@@ -2045,7 +2045,7 @@ if (-not $Apply) {
         if ($GuestLps) { $applyHint += " -GuestLps `"$GuestLps`"" }
         Write-Host "  適用するには: .\cpu-partition.ps1 -Apply -Mode runtime $applyHint" -ForegroundColor Cyan
         Write-Host "    -Mode runtime : 再起動不要。Edge Box を専用コアへ固定 (まず推奨)"
-        Write-Host "    -Mode full    : 再起動後にルート VP とグループを検査"
+        Write-Host "    -Mode full    : 再起動後に Windows 用 CPU とグループを検査"
     } else {
         Write-Host ""
         Write-Host "使い方: .\cpu-partition.ps1 -HostCores 4        ← 分割案を見る" -ForegroundColor Cyan
@@ -2255,8 +2255,8 @@ Write-PinLog "Apply(full) 第2段階: groupBound=$bound"
 
 Write-Host ""
 if ($bound) {
-    Write-Host "検査時のルート VP と CPU グループの分離を確認しました。収集期限は別途測定してください。" -ForegroundColor Green
-    Write-Host "  - Windows ルート VP : CPU $hostText (minroot)"
+    Write-Host "検査時の Windows 用 CPU と EdgeBox 用 CPU グループの分離を確認しました。収集期限は別途測定してください。" -ForegroundColor Green
+    Write-Host "  - Windows 用 CPU    : CPU $hostText (minroot)"
     Write-Host "  - EdgeBox の実行先 : CPU $guestText (CPU グループ。起動のたびに '$BootTaskName' が作り直します)"
 } elseif (-not $vm -and $AllowMissingVM) {
     Write-Host "未作成の Edge Box 用に計画を保存しました。作成後に CPU 固定を確認します。" -ForegroundColor Yellow

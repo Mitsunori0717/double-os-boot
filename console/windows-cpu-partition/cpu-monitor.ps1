@@ -242,7 +242,7 @@ function Get-VpCounterMap([string]$ClassName, [string]$Name) {
             if ($map.ContainsKey($n)) { $script:OtherVpCount++ }
             $map[$n] = $x
         }
-        elseif ($n -and $n -ne "_Total") { $script:OtherVpCount++ }   # 他の登録 (別の VM) の実行単位
+        elseif ($n -and $n -ne "_Total") { $script:OtherVpCount++ }   # 別の登録先の実行単位
     }
     return $map
 }
@@ -293,9 +293,12 @@ function Get-DeltaPct($A, $B, [string]$Prop) {
 # 説明できる差は Edge Box の実行とは判定しない。別の LP への振り分けは行わない。
 function Measure-LpLoad($A, $B, $RootA, $RootB, [bool]$NoRoot, [bool]$SingleVm) {
     $guest = Get-DeltaPct $A $B 'PercentGuestRunTime'
-    if ($null -eq $guest) { return $null }
     # 内部処理は LP 自身の値。直接のカウンターがない環境では同じ LP の合計との差を使う。
     $hv = Get-DeltaPct $A $B 'PercentHypervisorRunTime'
+    if ($null -eq $guest) {
+        if ($null -eq $hv) { return $null }
+        return @{ Win = 0.0; Vm = 0.0; Hv = $hv; Partial = $true }
+    }
     if ($null -eq $hv) {
         $total = Get-DeltaPct $A $B 'PercentTotalRunTime'
         if ($null -eq $total -or $total -lt $guest) { return $null }

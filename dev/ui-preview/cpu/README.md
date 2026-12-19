@@ -1,6 +1,6 @@
 # Edge Box の CPU 画面プレビュー
 
-このフォルダだけで Windows PowerShell 5.1 の標準 WinForms を使って起動できます。管理者権限、Hyper-V、Edge Box のインストール、追加ツールは不要です。親フォルダの `start.cmd` では、全画面を 1 つのウィンドウで切り替えて確認できます。
+このフォルダだけで Windows PowerShell 5.1 の標準 WinForms を使って起動できます。管理者権限、EdgeBox のインストール、追加ツールは不要です。親フォルダの `start.cmd` では、全画面を 1 つのウィンドウで切り替えて確認できます。
 
 ```powershell
 powershell -NoProfile -Sta -ExecutionPolicy Bypass -File .\preview-cpu.ps1 -Screen Console
@@ -17,7 +17,7 @@ powershell -NoProfile -Sta -ExecutionPolicy Bypass -File .\preview-cpu.ps1 -Scre
 | `Processes` | 実行中のアプリ選択 |
 | `InstalledApps` | インストール済みアプリ選択 |
 
-データはすべて固定のサンプルです。コアやメモリの操作はプレビュー内だけで動きます。適用・保存・解除ボタンから実機の設定、VM、タスク、アプリの実行状態を変更することはありません。実行中・インストール済みの一覧も実機から取得しません。実際のファイルを選ぶボタンはプレビューでは無効です。プレビューを閉じると操作内容は破棄されます。
+データはすべて固定のサンプルです。コアやメモリの操作はプレビュー内だけで動きます。適用・保存・解除ボタンから実機の設定、EdgeBox、タスク、アプリの実行状態を変更することはありません。実行中・インストール済みの一覧も実機から取得しません。実際のファイルを選ぶボタンはプレビューでは無効です。プレビューを閉じると操作内容は破棄されます。
 
 ## AI で編集するファイル
 
@@ -36,7 +36,7 @@ powershell -NoProfile -Sta -ExecutionPolicy Bypass -File .\preview-cpu.ps1 -Scre
 
 `preview-cpu.ps1` はサンプルデータ・安全な代替処理・確認用の起動処理です。`manifest.json` は統合先と元データのハッシュを記録しています。この 2 ファイルは通常のデザイン調整では編集しません。本番の処理をプレビューへ追加しないでください。
 
-アプリ名は `cpu-ui-theme.ps1` の `$UiAppName` (「CORE SPLIT」) で、プレビューも同じ名前を表示します。その他の利用者向けの表記は「Edge Box」です。既存の VM 名、タスク名、ファイル名、クラス名はそのままです。
+アプリ名は `cpu-ui-theme.ps1` の `$UiAppName` (「CORE SPLIT」) で、プレビューも同じ名前を表示します。その他の利用者向けの表記は「Edge Box」です。既存の登録名、タスク名、ファイル名、クラス名はそのままです。
 
 ## 動作確認
 
@@ -45,10 +45,10 @@ powershell -NoProfile -Sta -ExecutionPolicy Bypass -File .\preview-cpu.ps1 -Scre
 powershell -NoProfile -Sta -ExecutionPolicy Bypass -File .\preview-cpu.ps1 -Screen Monitor -SmokeTest -ScreenshotDirectory "$env:TEMP\EdgeBoxPreview"
 ```
 
-`-SmokeTest` は画面を画面外で描画して自動で閉じます。Console では 2 ページ (HOME / SETTING) と、分割の境界のコアのクリックを確認します。任意の `-ScreenshotDirectory` を指定した場合だけ PNG をその場所に保存します。実機の再起動や VM の終了は行いません。その他の画面も `-Screen` を変えて確認できます。
+`-SmokeTest` は画面を画面外で描画して自動で閉じます。Console では 2 ページ (HOME / SETTING) と、分割の境界のコアのクリックを確認します。任意の `-ScreenshotDirectory` を指定した場合だけ PNG をその場所に保存します。実機の再起動や EdgeBox の終了は行いません。その他の画面も `-Screen` を変えて確認できます。
 
 ## 最後に本番へ統合する
 
-親フォルダの統合手順を使ってください。`manifest.json` は元のソースと対応する範囲を記録しています。テーマはファイル全体、レイアウトは開始・終了マーカーの間だけを統合します。VM・CPU・メモリの適用、プロセスの固定、アプリの設定保存、監視の実測を行う処理は統合対象に含めていません。
+親フォルダの統合手順を使ってください。`manifest.json` は元のソースと対応する範囲を記録しています。テーマはファイル全体、レイアウトは開始・終了マーカーの間だけを統合します。EdgeBox・CPU・メモリの適用、プロセスの固定、アプリの設定保存、監視の実測を行う処理は統合対象に含めていません。
 
 本番側が更新されて元の範囲のハッシュが変わった場合は、その差分を確認してからデザインを合わせ直します。プレビューを開くだけで本番へ統合されることはありません。

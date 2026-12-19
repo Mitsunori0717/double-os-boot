@@ -1,5 +1,5 @@
 ﻿#requires -Version 5.1
-# Extract the actual sampling functions without starting Forms or contacting Hyper-V.
+# Extract the actual sampling functions without starting Forms or contacting the running system.
 $ErrorActionPreference = 'Stop'
 $dir = Join-Path $PSScriptRoot '../../console/windows-cpu-partition'
 $file = Join-Path $dir 'cpu-monitor.ps1'
@@ -36,7 +36,7 @@ $load = Measure-CpuLoad $a $b $plan 20
 Check ($load.Complete -and $load.RootsMatch -and -not $load.Mixed) 'full sample'
 Check ($load.RootTotal -eq 320 -and $load.VmTotal -eq 192) '20 x 16% and 8 x 24%'
 foreach ($i in 0..19) { Check ($load.Stat[$i].Win -eq 16 -and $load.Stat[$i].Vm -eq 0) "host CPU $i" }
-foreach ($i in 20..27) { Check ($load.Stat[$i].Win -eq 0 -and $load.Stat[$i].Vm -eq 24) "no blue Hyper-V time on CPU $i" }
+foreach ($i in 20..27) { Check ($load.Stat[$i].Win -eq 0 -and $load.Stat[$i].Vm -eq 24) "no blue internal time on CPU $i" }
 $script:Stat = $load.Stat
 Check ((Get-Avg $plan.Host 'Win') -eq 16 -and (Get-Avg $plan.Guest 'Vm') -eq 27) 'headings use the bars in the assigned group'
 Check ($load.Stat[0].Hv -eq 2 -and $load.Stat[20].Hv -eq 3) 'keep internal time separate on both sides'
@@ -44,6 +44,12 @@ $a.Lp[19].PercentHypervisorRunTime = [uint64]500
 $b.Lp[19].PercentHypervisorRunTime = [uint64]550
 $load = Measure-CpuLoad $a $b $plan 20
 Check ($load.Stat[19].Hv -eq 5 -and $load.Stat[19].Vm -eq 0 -and -not $load.Mixed) 'prefer direct counter and do not double-count'
+$b.Lp[19].Remove('PercentGuestRunTime')
+$load = Measure-CpuLoad $a $b $plan 20
+$script:Stat = $load.Stat
+Check ($load.Stat[19].Hv -eq 5 -and $load.Stat[19].Partial -and -not $load.Complete -and
+    $null -eq (Get-Avg $plan.Host 'Win')) 'retain known internal time without reporting unknown Windows time as zero'
+$b.Lp[19] = Counter 2000 160 20
 $b.Lp[26] = Counter 2000 0 50
 $b.Lp[27] = Counter 2000 900 70
 $load = Measure-CpuLoad $a $b $plan 20
@@ -169,4 +175,9 @@ if ($env:OS -eq 'Windows_NT') {
         Check ($image.GetPixel(25,150).ToArgb() -ne $BrBadMark.Color.ToArgb()) 'no warning for internal time alone'
     } finally { $graphics.Dispose(); $image.Dispose() }
     Write-Host 'PASS: original two-color monitor and warning underline'
+    $preview = Join-Path $PSScriptRoot '../ui-preview/cpu/preview-cpu.ps1'
+    if (Test-Path -LiteralPath $preview) {
+        & powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $preview -Screen Monitor -SmokeTest
+        Check ($LASTEXITCODE -eq 0) 'monitor window with preview fixtures'
+    }
 }

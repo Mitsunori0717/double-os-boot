@@ -131,7 +131,7 @@ $ErrorActionPreference = 'Stop'
         Check-Verification (-not @($calls | Where-Object { $_ -notin 'GetCpuTopology','GetVmGroup','GetGroups','GetGroupVms' }).Count) 'no mutation'
         if ($scenario -eq 'runtime') {
             Check-Verification ($fixture.Task -eq $PinTaskName -and -not $calls.Count) 'runtime task only'
-            Check-Verification (($lines -match '平均.*Windows 5[.,]00%') -and ($lines -match '平均.*Edge Box 2[.,]00%')) 'both directions'
+            Check-Verification (($lines -match '平均.*Windows 5[.,]00%') -and ($lines -match '平均.*EdgeBox 2[.,]00%')) 'both directions'
         } else {
             Check-Verification ($fixture.Task -eq $BootTaskName) 'full task'
         }

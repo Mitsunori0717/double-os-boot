@@ -41,7 +41,7 @@ i7-14700 で P コア 8 個が LP 0～15、E コア 12 個が LP 16～27 の場�
 1. 更新前の PC は、診断 ZIP を運用フォルダーの外に新しく展開します。既定の運用先は `C:\double-os-boot\console\windows-cpu-partition` です。Edge Box が動いているときに、展開先の `check-cpu.cmd` を右クリックし「管理者として実行」を選びます。リポジトリ全体から実行するときは [dev/tools/check-cpu.cmd](../../dev/tools/check-cpu.cmd) を使います。
 2. 約 30 秒の計測と構成照合の後、起動ファイルの隣に `cpu-check-*.txt` ができます。運用先に対する更新、EdgeBox 操作、タスク登録、BCD 変更、再起動は行いません。運用先が別の場合は、管理者 Windows PowerShell で `.\twinbe_check.ps1 -Directory 'D:\運用\console\windows-cpu-partition'` のように指定します。
 3. 例として、Windows が CPU 0–19、Edge Box が CPU 20–27 の full 計画なら、結果の「実効配置」で Windows 可視 20 LP、EdgeBox の割り当て 8 スレッド、専用グループ 20–27 を確認します。照合では、署名済みの `tools\CpuGroups.exe` を使ってEdgeBox 側の RootVpIndex がすべて −1 であり、物理コア共有やグループの重複がないことも検査します。「未確認」の場合は続く理由を確認します。権限不足やツールの欠落でも未確認になります。
-4. 「Edge Box 用 CPU の平均」で Windows の値を確認します。たとえば Windows 0%、内部処理 4% なら、その 4% は新しい監視画面では緑に含まれます。収集周期への影響は別途測定してください。`monitor-cpu.cmd` では配布先を上書きせずに新しいグラフを開けます。古い監査記録のままでは「分離未確認」と表示されるため、今回の実効配置は診断結果を参照します。
+4. 「EdgeBox 用 CPU の平均」で Windows の値を確認します。たとえば Windows 0%、内部処理 4% なら、その 4% は新しい監視画面では緑に含まれます。収集周期への影響は別途測定してください。`monitor-cpu.cmd` では配布先を上書きせずに新しいグラフを開けます。古い監査記録のままでは「分離未確認」と表示されるため、今回の実効配置は診断結果を参照します。
 
 ### 既存 full を停止せずに再検査し、起動タスクを更新する
 
