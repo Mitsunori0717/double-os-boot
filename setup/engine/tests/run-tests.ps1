@@ -302,6 +302,37 @@ if ($NetAdapterName -ceq 'イーサネット 2' -and $ExpectedNetAdapterGuid -eq
         Write-Host 'PASS: shutdown, already off, missing/saved VM, real timeout, no forced power-off'
     }
     & $shutdown {
+        function Get-VM($Id) {
+            $state=$script:initialState
+            if ($Id) {
+                if ($Id -ne 'fixture-id') { throw 'unexpected VM ID' }
+                $script:polls++
+                $state=if ($script:polls -eq 3) { 'Off' } else { 'Stopping' }
+            }
+            [pscustomobject]@{Name='fixture'; Id='fixture-id'; State=$state}
+        }
+        function Stop-VM($VM,[switch]$AsJob,[switch]$Confirm) {
+            if ($script:initialState -ne 'Running' -or -not $AsJob -or $VM.Id -ne 'fixture-id') { throw 'unexpected stop' }
+            [pscustomobject]@{State='Completed'; Finished=$script:finished}
+        }
+        function Remove-Job {}
+        function Start-Sleep([int]$Milliseconds) {
+            if ($Milliseconds -le 0 -or $Milliseconds -gt 200) { throw 'unexpected polling interval' }
+            $script:sleepAfterPoll+=@($script:polls)
+        }
+        $script:finished=[Threading.ManualResetEvent]::new($true)
+        try {
+            foreach ($script:initialState in @('Running','Stopping')) {
+                $script:polls=0; $script:sleepAfterPoll=@()
+                $confirmed=Wait-EdgeBoxShutdown -VMName fixture -PassThruId -Log {}
+                if ($confirmed -ne 'fixture-id' -or $script:polls -ne 3) { throw 'the job signal cannot confirm the guest is Off' }
+                $expectedSleeps=if ($script:initialState -eq 'Running') { '2' } else { '1,2' }
+                if (($script:sleepAfterPoll -join ',') -ne $expectedSleeps) { throw 'recheck immediately on completion, then poll until Off' }
+            }
+        } finally { $script:finished.Dispose() }
+        Write-Host 'PASS: job completion wakes the shutdown waiter once, an already stopping guest is polled without another request'
+    }
+    & $shutdown {
         param($ProjectRoot,$NativeBootTestDir)
         function Assert($ok,[string]$why) { if (-not $ok) { throw "TEST FAILED: $why" } }
         function Assert-Blocked([scriptblock]$Action,[string]$why) {

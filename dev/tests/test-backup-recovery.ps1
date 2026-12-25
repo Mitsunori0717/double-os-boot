@@ -83,6 +83,8 @@ function Reset-Fixture([switch]$Ready) {
     }
     $script:done=[pscustomobject]@{source=$source.PSObject.Copy(); snapshot=$sid; digest=$hash; spare=$spareDisk}
     $script:fault=''
+    $script:listenerRequested=$false
+    $script:listenerReads=0
     $script:reads=0
     $script:changes=@()
     $env:EDGEBOX_SPARE=$null
@@ -134,9 +136,29 @@ function Get-Disk {
     $item
     $script:otherDisks
 }
-function Get-ScheduledTask($TaskPath) { Check ($TaskPath -eq '\') 'task folder'; $script:tasks }
+function Get-ScheduledTask($TaskPath) {
+    Check ($TaskPath -eq '\') 'task folder'
+    if ($script:listenerRequested) {
+        $script:listenerReads++
+        if ($script:listenerReads -eq 2) {
+            switch ($script:fault) {
+                'idle-listener' { $script:tasks[1].State='Ready' }
+                'listener-disappears' { $script:tasks[1].State='Disabled' }
+                'other-task-starts' { $script:tasks[0].State='Running' }
+            }
+        }
+    }
+    $script:tasks
+}
+function Stop-EdgeBoxShutdownListener($VMId) {
+    Check ($VMId -ceq 'vm-A' -and $script:tasks[1].State -eq 'Running' -and !$script:listenerRequested) 'signal only the selected listener once'
+    $script:listenerRequested=$true
+    $script:changes+='listener'
+    return $script:fault -ne 'no-listener'
+}
 function Disable-ScheduledTask($InputObject) {
     Check ($InputObject.TaskName -in $script:marker.Tasks) 'disable only active Edge Box tasks'
+    Check ($InputObject.State -eq 'Ready') 'never disable a running task'
     $script:changes+='disable'
     if ($script:fault -ne 'disable') { $InputObject.State='Disabled' }
 }
@@ -283,6 +305,25 @@ try {
     $original.State='Running'
     $tasks[0].State='Running'
     Run-Step PrepareSwap -Reject 'タスク'
+    $tasks[1].State='Running'
+    Run-Step PrepareSwap -Reject 'タスク'
+    Reset-Fixture
+    $tasks[1].State='Running'
+    Run-Step PrepareSwap NO -Reject '入力'
+    foreach ($errorMode in 'no-listener','listener-stays-busy','listener-disappears','other-task-starts') {
+        Reset-Fixture
+        $tasks[1].State='Running'
+        $script:fault=$errorMode
+        Run-Step PrepareSwap HOLD listener 'タスク'
+        Check (-not [IO.File]::Exists($swapFile)) 'listener release failure must precede swap changes'
+        if ($errorMode -eq 'no-listener') { Check ($script:listenerReads -eq 0) 'do not wait for an active display task' }
+    }
+    Reset-Fixture
+    $tasks[1].State='Running'
+    $script:marker.Tasks+='EdgeBox-Display-Kiosk'
+    $script:fault='idle-listener'
+    Run-Step PrepareSwap HOLD 'listener,disable,disable,disable,Nothing,shutdown,detach'
+    Check ((Get-Content -LiteralPath $swapFile -Raw | ConvertFrom-Json).Tasks -contains 'EdgeBox-Display-Kiosk') 'restore the released task on cancellation'
     foreach ($key in 'VMId','VMName','DiskGuid','UniqueId','SerialNumber','Size','LogicalSectorSize') {
         Reset-Fixture
         $source.$key='changed'

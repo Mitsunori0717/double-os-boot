@@ -90,8 +90,10 @@ function Format-ShutdownPhase($Event) {
 
 function Get-GuestShutdownTimes($Lines) {
     foreach ($line in $Lines) {
-        if ($line -match '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (Edge Box の停止を確認|開始から Windows 終了要求直前まで|Edge Box の終了完了: 開始から):? ([\d.,]+) 秒\s*$') {
+        if ($line -match '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (Edge Box の停止を確認|開始から Windows 終了要求直前まで|Edge Box の終了完了: 開始から|終了要求の準備|停止確認後の処理):? ([\d.,]+) 秒\s*$') {
             '{0}  {1} {2} 秒' -f $Matches[1],$Matches[2],$Matches[3]
+        } elseif ($line -cmatch '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (Windows 終了確定: Edge Box の正常終了を(?:要求しました|標準処理に委ねます)。)$') {
+            '{0}  {1}' -f $Matches[1],$Matches[2]
         }
     }
 }

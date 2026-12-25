@@ -19,6 +19,16 @@ function Get-MatchingOriginal($Source) {
 function Get-SwapTasks {
     Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object { $_.TaskName -in $startupTasks }
 }
+function Get-SwapHoldTasks([string[]]$ExpectedNames) {
+    $enabled=@(Get-SwapTasks | Where-Object State -ne 'Disabled')
+    if ($PSBoundParameters.ContainsKey('ExpectedNames') -and ($enabled.Count -ne $ExpectedNames.Count -or
+        @($enabled | Where-Object { $_.TaskName -notin $ExpectedNames }).Count)) { throw '確認中に対象タスクの構成が変わりました。' }
+    $busy=@($enabled | Where-Object State -ne 'Ready')
+    if ($busy.Count -and ($busy.Count -ne 1 -or $busy[0].TaskName -ne 'EdgeBox-Display-Kiosk' -or $busy[0].State -ne 'Running')) {
+        throw '対象タスクが動作中または状態不明です。'
+    }
+    $enabled
+}
 function Save-SwapRecord($Record,[switch]$Create) {
     # Make the intent durable before disconnecting or reconnecting a physical disk.
     $tmp=$swapFile+'.'+[guid]::NewGuid().ToString('N')
@@ -100,8 +110,7 @@ function Get-OriginalRegistration($Source,[switch]$Held) {
 function Set-SwapHold($Image) {
     if (Test-Path -LiteralPath $swapFile) { throw '交換準備の記録が既にあります。' }
     $target=Get-MatchingOriginal $Image.header.source
-    $tasks=@(Get-SwapTasks | Where-Object State -ne 'Disabled')
-    if (@($tasks | Where-Object { $_.State -ne 'Ready' }).Count) { throw '対象タスクが動作中または状態不明です。' }
+    $tasks=@(Get-SwapHoldTasks)
     $registration=Get-OriginalRegistration $target
     if (!$registration.Drive -or $registration.VM.State -ne $target.State -or
         $registration.VM.AutomaticStartAction -notin 'Nothing','StartIfRunning','Start') {
@@ -117,6 +126,18 @@ function Set-SwapHold($Image) {
         Auto=[string]$registration.VM.AutomaticStartAction;DriveId=[string]$registration.Drive.Id
         Tasks=@($tasks | ForEach-Object { $_.TaskName });Created=[DateTime]::UtcNow.ToString('o')
         Phase='preparing';WriteStarted=$false}
+    Import-Module (Join-Path $PSScriptRoot '..\windows-host\vm-shutdown.psm1') -Scope Local -Force -ErrorAction Stop
+    $tasks=@(Get-SwapHoldTasks -ExpectedNames $marker.Tasks)
+    if (@($tasks | Where-Object State -eq 'Running').Count) {
+        if (-not (Stop-EdgeBoxShutdownListener -VMId $target.VMId)) { throw '表示タスクが動作中のため交換を中止しました。' }
+        $wait=[Diagnostics.Stopwatch]::StartNew()
+        do {
+            $tasks=@(Get-SwapHoldTasks -ExpectedNames $marker.Tasks)
+            if (-not @($tasks | Where-Object State -eq 'Running').Count) { break }
+            if ($wait.ElapsedMilliseconds -ge 3000) { throw '表示タスクの終了を確認できません。' }
+            Start-Sleep -Milliseconds 100
+        } while ($true)
+    }
     $current=Get-OriginalRegistration $target
     if ([string]$current.Drive.Id -cne $marker.DriveId -or $current.VM.State -ne $target.State -or
         $current.VM.AutomaticStartAction -ne $marker.Auto) { throw '確認中に元の EdgeBox の状態が変わりました。' }
@@ -129,7 +150,6 @@ function Set-SwapHold($Image) {
     }
     $null=Get-MatchingOriginal $target
     Set-VM -VM $current.VM -AutomaticStartAction Nothing -ErrorAction Stop
-    Import-Module (Join-Path $PSScriptRoot '..\windows-host\vm-shutdown.psm1') -Scope Local -Force
     Wait-EdgeBoxShutdown -VMName $target.VMName -ExpectedVmId $target.VMId -TimeoutSec 180
     if ((Get-MatchingOriginal $target).State -ne 'Off' -or
         (Get-VM -Id $target.VMId -ErrorAction Stop).AutomaticStartAction -ne 'Nothing' -or

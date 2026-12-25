@@ -155,7 +155,12 @@ try {
         Restart  { '停止を確認すると Windows を再起動します。' }
         GuestOnly { '停止を確認すると完了を表示します。Windows は引き続き使えます。' }
     }
-    $shutdownVmId=Wait-EdgeBoxShutdown -VMName $VMName -TimeoutSec $TimeoutSec -PassThruId -ManualStop -NextAction $nextAction -Log {param($m) Write-ShutdownLog $m} -AfterRequest {param($target) Close-ShutdownConsole $target}
+    $shutdownVmId=Wait-EdgeBoxShutdown -VMName $VMName -TimeoutSec $TimeoutSec -PassThruId -ManualStop -NextAction $nextAction -Log {param($m) Write-ShutdownLog $m} -AfterRequest {
+        param($target)
+        Write-ShutdownLog ('終了要求の準備: {0:N1} 秒' -f $operationTime.Elapsed.TotalSeconds)
+        Close-ShutdownConsole $target
+    }
+    $afterStop=[Diagnostics.Stopwatch]::StartNew()
     Assert-ShutdownTargetOff $shutdownVmId
 } catch {
     Write-ShutdownLog ('失敗: '+$_.Exception.Message)
@@ -194,6 +199,7 @@ try {
     }
 } catch { Write-ShutdownLog ('解像度の反映を保留: '+$_.Exception.Message) }
 
+Write-ShutdownLog ('停止確認後の処理: {0:N1} 秒' -f $afterStop.Elapsed.TotalSeconds)
 if ($shutdownWindows) {
     Write-ShutdownLog ('開始から Windows 終了要求直前まで: {0:N1} 秒' -f $operationTime.Elapsed.TotalSeconds)
     try { Invoke-ConfirmedWindowsShutdown $shutdownVmId -Restart:($shutdownChoice -eq 'Restart') }

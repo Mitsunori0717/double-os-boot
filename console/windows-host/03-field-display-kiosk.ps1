@@ -357,7 +357,7 @@ if ($Splash) {
     function Test-MainRunning {
         $procs = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
             Where-Object { $_.CommandLine -match '03-field-display-kiosk' -and
-                           $_.CommandLine -notmatch '-(Splash|Backdrop|Notice|EscWatcher|ConsoleCloser|LeftGuard|ApplyResolution)' })
+                           $_.CommandLine -notmatch '-(Splash|Backdrop|Notice|EscWatcher|ConsoleCloser|LeftGuard|ApplyResolution|Background)' })
         return ($procs.Count -gt 0)
     }
     function Write-SplashReady {
@@ -1953,7 +1953,15 @@ function Invoke-BackgroundStart {
     }
     $vm = Get-VM -Id $vm.Id -ErrorAction SilentlyContinue
     Log ("Edge Box の状態: " + $(if ($vm) { $vm.State } else { "見つかりません" }) + " (画面は『Edge Box 画面』で表示できます)")
-    if ($cfg.ConsoleStartMinimized -eq $true -and $vm) { Open-TaskbarConsole $vm -Minimized }
+    if ($cfg.ConsoleStartMinimized -eq $true -and $vm) {
+        try { Open-TaskbarConsole $vm -Minimized }
+        catch { Log ('接続画面の最小化を確認できません。'+$_.Exception.Message) }
+    }
+    if ($vm -and $vm.Name -eq $VMName -and $vm.AutomaticStopAction -eq 'ShutDown' -and
+        $vm.AutomaticStartAction -in 'Nothing','Start') {
+        try { Start-EdgeBoxShutdownListener -VMId $vm.Id -VMName $VMName }
+        catch { Log ('Windows 終了時は標準の停止処理を使用します。'+$_.Exception.Message) }
+    }
 }
 if ($Background) {
     Invoke-BackgroundStart
@@ -2021,6 +2029,8 @@ if ($Install) {
 if ($Uninstall) {
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName "$TaskName-Splash" -Confirm:$false -ErrorAction SilentlyContinue
+    $registered=Get-VM -Name $VMName -ErrorAction SilentlyContinue
+    if ($registered -and $registered.Id) { $null=Stop-EdgeBoxShutdownListener -VMId $registered.Id }
     Stop-EscWatcher
     Stop-LeftGuard
     Stop-UrlRetry

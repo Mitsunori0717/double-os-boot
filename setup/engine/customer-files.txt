@@ -31,6 +31,7 @@ console/windows-cpu-partition/cpu-tool.psm1
 # --- Edge Box (FsBP) を動かすための部品 (コンソールとタスク・アイコンが呼ぶ) ---
 # サインイン時の裏起動 (タスク EdgeBox-Display-Kiosk)、『Edge Box 画面』の表示・ESC
 console/windows-host/03-field-display-kiosk.ps1
+console/windows-host/session-shutdown.cs
 console/windows-host/fsbp.ps1
 # 『Edge Box 画面』『Edge Box 非表示』『Edge Box 再起動』のアイコン
 console/windows-host/10-restart-edgebox.ps1

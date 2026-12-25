@@ -65,6 +65,27 @@ function Start-EdgeBoxShutdownProgress([string]$NextAction) {
         return $signal
     } catch { if ($signal) { $signal.Dispose() } }
 }
+# サインイン時の裏起動タスク内で、Windows の終了確定通知だけを待つ。
+# SSD 交換・登録解除時には待機を解き、起動タスクが終了できるようにする。
+function Start-EdgeBoxShutdownListener([guid]$VMId, [string]$VMName) {
+    if ($VMId -eq [guid]::Empty -or !$VMName -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { return }
+    $created=$false
+    $release=[Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset,
+        "Global\EdgeBox-ReleaseShutdownListener-$VMId", [ref]$created)
+    try {
+        if (!$created) { return }
+        if (!('EdgeBox.SessionShutdown' -as [type])) {
+            $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'session-shutdown.cs'), [Text.Encoding]::UTF8)
+            Add-Type -TypeDefinition $source -ReferencedAssemblies System.Windows.Forms,System.Management -ErrorAction Stop
+        }
+        [EdgeBox.SessionShutdown]::Listen($VMId, $VMName, (Join-Path $PSScriptRoot 'shutdown-log.txt'), $release)
+    } finally { $release.Dispose() }
+}
+function Stop-EdgeBoxShutdownListener([guid]$VMId) {
+    $release=$null
+    if (![Threading.EventWaitHandle]::TryOpenExisting("Global\EdgeBox-ReleaseShutdownListener-$VMId", [ref]$release)) { return $false }
+    try { return $release.Set() } finally { $release.Dispose() }
+}
 function Wait-EdgeBoxShutdown {
     [CmdletBinding()]
     param([Parameter(Mandatory=$true)][string]$VMName,
@@ -74,7 +95,7 @@ function Wait-EdgeBoxShutdown {
           [scriptblock]$AfterRequest={}, [string]$NextAction, [switch]$PassThruId, [switch]$ManualStop,
           [ref]$RequestIssued)
     if ($RequestIssued) { $RequestIssued.Value=$false }
-    $job=$null; $progress=$null
+    $job=$null; $jobFinished=$null; $progress=$null
     try {
         if ($NextAction) { $progress=Start-EdgeBoxShutdownProgress $NextAction }
         $matches=@(Get-VM -ErrorAction Stop | Where-Object { $_.Name -eq $VMName })
@@ -103,6 +124,7 @@ function Wait-EdgeBoxShutdown {
             $job=Stop-VM -VM $vm -AsJob -Confirm:$false -ErrorAction Stop
             # 直後に VM の状態が変わっても、この処理が要求を発行した事実を呼出し元に残す。
             if ($RequestIssued) { $RequestIssued.Value=$true }
+            if ($job -and $job.PSObject.Properties['Finished']) { $jobFinished=$job.Finished }
         }
         & $AfterRequest $vm
         do {
@@ -114,8 +136,12 @@ function Wait-EdgeBoxShutdown {
                 return
             }
             if ($job -and $job.State -eq 'Failed') { Receive-Job $job -ErrorAction Stop | Out-Null; throw 'EdgeBox の正常終了要求が受け付けられませんでした。' }
-            if ($watch.Elapsed.TotalSeconds -ge $TimeoutSec) { throw "Edge Box が $TimeoutSec 秒以内に停止しませんでした。Windows の終了を中止します。Edge Box の管理画面で停止状況を確認してください（強制電源断はしません）。" }
-            Start-Sleep -Milliseconds 500
+            $waitMs=[int][Math]::Min(200L, $TimeoutSec * 1000L - $watch.ElapsedMilliseconds)
+            if ($waitMs -le 0) { throw "Edge Box が $TimeoutSec 秒以内に停止しませんでした。Windows の終了を中止します。Edge Box の管理画面で停止状況を確認してください（強制電源断はしません）。" }
+            if ($jobFinished) {
+                # 完了通知で直ちに状態を再確認する。通知後も Off になるまでは間隔を空けて確認する。
+                if ($jobFinished.WaitOne($waitMs)) { $jobFinished=$null }
+            } else { Start-Sleep -Milliseconds $waitMs }
         } while ($true)
     } finally {
         if ($progress) { try { $null=$progress.Set() } catch {} finally { $progress.Dispose() } }
@@ -166,4 +192,4 @@ function Test-EdgeBoxSystemInstalled([Parameter(Mandatory)]$VM) {
         return ($parts.Count -gt 0)
     } catch { return $true }
 }
-Export-ModuleMember -Function Wait-EdgeBoxShutdown,Invoke-EdgeBoxHostRestart,Test-EdgeBoxSystemInstalled
+Export-ModuleMember -Function Wait-EdgeBoxShutdown,Invoke-EdgeBoxHostRestart,Test-EdgeBoxSystemInstalled,Start-EdgeBoxShutdownListener,Stop-EdgeBoxShutdownListener
