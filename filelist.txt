@@ -71,6 +71,7 @@ console/windows-host/README.md
 console/windows-host/cpu-boot.psm1
 console/windows-host/fix-black-screen.cmd
 console/windows-host/fsbp.ps1
+console/windows-host/session-shutdown.cs
 console/windows-host/shutdown-diagnostics.ps1
 console/windows-host/tests/test-cpu-preparation.ps1
 console/windows-host/tests/test-fsbp.ps1

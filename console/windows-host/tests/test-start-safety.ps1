@@ -169,8 +169,72 @@ $body=$body.Substring(1,$body.Length-2).Replace('$PSScriptRoot',"'C:\fixture'")
     Write-Output 'PASS production start waits for CPU preparation and starts selected VM exactly once; mocks only'
 } $body
 
-# Exercise the resolution dialog's confirmed restart path without Windows UI or a VM.
+# Exercise sign-in and the resolution dialog without Windows UI or a VM.
 $kioskAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $hostDirectory '03-field-display-kiosk.ps1'),[ref]$null,[ref]$null)
+& {
+    $definition=$kioskAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-BackgroundStart'},$false)
+    . ([scriptblock]::Create($definition.Extent.Text))
+    $VMName='Fixture'
+    $guest=[pscustomobject]@{Name=$VMName;Id=[guid]::NewGuid();State='Running';AutomaticStopAction='ShutDown';AutomaticStartAction='Nothing'}
+    $cfg=@{ConsoleStartMinimized=$false}
+    function Test-Path { $false }
+    function Remove-Item {}
+    function Log {}
+    function Get-VM { $guest }
+    function Open-TaskbarConsole { throw 'simulated viewer failure' }
+    function Start-EdgeBoxShutdownListener($VMId,$VMName) {
+        if ($VMId -ne $guest.Id -or $VMName -ne 'Fixture') { throw 'wrong listener identity' }
+        $script:listenerStarts++
+    }
+    $script:listenerStarts=0
+    Invoke-BackgroundStart
+    $cfg.ConsoleStartMinimized=$true
+    $guest.AutomaticStartAction='Start'
+    Invoke-BackgroundStart
+    if ($script:listenerStarts -ne 2) { throw 'both start modes must arm the listener even if the viewer fails' }
+    $guest.AutomaticStartAction='StartIfRunning'
+    Invoke-BackgroundStart
+    $guest.AutomaticStartAction='Start'
+    $guest.AutomaticStopAction='Save'
+    Invoke-BackgroundStart
+    if ($script:listenerStarts -ne 2) { throw 'preserve the configured automatic stop and start behavior' }
+    Write-Output 'PASS sign-in arms the listener only for compatible automatic actions'
+}
+
+& {
+    # Compile the real listener with tests for its internal predicates. No host message is sent.
+    $source=[IO.File]::ReadAllText((Join-Path $hostDirectory 'session-shutdown.cs'))
+    $checks=@'
+public static class ShutdownChecks {
+    public static void Run() {
+        var yes = new IntPtr(1);
+        var no = IntPtr.Zero;
+        if (!EdgeBox.SessionShutdown.IsHostShutdown(yes, no, true) ||
+            EdgeBox.SessionShutdown.IsHostShutdown(no, no, true) ||
+            EdgeBox.SessionShutdown.IsHostShutdown(yes, no, false))
+            throw new Exception("Shutdown must be confirmed by Windows");
+        foreach (int flag in new int[] { 1, Int32.MinValue, 0x40000000, Int32.MinValue + 1 })
+            if (EdgeBox.SessionShutdown.IsHostShutdown(yes, new IntPtr(flag), true))
+                throw new Exception("Logoff and app maintenance must not stop a guest");
+        Guid id = Guid.NewGuid();
+        string key = id.ToString();
+        if (!EdgeBox.SessionShutdown.MatchesPlan(id, "Box", key, "Box", 2, 4, 2) ||
+            !EdgeBox.SessionShutdown.MatchesPlan(id, "Box", key, "Box", 2, 4, 4) ||
+            EdgeBox.SessionShutdown.MatchesPlan(Guid.NewGuid(), "Box", key, "Box", 2, 4, 2) ||
+            EdgeBox.SessionShutdown.MatchesPlan(id, "Box", key, "Other", 2, 4, 2) ||
+            EdgeBox.SessionShutdown.MatchesPlan(id, "Box", key, "Box", 3, 4, 2) ||
+            EdgeBox.SessionShutdown.MatchesPlan(id, "Box", key, "Box", 32774, 4, 2) ||
+            EdgeBox.SessionShutdown.MatchesPlan(id, "Box", key, "Box", 2, 3, 2) ||
+            EdgeBox.SessionShutdown.MatchesPlan(id, "Box", key, "Box", 2, 4, 3))
+            throw new Exception("Only the original running guest with the expected policy is eligible");
+    }
+}
+'@
+    Add-Type -TypeDefinition ($source+[Environment]::NewLine+$checks) -ReferencedAssemblies System.Windows.Forms,System.Management
+    [ShutdownChecks]::Run()
+    Write-Output 'PASS Windows shutdown confirmation, guest identity and stop policy'
+}
+
 & {
     foreach ($name in @('Restart-KioskVMForResolution','Start-PreparedKioskVM')) {
         $definition=$kioskAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$false)

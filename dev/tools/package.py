@@ -38,7 +38,7 @@ REQUIRED_GROUPS = {
                              '04-reboot-to-field-native.ps1', '05-shutdown-all.ps1', '10-restart-edgebox.ps1',
                              '11-io-passthrough.ps1', '99-fix-black-screen.ps1', 'fix-black-screen.cmd',
                              'cpu-boot.psm1', 'vm-shutdown.psm1', 'vm-create-safety.psm1',
-                             'shutdown-diagnostics.ps1', 'fsbp.ps1', 'tests/test-cpu-preparation.ps1',
+                             'session-shutdown.cs', 'shutdown-diagnostics.ps1', 'fsbp.ps1', 'tests/test-cpu-preparation.ps1',
                              'tests/test-fsbp.ps1',
                              'tests/test-start-safety.ps1'),
     'console/windows-cpu-partition': ('cpu-console.ps1', 'cpu-monitor.ps1', 'cpu-apps.ps1',

@@ -1,4 +1,4 @@
-# Edge Box 2026.12.20.1 source distribution; explicit allowlist.
+# Edge Box 2026.12.25.1 source distribution; explicit allowlist.
 .gitignore
 dev/CHANGELOG.md
 README.md
@@ -72,6 +72,7 @@ console/windows-host/fix-black-screen.cmd
 setup/windows-host/host-restart-policy.psm1
 setup/windows-host/service-restart-policy.cs
 setup/windows-host/service-restart-policy.psm1
+console/windows-host/session-shutdown.cs
 console/windows-host/shutdown-diagnostics.ps1
 setup/windows-host/startup-cover.cs
 setup/windows-host/tests/test-launcher-safety.ps1

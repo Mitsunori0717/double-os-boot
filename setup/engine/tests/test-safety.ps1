@@ -527,7 +527,16 @@ try {
     & {
         $fixture=Join-Path $temp 'shutdown-diagnostics.ps1'
         Copy-Item (Join-Path $project 'console\windows-host\shutdown-diagnostics.ps1') $fixture
-        Set-Content (Join-Path $temp 'shutdown-log.txt') @('2026-02-01 01:02:00 Edge Box の停止を確認: 9.5 秒','personal text MUST_NOT_LEAK') -Encoding UTF8
+        Set-Content (Join-Path $temp 'shutdown-log.txt') @(
+            '2026-02-01 01:01:50 終了要求の準備: 0.3 秒'
+            '2026-02-01 01:02:00 Edge Box の停止を確認: 9.5 秒'
+            '2026-02-01 01:02:01 停止確認後の処理: 0,4 秒'
+            '2026-02-01 02:00:00 Windows 終了確定: Edge Box の正常終了を要求しました。'
+            '2026-02-01 03:00:00 Windows 終了確定: Edge Box の正常終了を標準処理に委ねます。'
+            '2026-02-01 03:00:01 Windows 終了確定: Edge Box の正常終了を要求しました。 MUST_NOT_LEAK'
+            '2026-02-01 03:00:02 停止確認後の処理: 1.2 秒 MUST_NOT_LEAK'
+            'personal text MUST_NOT_LEAK'
+        ) -Encoding UTF8
         function New-TestEvent($Record,[int]$Id,[string]$Provider,[int]$Second) {
             $eventRecord=[pscustomobject]@{RecordId=$Record;Id=$Id;ProviderName=$Provider;TimeCreated=([datetime]'2026-02-01').AddSeconds($Second)}
             $eventRecord | Add-Member ScriptMethod ToXml { '<Event><EventData><Data Name="param1">fixture.exe</Data></EventData></Event>' }
@@ -572,6 +581,11 @@ try {
         if ($text -notmatch 'カーネル終了まで 12[,.]0 秒' -or $text -match 'カーネル終了まで 54[,.]0 秒' -or $text -notmatch '複数' -or $text -notmatch '異常終了の記録' -or
             $text -notmatch 'サービス終了 9[,.]0秒' -or $text -notmatch 'vmms' -or $text -notmatch '停止を確認 9.5 秒' -or $text -match 'MUST_NOT_LEAK') {
             throw 'Shutdown diagnostics failed interval, diagnostic phase, service or privacy check'
+        }
+        if ($text -notmatch '終了要求の準備 0\.3 秒' -or $text -notmatch '停止確認後の処理 0,4 秒' -or
+            $text -notmatch '02:00:00  Windows 終了確定: Edge Box の正常終了を要求しました。' -or
+            $text -notmatch '03:00:00  Windows 終了確定: Edge Box の正常終了を標準処理に委ねます。') {
+            throw 'Shutdown diagnostics must show both Windows shutdown outcomes and the measured preparation and cleanup phases'
         }
         $deny=$true
         $text=(& $fixture 3>&1 | Out-String)
